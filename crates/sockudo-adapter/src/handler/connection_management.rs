@@ -174,10 +174,14 @@ impl ConnectionHandler {
         socket_id: &SocketId,
         message: PusherMessage,
     ) -> Result<()> {
-        // Calculate message size for metrics
-        let message_size = sonic_rs::to_string(&message).unwrap_or_default().len();
         // Classify before `message` is moved into the connection manager.
         let frame_kind = message.frame_kind();
+        // Only measure JSON size when metrics are active and this is a data frame.
+        let message_size = if self.metrics.is_some() && frame_kind == FrameKind::Data {
+            crate::v2_broadcast::serialized_json_len(&message).unwrap_or(0)
+        } else {
+            0
+        };
 
         // Send the message (lock-free - all ConnectionManager methods are &self)
         let result = self
@@ -412,7 +416,7 @@ impl ConnectionHandler {
             .await
             .or_else(|| envelope.publisher_client_id.clone());
 
-        if !message.is_ephemeral() {
+        let cached_message_size = if !message.is_ephemeral() {
             #[cfg(feature = "recovery")]
             let recovery_enabled = app_config
                 .resolved_connection_recovery(&self.server_options().connection_recovery)
@@ -670,15 +674,7 @@ impl ConnectionHandler {
                     );
                 }
 
-                let serialized = sonic_rs::to_vec(&StoredMessagePayload::new(
-                    stored_v2_message.clone(),
-                    envelope.clone(),
-                ))
-                .map(Bytes::from)
-                .map_err(|e| {
-                    Error::Serialization(format!("Failed to serialize history payload: {e}"))
-                })?;
-
+                let mut replay_message_size = None;
                 #[cfg(feature = "recovery")]
                 if recovery_enabled && let Some(ref replay_buffer) = self.replay_buffer {
                     // The hot replay buffer is an egress authority: its bytes are
@@ -691,6 +687,7 @@ impl ConnectionHandler {
                                 "Failed to serialize recovery payload: {e}"
                             ))
                         })?;
+                    replay_message_size = Some(replay_bytes.len());
                     replay_buffer.store(
                         &app_config.id,
                         channel,
@@ -701,6 +698,14 @@ impl ConnectionHandler {
                 }
 
                 if history_enabled && !is_history_mutation {
+                    let serialized = sonic_rs::to_vec(&StoredMessagePayload::new(
+                        stored_v2_message,
+                        envelope.clone(),
+                    ))
+                    .map(Bytes::from)
+                    .map_err(|e| {
+                        Error::Serialization(format!("Failed to serialize history payload: {e}"))
+                    })?;
                     self.history_store()
                         .append(HistoryAppendRecord {
                             app_id: app_config.id.clone(),
@@ -724,8 +729,13 @@ impl ConnectionHandler {
                         })
                         .await?;
                 }
+                replay_message_size
+            } else {
+                None
             }
-        }
+        } else {
+            None
+        };
 
         #[cfg(feature = "ai-transport")]
         if self.server_options().ai_transport.enabled {
@@ -733,8 +743,14 @@ impl ConnectionHandler {
                 .await;
         }
 
-        // Calculate message size for metrics
-        let message_size = sonic_rs::to_string(&message).unwrap_or_default().len();
+        // Reuse the recovery payload length when already serialized; otherwise only
+        // measure when metrics are enabled.
+        let message_size = if self.metrics.is_some() {
+            cached_message_size
+                .unwrap_or_else(|| crate::v2_broadcast::serialized_json_len(&message).unwrap_or(0))
+        } else {
+            0
+        };
 
         // Get the number of sockets in the channel before sending and send the message
         let (result, target_socket_count) = {

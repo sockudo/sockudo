@@ -17,6 +17,27 @@ use sockudo_protocol::versioned_messages::{
     extract_runtime_append_fragment,
 };
 
+std::thread_local! {
+    static JSON_LEN_SCRATCH: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Measure the serialized JSON byte length of `value` using `sonic_rs` without
+/// per-call heap allocations (reusing a bounded thread-local scratch buffer).
+#[inline]
+pub(crate) fn serialized_json_len<T: serde::Serialize>(value: &T) -> Option<usize> {
+    JSON_LEN_SCRATCH.with(|cell| {
+        let mut buf = cell.borrow_mut();
+        buf.clear();
+        let ok = sonic_rs::to_writer(&mut *buf, value).is_ok();
+        let len = buf.len();
+        buf.clear();
+        if buf.capacity() > 64 * 1024 {
+            buf.shrink_to(4096);
+        }
+        ok.then_some(len)
+    })
+}
+
 /// Apply one socket's append delivery preference and remove internal metadata.
 pub(crate) fn apply_append_mode(
     mut message: PusherMessage,

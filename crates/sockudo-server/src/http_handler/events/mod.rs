@@ -4,7 +4,7 @@
 use axum::{
     Json,
     extract::{Extension, Path, Query, RawQuery, State},
-    http::{HeaderMap, StatusCode, Uri},
+    http::{HeaderMap, Uri},
     response::IntoResponse,
 };
 use sockudo_adapter::ConnectionHandler;
@@ -13,11 +13,12 @@ use sockudo_core::auth::EventQuery;
 use sockudo_protocol::messages::{
     BatchPusherApiMessage, InfoQueryParser, PusherApiMessage, is_ai_event,
 };
-use sonic_rs::{Value, json};
+use sonic_rs::json;
 use std::{collections::HashMap, sync::Arc};
 use tracing::{debug, field, instrument, warn};
 
 use super::AppError;
+use super::json_response::{SonicJsonResponse, incoming_json_size_hint};
 use super::system::record_api_metrics;
 
 mod processor;
@@ -154,7 +155,11 @@ pub async fn events(
         ));
     }
 
-    let incoming_request_size_bytes = sonic_rs::to_vec(&event_payload)?.len();
+    let incoming_request_size_bytes = if handler.metrics().is_some() {
+        incoming_json_size_hint(&headers, &event_payload)
+    } else {
+        0
+    };
     let idempotency_config = app.resolved_idempotency(&handler.server_options().idempotency);
     let idempotency_key = resolve_idempotency_key(
         &event_payload.idempotency_key,
@@ -177,17 +182,15 @@ pub async fn events(
                     metrics_arc.mark_idempotency_duplicate(&app_id);
                 }
                 debug!(idempotency_key = %key, "Returning cached idempotent response");
-                let response_payload: Value =
-                    sonic_rs::from_str(&cached).unwrap_or_else(|_| json!({ "ok": true }));
-                let outgoing_response_size_bytes = sonic_rs::to_vec(&response_payload)?.len();
+                let response = SonicJsonResponse::from_cached_json(cached, r#"{"ok":true}"#);
                 record_api_metrics(
                     &handler,
                     &app_id,
                     incoming_request_size_bytes,
-                    outgoing_response_size_bytes,
+                    response.len(),
                 )
                 .await;
-                return Ok((StatusCode::OK, Json(response_payload)));
+                return Ok(response);
             }
             Ok(Some(_)) => {
                 // Another request is processing — wait briefly then return cached result
@@ -198,18 +201,16 @@ pub async fn events(
                             if let Some(metrics_arc) = handler.metrics() {
                                 metrics_arc.mark_idempotency_duplicate(&app_id);
                             }
-                            let response_payload: Value = sonic_rs::from_str(&cached)
-                                .unwrap_or_else(|_| json!({ "ok": true }));
-                            let outgoing_response_size_bytes =
-                                sonic_rs::to_vec(&response_payload)?.len();
+                            let response =
+                                SonicJsonResponse::from_cached_json(cached, r#"{"ok":true}"#);
                             record_api_metrics(
                                 &handler,
                                 &app_id,
                                 incoming_request_size_bytes,
-                                outgoing_response_size_bytes,
+                                response.len(),
                             )
                             .await;
-                            return Ok((StatusCode::OK, Json(response_payload)));
+                            return Ok(response);
                         }
                         Ok(_) => {}
                         Err(error) => {
@@ -242,18 +243,18 @@ pub async fn events(
                                     if let Some(metrics_arc) = handler.metrics() {
                                         metrics_arc.mark_idempotency_duplicate(&app_id);
                                     }
-                                    let response_payload: Value = sonic_rs::from_str(&cached)
-                                        .unwrap_or_else(|_| json!({ "ok": true }));
-                                    let outgoing_response_size_bytes =
-                                        sonic_rs::to_vec(&response_payload)?.len();
+                                    let response = SonicJsonResponse::from_cached_json(
+                                        cached,
+                                        r#"{"ok":true}"#,
+                                    );
                                     record_api_metrics(
                                         &handler,
                                         &app_id,
                                         incoming_request_size_bytes,
-                                        outgoing_response_size_bytes,
+                                        response.len(),
                                     )
                                     .await;
-                                    return Ok((StatusCode::OK, Json(response_payload)));
+                                    return Ok(response);
                                 }
                                 Ok(_) => {}
                                 Err(error) => {
@@ -371,30 +372,31 @@ pub async fn events(
         json!({ "ok": true })
     };
 
+    let response = SonicJsonResponse::ok(&response_payload)?;
+
     // Store final response in idempotency cache (overwrites __processing__ sentinel)
     if let Some(ref key) = idempotency_key {
         let cache_key = idempotency_cache_key(&app_id, key);
         let ttl = idempotency_config.ttl_seconds;
-        if let Ok(serialized) = sonic_rs::to_string(&response_payload)
+        if let Ok(serialized) = std::str::from_utf8(response.as_bytes())
             && let Err(e) = handler
                 .cache_manager()
-                .set(&cache_key, &serialized, ttl)
+                .set(&cache_key, serialized, ttl)
                 .await
         {
             warn!(idempotency_key = %key, error = %e, "Failed to store idempotency response in cache");
         }
     }
 
-    let outgoing_response_size_bytes = sonic_rs::to_vec(&response_payload)?.len();
     record_api_metrics(
         &handler,
         &app_id,
         incoming_request_size_bytes,
-        outgoing_response_size_bytes,
+        response.len(),
     )
     .await;
 
-    Ok((StatusCode::OK, Json(response_payload)))
+    Ok(response)
 }
 
 /// POST /apps/{app_id}/batch_events
@@ -436,7 +438,11 @@ pub async fn batch_events(
         ));
     }
 
-    let body_bytes = sonic_rs::to_vec(&batch_message_payload)?;
+    let incoming_request_size_bytes = if handler.metrics().is_some() {
+        incoming_json_size_hint(&headers, &batch_message_payload)
+    } else {
+        0
+    };
     let idempotency_config = app_config.resolved_idempotency(&handler.server_options().idempotency);
     let batch_len = batch_message_payload.batch.len();
     tracing::Span::current().record("batch_len", batch_len);
@@ -475,17 +481,15 @@ pub async fn batch_events(
                     metrics_arc.mark_idempotency_duplicate(&app_id);
                 }
                 debug!(idempotency_key = %key, "Returning cached idempotent batch response");
-                let response_payload: Value =
-                    sonic_rs::from_str(&cached).unwrap_or_else(|_| json!({}));
-                let outgoing_response_size_bytes = sonic_rs::to_vec(&response_payload)?.len();
+                let response = SonicJsonResponse::from_cached_json(cached, "{}");
                 record_api_metrics(
                     &handler,
                     &app_id,
-                    body_bytes.len(),
-                    outgoing_response_size_bytes,
+                    incoming_request_size_bytes,
+                    response.len(),
                 )
                 .await;
-                return Ok((StatusCode::OK, Json(response_payload)));
+                return Ok(response);
             }
             Ok(Some(_)) | Ok(None) => {
                 // Claim key atomically or wait for concurrent request
@@ -503,18 +507,16 @@ pub async fn batch_events(
                                     if let Some(metrics_arc) = handler.metrics() {
                                         metrics_arc.mark_idempotency_duplicate(&app_id);
                                     }
-                                    let response_payload: Value =
-                                        sonic_rs::from_str(&cached).unwrap_or_else(|_| json!({}));
-                                    let outgoing_response_size_bytes =
-                                        sonic_rs::to_vec(&response_payload)?.len();
+                                    let response =
+                                        SonicJsonResponse::from_cached_json(cached, "{}");
                                     record_api_metrics(
                                         &handler,
                                         &app_id,
-                                        body_bytes.len(),
-                                        outgoing_response_size_bytes,
+                                        incoming_request_size_bytes,
+                                        response.len(),
                                     )
                                     .await;
-                                    return Ok((StatusCode::OK, Json(response_payload)));
+                                    return Ok(response);
                                 }
                                 Ok(_) => {}
                                 Err(error) => {
@@ -555,7 +557,6 @@ pub async fn batch_events(
         debug!(batch_index = i, "processing batch event");
     }
 
-    let incoming_request_size_bytes = body_bytes.len();
     let mut any_message_requests_info = false;
 
     for single_event_message in &batch_events_vec {
@@ -741,30 +742,31 @@ pub async fn batch_events(
         json!({})
     };
 
+    let response = SonicJsonResponse::ok(&final_response_payload)?;
+
     // Store batch response in idempotency cache
     if let Some(ref key) = idempotency_key {
         let cache_key = batch_idempotency_cache_key(&app_id, key);
         let ttl = idempotency_config.ttl_seconds;
-        if let Ok(serialized) = sonic_rs::to_string(&final_response_payload)
+        if let Ok(serialized) = std::str::from_utf8(response.as_bytes())
             && let Err(e) = handler
                 .cache_manager()
-                .set(&cache_key, &serialized, ttl)
+                .set(&cache_key, serialized, ttl)
                 .await
         {
             warn!(idempotency_key = %key, error = %e, "Failed to store batch idempotency response in cache");
         }
     }
 
-    let outgoing_response_size_bytes_vec = sonic_rs::to_vec(&final_response_payload)?;
     record_api_metrics(
         &handler,
         &app_id,
         incoming_request_size_bytes,
-        outgoing_response_size_bytes_vec.len(),
+        response.len(),
     )
     .await;
     debug!("batch events processed");
-    Ok((StatusCode::OK, Json(final_response_payload)))
+    Ok(response)
 }
 
 #[cfg(test)]

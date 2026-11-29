@@ -6,6 +6,7 @@ mod channels;
 mod errors;
 mod events;
 mod history;
+mod json_response;
 mod presence_history;
 mod system;
 mod versioned_messages;
