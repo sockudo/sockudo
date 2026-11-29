@@ -414,6 +414,149 @@ async fn leased_store_discards_stale_local_range_when_reserving_after_latest() {
     assert_eq!(inner.block_calls.load(Ordering::Relaxed), 3);
 }
 
+struct GateOnceBlockVersionStore {
+    inner: MemoryVersionStore,
+    calls: std::sync::atomic::AtomicUsize,
+    entered: tokio::sync::Notify,
+    release: tokio::sync::Notify,
+}
+
+impl GateOnceBlockVersionStore {
+    fn new() -> Self {
+        Self {
+            inner: MemoryVersionStore::new(),
+            calls: std::sync::atomic::AtomicUsize::new(0),
+            entered: tokio::sync::Notify::new(),
+            release: tokio::sync::Notify::new(),
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl VersionStore for GateOnceBlockVersionStore {
+    async fn ensure_stream_id(&self, app_id: &str, channel: &str) -> Result<String> {
+        self.inner.ensure_stream_id(app_id, channel).await
+    }
+
+    async fn reserve_delivery_position(
+        &self,
+        app_id: &str,
+        channel: &str,
+    ) -> Result<VersionWriteReservation> {
+        self.inner.reserve_delivery_position(app_id, channel).await
+    }
+
+    async fn reserve_delivery_positions(
+        &self,
+        app_id: &str,
+        channel: &str,
+        block_size: u64,
+    ) -> Result<VersionWriteReservationBlock> {
+        if self.calls.fetch_add(1, Ordering::Relaxed) == 0 {
+            self.entered.notify_one();
+            self.release.notified().await;
+        }
+        self.inner
+            .reserve_delivery_positions(app_id, channel, block_size)
+            .await
+    }
+
+    async fn append_version(&self, record: StoredVersionRecord) -> Result<()> {
+        self.inner.append_version(record).await
+    }
+
+    async fn commit_create(&self, request: VersionCreateRequest) -> Result<VersionCreateResult> {
+        self.inner.commit_create(request).await
+    }
+
+    async fn compare_and_apply(
+        &self,
+        request: VersionMutationRequest,
+    ) -> Result<VersionMutationResult> {
+        self.inner.compare_and_apply(request).await
+    }
+
+    async fn get_latest(
+        &self,
+        app_id: &str,
+        channel: &str,
+        message_serial: &MessageSerial,
+    ) -> Result<Option<StoredVersionRecord>> {
+        self.inner.get_latest(app_id, channel, message_serial).await
+    }
+
+    async fn get_latest_batch(
+        &self,
+        app_id: &str,
+        channel: &str,
+        message_serials: &[MessageSerial],
+    ) -> Result<std::collections::BTreeMap<MessageSerial, StoredVersionRecord>> {
+        self.inner
+            .get_latest_batch(app_id, channel, message_serials)
+            .await
+    }
+
+    async fn get_versions(&self, request: VersionStoreReadRequest) -> Result<VersionStorePage> {
+        self.inner.get_versions(request).await
+    }
+
+    async fn replay_after(
+        &self,
+        request: VersionReplayRequest,
+    ) -> Result<Vec<StoredVersionRecord>> {
+        self.inner.replay_after(request).await
+    }
+
+    async fn latest_by_history(
+        &self,
+        app_id: &str,
+        channel: &str,
+    ) -> Result<Vec<StoredVersionRecord>> {
+        self.inner.latest_by_history(app_id, channel).await
+    }
+
+    async fn stream_state(&self, app_id: &str, channel: &str) -> Result<VersionStreamState> {
+        self.inner.stream_state(app_id, channel).await
+    }
+
+    async fn purge_before(&self, before_ms: i64, batch_size: usize) -> Result<(u64, bool)> {
+        self.inner.purge_before(before_ms, batch_size).await
+    }
+}
+
+#[tokio::test]
+async fn leased_store_releases_in_flight_waiters_when_leader_is_cancelled() {
+    let inner = Arc::new(GateOnceBlockVersionStore::new());
+    let store = Arc::new(LeasedVersionStore::new(inner.clone(), 8));
+
+    let leader_store = Arc::clone(&store);
+    let leader =
+        tokio::spawn(async move { leader_store.reserve_delivery_position("app", "chat").await });
+
+    inner.entered.notified().await;
+
+    let waiter_store = Arc::clone(&store);
+    let waiter = tokio::spawn(async move {
+        waiter_store
+            .reserve_delivery_position("app", "chat")
+            .await
+            .unwrap()
+    });
+
+    // Yield briefly so the waiter joins the in-flight single-flight list.
+    tokio::task::yield_now().await;
+
+    // Abort the leader mid-await: its RAII guard must clear `in_flight` and wake waiters.
+    leader.abort();
+    let _ = leader.await;
+
+    let reservation = tokio::time::timeout(std::time::Duration::from_secs(2), waiter)
+        .await
+        .expect("waiter hung permanently after cancelled leader reservation")
+        .unwrap();
+    assert_eq!(reservation.delivery_serial, 1);
+}
+
 #[tokio::test]
 async fn memory_store_rejects_duplicate_channel_delivery_serial() {
     let store = MemoryVersionStore::new();

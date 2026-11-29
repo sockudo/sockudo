@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use crate::manager::DeltaCompressionManager;
 use crate::messages::CachedMessage;
-use crate::state::{ChannelState, ConflationKeyCache};
+use crate::state::{ChannelState, ConflationKeyCache, SocketDeltaState};
 
 /// Compute an RFC 3284 VCDIFF payload without applying Sockudo's native
 /// per-socket policy. Protocol adapters use this when their wire contract
@@ -32,6 +32,16 @@ pub fn compute_vcdiff(base_message: &[u8], new_message: &[u8]) -> Result<Vec<u8>
 }
 
 impl DeltaCompressionManager {
+    /// Clone the `Arc<SocketDeltaState>` and release the `DashMap` shard read
+    /// guard immediately so callers never hold a shard lock across `.await` or
+    /// nested lookups.
+    #[inline]
+    fn get_socket_state(&self, socket_id: &SocketId) -> Option<Arc<SocketDeltaState>> {
+        self.socket_states
+            .get(socket_id)
+            .map(|state| Arc::clone(state.value()))
+    }
+
     /// Get the delta compression algorithm from config
     pub fn get_algorithm(&self) -> DeltaAlgorithm {
         self.config.algorithm
@@ -47,7 +57,7 @@ impl DeltaCompressionManager {
     ) -> Option<Arc<Vec<u8>>> {
         tracing::trace!(socket_id = %socket_id, channel, "get_last_message_for_socket: start");
 
-        let socket_state = match self.socket_states.get(socket_id) {
+        let socket_state = match self.get_socket_state(socket_id) {
             Some(s) => {
                 tracing::trace!(socket_id = %socket_id, "get_last_message_for_socket: found socket state");
                 s
@@ -94,7 +104,7 @@ impl DeltaCompressionManager {
         channel: &str,
         conflation_key: &str,
     ) -> Option<(Arc<Vec<u8>>, u32)> {
-        let socket_state = self.socket_states.get(socket_id)?;
+        let socket_state = self.get_socket_state(socket_id)?;
         let channel_state = socket_state.get_channel_state(channel)?;
         let cache = channel_state.get_conflation_state(conflation_key)?;
         let msg = cache.get_last_message().await?;
@@ -155,11 +165,17 @@ impl DeltaCompressionManager {
         message_bytes: &[u8],
         channel_settings: Option<&ChannelDeltaSettings>,
     ) -> Result<CompressionResult> {
-        if !self.is_enabled_for_socket_channel(socket_id, channel) {
+        if !self.config.enabled
+            || Self::is_encrypted_channel(channel)
+            || message_bytes.len() < self.config.min_message_size
+        {
             return Ok(CompressionResult::Uncompressed);
         }
 
-        if message_bytes.len() < self.config.min_message_size {
+        let Some(socket_state) = self.get_socket_state(socket_id) else {
+            return Ok(CompressionResult::Uncompressed);
+        };
+        if !socket_state.is_enabled_for_channel(channel) {
             return Ok(CompressionResult::Uncompressed);
         }
 
@@ -182,11 +198,6 @@ impl DeltaCompressionManager {
         let max_messages_per_key = channel_settings
             .map(|s| s.max_messages_per_key)
             .unwrap_or(10);
-
-        let socket_state = match self.socket_states.get(socket_id) {
-            Some(state) => state,
-            None => return Ok(CompressionResult::Uncompressed),
-        };
 
         let channel_state = socket_state.get_channel_state(channel);
         let channel_state = match channel_state {
@@ -271,7 +282,8 @@ impl DeltaCompressionManager {
                     }
                 };
 
-                let algorithm = self.get_algorithm_for_channel(socket_id, channel);
+                let algorithm =
+                    socket_state.get_algorithm_for_channel(channel, self.config.algorithm);
 
                 let delta = match algorithm {
                     DeltaAlgorithm::Fossil => self.compute_fossil_delta(&last_msg, message_bytes),
@@ -343,9 +355,8 @@ impl DeltaCompressionManager {
         is_full_message: bool,
         channel_settings: Option<&ChannelDeltaSettings>,
     ) -> Result<()> {
-        let socket_state = match self.socket_states.get(socket_id) {
-            Some(state) => state,
-            None => return Ok(()),
+        let Some(socket_state) = self.get_socket_state(socket_id) else {
+            return Ok(());
         };
 
         let channel_state = match socket_state.get_channel_state(channel) {
@@ -463,7 +474,7 @@ impl DeltaCompressionManager {
         socket_id: &SocketId,
         channel: &str,
     ) -> Option<Vec<(String, Vec<CachedMessage>)>> {
-        let socket_state = self.socket_states.get(socket_id)?;
+        let socket_state = self.get_socket_state(socket_id)?;
         let channel_state = socket_state.get_channel_state(channel)?;
 
         let mut caches = Vec::new();
@@ -486,28 +497,32 @@ impl DeltaCompressionManager {
         &self,
         channel: &str,
     ) -> Option<Vec<(String, Vec<CachedMessage>)>> {
+        let channel_states: Vec<Arc<ChannelState>> = self
+            .socket_states
+            .iter()
+            .filter_map(|socket_entry| socket_entry.value().get_channel_state(channel))
+            .collect();
+
         let mut all_caches: AHashMap<String, Vec<CachedMessage>> = AHashMap::new();
 
-        for socket_entry in self.socket_states.iter() {
-            if let Some(channel_state) = socket_entry.value().get_channel_state(channel) {
-                let groups: Vec<(String, ConflationKeyCache)> = channel_state
-                    .conflation_groups
-                    .iter()
-                    .map(|entry| (entry.key().clone(), entry.value().clone()))
-                    .collect();
+        for channel_state in channel_states {
+            let groups: Vec<(String, ConflationKeyCache)> = channel_state
+                .conflation_groups
+                .iter()
+                .map(|entry| (entry.key().clone(), entry.value().clone()))
+                .collect();
 
-                for (key, cache) in groups {
-                    let messages = cache.get_all_messages().await;
+            for (key, cache) in groups {
+                let messages = cache.get_all_messages().await;
 
-                    all_caches
-                        .entry(key)
-                        .and_modify(|existing| {
-                            if messages.len() > existing.len() {
-                                existing.clone_from(&messages);
-                            }
-                        })
-                        .or_insert(messages);
-                }
+                all_caches
+                    .entry(key)
+                    .and_modify(|existing| {
+                        if messages.len() > existing.len() {
+                            existing.clone_from(&messages);
+                        }
+                    })
+                    .or_insert(messages);
             }
         }
 

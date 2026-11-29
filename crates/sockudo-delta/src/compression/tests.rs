@@ -393,3 +393,57 @@ async fn test_compression_uses_per_channel_algorithm() {
         _ => panic!("Expected delta or full message"),
     }
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn test_compress_message_does_not_deadlock_with_concurrent_socket_mutation() {
+    let config = DeltaCompressionConfig {
+        enabled: true,
+        min_message_size: 10,
+        ..Default::default()
+    };
+    let manager = Arc::new(DeltaCompressionManager::new(config));
+
+    let socket_id = SocketId::new();
+    let msg1 = b"{\"test\":\"data\",\"value\":123,\"extra\":\"content_to_make_longer\"}";
+    let msg2 = b"{\"test\":\"data\",\"value\":456,\"extra\":\"content_to_make_longer\"}";
+
+    let manager_compress = Arc::clone(&manager);
+    let compress_task = tokio::spawn(async move {
+        for _ in 0..200 {
+            let _ = manager_compress
+                .compress_message(&socket_id, "test-channel", "event", msg1, None)
+                .await;
+            let _ = manager_compress
+                .store_sent_message(
+                    &socket_id,
+                    "test-channel",
+                    "event",
+                    msg1.to_vec(),
+                    true,
+                    None,
+                )
+                .await;
+            let _ = manager_compress
+                .compress_message(&socket_id, "test-channel", "event", msg2, None)
+                .await;
+            let _ = manager_compress
+                .get_global_channel_cache_for_sync("test-channel")
+                .await;
+        }
+    });
+
+    let manager_mutate = Arc::clone(&manager);
+    let mutate_task = tokio::spawn(async move {
+        for _ in 0..400 {
+            manager_mutate.enable_for_socket(&socket_id);
+            manager_mutate.remove_socket(&socket_id);
+        }
+    });
+
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        compress_task.await.unwrap();
+        mutate_task.await.unwrap();
+    })
+    .await
+    .expect("delta compression deadlocked while racing with socket removal/enable");
+}

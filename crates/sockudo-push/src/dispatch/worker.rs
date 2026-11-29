@@ -141,13 +141,19 @@ impl ProviderDispatchWorker {
             return Ok(());
         }
 
-        if !self.rate_limiter.acquire(&app_id, self.provider) {
+        let Some(permit_guard) = RateLimiterPermitGuard::acquire(
+            &mut self.rate_limiter,
+            &self.metrics,
+            self.max_outbound_requests,
+            &app_id,
+            self.provider,
+        ) else {
             self.metrics.rate_limiter_throttled(self.provider, &app_id);
             self.queue
                 .nack(ack, Some(now_ms().saturating_add(1_000)))
                 .await?;
             return Ok(());
-        }
+        };
 
         let started = Instant::now();
         let started_ms = now_ms();
@@ -235,6 +241,8 @@ impl ProviderDispatchWorker {
             }
         }
 
+        drop(permit_guard);
+
         if let Some(retry_after_ms) = saw_retry_after {
             self.rate_limiter
                 .record_throttle(&app_id, self.provider, now_ms());
@@ -260,9 +268,6 @@ impl ProviderDispatchWorker {
             }
         }
 
-        self.rate_limiter.release(&app_id, self.provider);
-        self.metrics
-            .worker_pool(self.provider, self.max_outbound_requests, 0);
         self.queue.ack(ack).await?;
         Ok(())
     }
@@ -572,6 +577,40 @@ impl AdaptiveRateLimiter {
     }
 }
 
+struct RateLimiterPermitGuard<'a> {
+    rate_limiter: &'a mut AdaptiveRateLimiter,
+    metrics: &'a PushMetrics,
+    max_outbound_requests: usize,
+    app_id: &'a str,
+    provider: PushProviderKind,
+}
+
+impl<'a> RateLimiterPermitGuard<'a> {
+    fn acquire(
+        rate_limiter: &'a mut AdaptiveRateLimiter,
+        metrics: &'a PushMetrics,
+        max_outbound_requests: usize,
+        app_id: &'a str,
+        provider: PushProviderKind,
+    ) -> Option<Self> {
+        rate_limiter.acquire(app_id, provider).then(|| Self {
+            rate_limiter,
+            metrics,
+            max_outbound_requests,
+            app_id,
+            provider,
+        })
+    }
+}
+
+impl Drop for RateLimiterPermitGuard<'_> {
+    fn drop(&mut self) {
+        self.rate_limiter.release(self.app_id, self.provider);
+        self.metrics
+            .worker_pool(self.provider, self.max_outbound_requests, 0);
+    }
+}
+
 fn jitter_ms(spread_ms: u64) -> u64 {
     if spread_ms == 0 {
         return 0;
@@ -755,4 +794,51 @@ fn is_expired_before_dispatch(job: &DeliveryJob, now_ms: u64) -> bool {
                 .not_before_ms
                 .is_some_and(|not_before_ms| expires_at_ms <= not_before_ms)
     })
+}
+
+#[cfg(test)]
+mod permit_guard_tests {
+    use super::*;
+
+    #[test]
+    fn denied_permit_acquire_does_not_release_existing_permit() {
+        let mut limiter = AdaptiveRateLimiter {
+            default_limit: 1,
+            ..Default::default()
+        };
+        let metrics = PushMetrics::default();
+
+        // Occupy the single available permit directly so we can borrow &mut limiter
+        // for a second acquire attempt while the lane is full.
+        assert!(limiter.acquire("app-1", PushProviderKind::Fcm));
+        assert!(
+            RateLimiterPermitGuard::acquire(
+                &mut limiter,
+                &metrics,
+                4,
+                "app-1",
+                PushProviderKind::Fcm
+            )
+            .is_none(),
+            "second acquire at limit=1 must be denied"
+        );
+        // If denied acquire erroneously ran Drop::drop, inflight would be 0 and
+        // this third acquire would falsely succeed.
+        assert!(
+            !limiter.acquire("app-1", PushProviderKind::Fcm),
+            "denied guard must not decrement inflight count"
+        );
+
+        limiter.release("app-1", PushProviderKind::Fcm);
+        let guard = RateLimiterPermitGuard::acquire(
+            &mut limiter,
+            &metrics,
+            4,
+            "app-1",
+            PushProviderKind::Fcm,
+        );
+        assert!(guard.is_some());
+        drop(guard);
+        assert!(limiter.acquire("app-1", PushProviderKind::Fcm));
+    }
 }

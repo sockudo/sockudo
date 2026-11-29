@@ -44,13 +44,22 @@ struct PendingRemovalTask {
     retention: Option<PresenceHistoryRetentionPolicy>,
 }
 
+struct AtomicFlagGuard<'a>(&'a AtomicBool);
+
+impl Drop for AtomicFlagGuard<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
 /// Centralized presence channel management functionality
 /// This module handles presence member removal logic that needs to be
 /// consistent across different disconnect paths (sync, async, direct unsubscribe)
 pub struct PresenceManager {
     /// Per-user locks to prevent TOCTOU races during presence operations
     /// Maps "app_id:channel:user_id" -> async mutex for true per-key exclusivity
-    presence_locks: PresenceLockMap,
+    presence_locks: Arc<PresenceLockMap>,
+    cleanup_in_progress: AtomicBool,
     pending_removal_deadlines: Arc<Mutex<BTreeMap<Instant, VecDeque<PendingRemovalTask>>>>,
     pending_removal_count: Arc<AtomicUsize>,
     pending_removal_worker_started: AtomicBool,
@@ -67,7 +76,8 @@ impl Default for PresenceManager {
 impl PresenceManager {
     pub fn new() -> Self {
         Self {
-            presence_locks: DashMap::with_hasher(ahash::RandomState::new()),
+            presence_locks: Arc::new(DashMap::with_hasher(ahash::RandomState::new())),
+            cleanup_in_progress: AtomicBool::new(false),
             pending_removal_deadlines: Arc::new(Mutex::new(BTreeMap::new())),
             pending_removal_count: Arc::new(AtomicUsize::new(0)),
             pending_removal_worker_started: AtomicBool::new(false),
@@ -83,11 +93,23 @@ impl PresenceManager {
         self.pending_removals.wait().await;
     }
 
+    fn get_presence_lock_from(
+        presence_locks: &PresenceLockMap,
+        lock_key: &CompactString,
+    ) -> Arc<Mutex<()>> {
+        if let Some(existing) = presence_locks.get(lock_key) {
+            return Arc::clone(existing.value());
+        }
+        Arc::clone(
+            presence_locks
+                .entry(lock_key.clone())
+                .or_insert_with(|| Arc::new(Mutex::new(())))
+                .value(),
+        )
+    }
+
     fn get_presence_lock(&self, lock_key: &CompactString) -> Arc<Mutex<()>> {
-        self.presence_locks
-            .entry(lock_key.clone())
-            .or_insert_with(|| Arc::new(Mutex::new(())))
-            .clone()
+        Self::get_presence_lock_from(&self.presence_locks, lock_key)
     }
 
     fn ensure_pending_removal_worker(&self) {
@@ -96,11 +118,12 @@ impl PresenceManager {
             .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
             .is_ok()
         {
+            let presence_locks = Arc::clone(&self.presence_locks);
             let deadlines = Arc::clone(&self.pending_removal_deadlines);
             let count = Arc::clone(&self.pending_removal_count);
             let notify = Arc::clone(&self.pending_removal_notify);
             tokio::spawn(async move {
-                Self::run_pending_removal_worker(deadlines, count, notify).await;
+                Self::run_pending_removal_worker(presence_locks, deadlines, count, notify).await;
             });
         }
     }
@@ -128,6 +151,7 @@ impl PresenceManager {
     }
 
     async fn run_pending_removal_worker(
+        presence_locks: Arc<PresenceLockMap>,
         deadlines: Arc<Mutex<BTreeMap<Instant, VecDeque<PendingRemovalTask>>>>,
         count: Arc<AtomicUsize>,
         notify: Arc<Notify>,
@@ -151,7 +175,7 @@ impl PresenceManager {
             let due_tasks = Self::take_due_pending_removals(&deadlines, Instant::now()).await;
             for task in due_tasks {
                 count.fetch_sub(1, Ordering::AcqRel);
-                Self::process_pending_removal(task).await;
+                Self::process_pending_removal(&presence_locks, task).await;
             }
         }
     }
@@ -177,68 +201,157 @@ impl PresenceManager {
         tasks
     }
 
-    async fn process_pending_removal(task: PendingRemovalTask) {
-        let still_connected = Self::user_has_other_connections_in_presence_channel(
-            Arc::clone(&task.connection_manager),
-            &task.app_config.id,
-            &task.channel,
-            &task.user_id,
-            None,
-        )
-        .await
-        .unwrap_or(false);
-        if still_connected {
-            let _ = task
-                .connection_manager
-                .cancel_pending_presence_member(&task.app_config.id, &task.channel, &task.user_id)
-                .await;
-            return;
-        }
+    async fn process_pending_removal(presence_locks: &PresenceLockMap, task: PendingRemovalTask) {
+        let lock_key = presence_lock_key(&task.app_config.id, &task.channel, &task.user_id);
+        let presence_lock = Self::get_presence_lock_from(presence_locks, &lock_key);
 
-        let pending = task
-            .connection_manager
-            .remove_pending_presence_member(
+        {
+            let _lock_guard = presence_lock.lock().await;
+
+            let still_connected = match Self::user_has_other_connections_in_presence_channel(
+                Arc::clone(&task.connection_manager),
                 &task.app_config.id,
                 &task.channel,
                 &task.user_id,
-                task.generation,
+                None,
             )
             .await
-            .ok()
-            .flatten();
-        if pending.is_none() {
-            return;
-        }
+            {
+                Ok(connected) => connected,
+                Err(e) => {
+                    warn!(
+                        app_id = %task.app_config.id,
+                        channel = %task.channel,
+                        user_id = %task.user_id,
+                        error = %e,
+                        "failed to check remaining presence connections during pending removal"
+                    );
+                    false
+                }
+            };
+            if still_connected {
+                if let Err(e) = task
+                    .connection_manager
+                    .cancel_pending_presence_member(
+                        &task.app_config.id,
+                        &task.channel,
+                        &task.user_id,
+                    )
+                    .await
+                {
+                    warn!(
+                        app_id = %task.app_config.id,
+                        channel = %task.channel,
+                        user_id = %task.user_id,
+                        error = %e,
+                        "failed to cancel pending presence member"
+                    );
+                }
+                return;
+            }
 
-        if let Some(socket_id) = task.socket_for_leave.as_deref()
-            && let Some(horizontal_adapter) = task.connection_manager.as_horizontal_adapter()
-        {
-            horizontal_adapter
-                .broadcast_presence_leave(
+            let pending = match task
+                .connection_manager
+                .remove_pending_presence_member(
                     &task.app_config.id,
                     &task.channel,
                     &task.user_id,
-                    socket_id,
+                    task.generation,
                 )
                 .await
-                .ok();
+            {
+                Ok(pending) => pending,
+                Err(e) => {
+                    warn!(
+                        app_id = %task.app_config.id,
+                        channel = %task.channel,
+                        user_id = %task.user_id,
+                        error = %e,
+                        "failed to remove pending presence member"
+                    );
+                    return;
+                }
+            };
+            if pending.is_none() {
+                return;
+            }
+
+            if let Some(socket_id) = task.socket_for_leave.as_deref()
+                && let Some(horizontal_adapter) = task.connection_manager.as_horizontal_adapter()
+                && let Err(e) = horizontal_adapter
+                    .broadcast_presence_leave(
+                        &task.app_config.id,
+                        &task.channel,
+                        &task.user_id,
+                        socket_id,
+                    )
+                    .await
+            {
+                warn!(
+                    app_id = %task.app_config.id,
+                    channel = %task.channel,
+                    user_id = %task.user_id,
+                    error = %e,
+                    "failed to broadcast pending presence leave"
+                );
+            }
+
+            if let Err(e) = Self::broadcast_member_removed_inner(
+                &task.connection_manager,
+                &task.app_config,
+                &task.channel,
+                &task.user_id,
+                None,
+            )
+            .await
+            {
+                warn!(
+                    app_id = %task.app_config.id,
+                    channel = %task.channel,
+                    user_id = %task.user_id,
+                    error = %e,
+                    "failed to broadcast pending member_removed event"
+                );
+            }
+
+            if task.presence_history_enabled {
+                Self::record_presence_transition_inner(
+                    task.presence_history_store,
+                    task.metrics.as_ref(),
+                    PresenceHistoryTransitionRecord {
+                        app_id: task.app_config.id.clone(),
+                        channel: task.channel.clone(),
+                        event_kind: PresenceHistoryEventKind::MemberRemoved,
+                        cause: PresenceHistoryEventCause::Timeout,
+                        user_id: task.user_id.clone(),
+                        connection_id: None,
+                        user_info: None,
+                        dead_node_id: None,
+                        dedupe_key: format!(
+                            "member_removed:{}:{}:{}:_:_",
+                            task.app_config.id, task.channel, task.user_id
+                        ),
+                        published_at_ms: sockudo_core::history::now_ms(),
+                        retention: task.retention.unwrap_or(
+                            sockudo_core::presence_history::PresenceHistoryRetentionPolicy {
+                                retention_window_seconds: 3600,
+                                max_events_per_channel: None,
+                                max_bytes_per_channel: None,
+                            },
+                        ),
+                    },
+                )
+                .await;
+            }
         }
 
-        let _ = Self::emit_member_removed_inner(
+        Self::spawn_deferred_member_removed_webhook(
             &task.connection_manager,
-            task.presence_history_store,
-            task.presence_history_enabled,
             task.webhook_integration.as_ref(),
-            task.metrics.as_ref(),
             &task.app_config,
             &task.channel,
             &task.user_id,
-            None,
-            PresenceHistoryEventCause::Timeout,
-            None,
-            task.retention,
-        )
-        .await;
+        );
     }
 
     /// Handles presence member addition including both webhook and broadcast
@@ -569,6 +682,7 @@ impl PresenceManager {
 
                             match schedule_result {
                                 Ok(()) => {
+                                    drop(_lock_guard);
                                     self.cleanup_stale_locks();
                                     return Ok(());
                                 }
@@ -767,114 +881,134 @@ impl PresenceManager {
     ) -> Result<()> {
         let lock_key = presence_lock_key(&app_config.id, channel, user_id);
         let presence_lock = self.get_presence_lock(&lock_key);
-        let _lock_guard = presence_lock.lock().await;
+        {
+            let _lock_guard = presence_lock.lock().await;
 
-        let Some(updated_member) = connection_manager
-            .update_presence_member(&app_config.id, channel, socket_id, user_info.clone())
-            .await?
-        else {
-            return Err(sockudo_core::error::Error::InvalidMessageFormat(
-                "presence_update requires an active channel membership".to_string(),
-            ));
-        };
+            let Some(updated_member) = connection_manager
+                .update_presence_member(&app_config.id, channel, socket_id, user_info.clone())
+                .await?
+            else {
+                return Err(sockudo_core::error::Error::InvalidMessageFormat(
+                    "presence_update requires an active channel membership".to_string(),
+                ));
+            };
 
-        connection_manager
-            .cancel_pending_presence_member(&app_config.id, channel, user_id)
+            connection_manager
+                .cancel_pending_presence_member(&app_config.id, channel, user_id)
+                .await?;
+
+            if let Some(horizontal_adapter) = connection_manager.as_horizontal_adapter()
+                && let Err(e) = horizontal_adapter
+                    .broadcast_presence_update(
+                        &app_config.id,
+                        channel,
+                        user_id,
+                        &socket_id.to_string(),
+                        user_info.clone(),
+                    )
+                    .await
+            {
+                warn!(
+                    app_id = %app_config.id,
+                    channel = %channel,
+                    user_id = %user_id,
+                    error = %e,
+                    "failed to broadcast horizontal presence update"
+                );
+            }
+
+            let update_msg = PusherMessage::member_updated(
+                channel.to_string(),
+                user_id.to_string(),
+                user_info.clone(),
+            );
+            Self::broadcast_to_channel(
+                Arc::clone(connection_manager),
+                &app_config.id,
+                channel,
+                update_msg,
+                None,
+            )
             .await?;
 
-        if let Some(horizontal_adapter) = connection_manager.as_horizontal_adapter() {
-            horizontal_adapter
-                .broadcast_presence_update(
-                    &app_config.id,
-                    channel,
-                    user_id,
-                    &socket_id.to_string(),
-                    user_info.clone(),
+            if let Err(e) = Self::broadcast_to_channel(
+                Arc::clone(connection_manager),
+                &app_config.id,
+                &format!("[meta]{channel}"),
+                PusherMessage {
+                    event: Some("sockudo_internal:presence_update".to_string()),
+                    channel: Some(format!("[meta]{channel}")),
+                    data: Some(sockudo_protocol::messages::MessageData::Json(
+                        sonic_rs::json!({
+                            "channel": channel,
+                            "user_id": user_id,
+                        }),
+                    )),
+                    name: None,
+                    user_id: None,
+                    tags: None,
+                    sequence: None,
+                    conflation_key: None,
+                    message_id: None,
+                    stream_id: None,
+                    serial: None,
+                    idempotency_key: None,
+                    extras: None,
+                    delta_sequence: None,
+                    delta_conflation_key: None,
+                },
+                None,
+            )
+            .await
+            {
+                warn!(
+                    app_id = %app_config.id,
+                    channel = %channel,
+                    user_id = %user_id,
+                    error = %e,
+                    "failed to broadcast meta presence update"
+                );
+            }
+
+            // Keep presence history ordered with membership changes so a subsequent
+            // MemberRemoved cannot overtake this MemberUpdated in snapshot replay.
+            if presence_history_enabled {
+                self.record_presence_transition(
+                    presence_history_store,
+                    metrics,
+                    PresenceHistoryTransitionRecord {
+                        app_id: app_config.id.clone(),
+                        channel: channel.to_string(),
+                        event_kind: PresenceHistoryEventKind::MemberUpdated,
+                        cause: PresenceHistoryEventCause::Join,
+                        user_id: user_id.to_string(),
+                        connection_id: Some(socket_id.to_string()),
+                        user_info: updated_member.user_info,
+                        dead_node_id: None,
+                        dedupe_key: format!(
+                            "member_updated:{}:{}:{}:{}",
+                            app_config.id, channel, user_id, socket_id
+                        ),
+                        published_at_ms: sockudo_core::history::now_ms(),
+                        retention: retention.unwrap_or(
+                            sockudo_core::presence_history::PresenceHistoryRetentionPolicy {
+                                retention_window_seconds: 3600,
+                                max_events_per_channel: None,
+                                max_bytes_per_channel: None,
+                            },
+                        ),
+                    },
                 )
-                .await
-                .ok();
+                .await;
+            }
         }
 
         if let Some(webhook_integration) = webhook_integration
             && let Err(e) = webhook_integration
-                .send_member_updated(app_config, channel, user_id, user_info.clone())
+                .send_member_updated(app_config, channel, user_id, user_info)
                 .await
         {
             warn!(user_id = %user_id, channel = %channel, error = %e, "failed to send member_updated webhook");
-        }
-
-        let update_msg = PusherMessage::member_updated(
-            channel.to_string(),
-            user_id.to_string(),
-            user_info.clone(),
-        );
-        Self::broadcast_to_channel(
-            Arc::clone(connection_manager),
-            &app_config.id,
-            channel,
-            update_msg,
-            None,
-        )
-        .await?;
-
-        let _ = Self::broadcast_to_channel(
-            Arc::clone(connection_manager),
-            &app_config.id,
-            &format!("[meta]{channel}"),
-            PusherMessage {
-                event: Some("sockudo_internal:presence_update".to_string()),
-                channel: Some(format!("[meta]{channel}")),
-                data: Some(sockudo_protocol::messages::MessageData::Json(
-                    sonic_rs::json!({
-                        "channel": channel,
-                        "user_id": user_id,
-                    }),
-                )),
-                name: None,
-                user_id: None,
-                tags: None,
-                sequence: None,
-                conflation_key: None,
-                message_id: None,
-                stream_id: None,
-                serial: None,
-                idempotency_key: None,
-                extras: None,
-                delta_sequence: None,
-                delta_conflation_key: None,
-            },
-            None,
-        )
-        .await;
-
-        if presence_history_enabled {
-            self.record_presence_transition(
-                presence_history_store,
-                metrics,
-                PresenceHistoryTransitionRecord {
-                    app_id: app_config.id.clone(),
-                    channel: channel.to_string(),
-                    event_kind: PresenceHistoryEventKind::MemberUpdated,
-                    cause: PresenceHistoryEventCause::Join,
-                    user_id: user_id.to_string(),
-                    connection_id: Some(socket_id.to_string()),
-                    user_info: updated_member.user_info,
-                    dead_node_id: None,
-                    dedupe_key: format!(
-                        "member_updated:{}:{}:{}:{}",
-                        app_config.id, channel, user_id, socket_id
-                    ),
-                    published_at_ms: sockudo_core::history::now_ms(),
-                    retention: retention.unwrap_or(
-                        sockudo_core::presence_history::PresenceHistoryRetentionPolicy {
-                            retention_window_seconds: 3600,
-                            max_events_per_channel: None,
-                            max_bytes_per_channel: None,
-                        },
-                    ),
-                },
-            )
-            .await;
         }
 
         self.cleanup_stale_locks();
@@ -884,31 +1018,32 @@ impl PresenceManager {
     /// Cleanup stale lock entries periodically
     /// Call this from a background task to prevent unbounded growth of the locks map
     pub fn cleanup_stale_locks(&self) {
-        if self.presence_locks.len() > 100_000 {
-            let stale_keys: Vec<CompactString> = self
-                .presence_locks
-                .iter()
-                .filter_map(|entry| {
-                    let lock = entry.value();
-                    let in_use = Arc::strong_count(lock) > 1 || lock.try_lock().is_err();
-                    if in_use {
-                        None
-                    } else {
-                        Some(entry.key().clone())
-                    }
-                })
-                .collect();
-
-            warn!(
-                lock_count = self.presence_locks.len(),
-                stale_count = stale_keys.len(),
-                "presence locks map has many entries, removing stale entries"
-            );
-
-            for key in stale_keys {
-                self.presence_locks.remove(&key);
-            }
+        let lock_count = self.presence_locks.len();
+        if lock_count <= 100_000 {
+            return;
         }
+        if self
+            .cleanup_in_progress
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            return;
+        }
+        let _flag_guard = AtomicFlagGuard(&self.cleanup_in_progress);
+
+        let mut stale_count = 0usize;
+        self.presence_locks.retain(|_, lock| {
+            let in_use = Arc::strong_count(lock) > 1 || lock.try_lock().is_err();
+            if !in_use {
+                stale_count += 1;
+            }
+            in_use
+        });
+
+        warn!(
+            lock_count,
+            stale_count, "presence locks map has many entries, removing stale entries"
+        );
     }
 
     /// Check if a user has other connections in a presence channel
@@ -939,43 +1074,13 @@ impl PresenceManager {
             .await
     }
 
-    #[allow(clippy::too_many_arguments)]
-    async fn emit_member_removed_inner(
+    async fn broadcast_member_removed_inner(
         connection_manager: &Arc<dyn ConnectionManager + Send + Sync>,
-        presence_history_store: Arc<dyn PresenceHistoryStore + Send + Sync>,
-        presence_history_enabled: bool,
-        webhook_integration: Option<&Arc<WebhookIntegration>>,
-        metrics: Option<&Arc<dyn MetricsInterface + Send + Sync>>,
         app_config: &App,
         channel: &str,
         user_id: &str,
         excluding_socket: Option<&SocketId>,
-        cause: PresenceHistoryEventCause,
-        dead_node_id: Option<&str>,
-        retention: Option<sockudo_core::presence_history::PresenceHistoryRetentionPolicy>,
     ) -> Result<()> {
-        if let Some(webhook_integration) = webhook_integration {
-            let wi = Arc::clone(webhook_integration);
-            let cm = Arc::clone(connection_manager);
-            let app = app_config.clone();
-            let ch = channel.to_string();
-            let uid = user_id.to_string();
-            webhook_integration.spawn_deferred(async move {
-                tokio::time::sleep(std::time::Duration::from_secs(3)).await;
-                let still_gone = match Self::user_has_other_connections_in_presence_channel(
-                    cm, &app.id, &ch, &uid, None,
-                )
-                .await
-                {
-                    Ok(has_connections) => !has_connections,
-                    Err(_) => true,
-                };
-                if still_gone && let Err(e) = wi.send_member_removed(&app, &ch, &uid).await {
-                    tracing::warn!(user_id = %uid, channel = %ch, error = %e, "failed to send member_removed webhook");
-                }
-            });
-        }
-
         let member_removed_msg =
             PusherMessage::member_removed(channel.to_string(), user_id.to_string());
         Self::broadcast_to_channel(
@@ -1018,44 +1123,37 @@ impl PresenceManager {
         .await;
 
         debug!(user_id = %user_id, channel = %channel, "successfully processed member_removed");
-
-        if presence_history_enabled {
-            Self::record_presence_transition_inner(
-                presence_history_store,
-                metrics,
-                PresenceHistoryTransitionRecord {
-                    app_id: app_config.id.clone(),
-                    channel: channel.to_string(),
-                    event_kind: PresenceHistoryEventKind::MemberRemoved,
-                    cause,
-                    user_id: user_id.to_string(),
-                    connection_id: excluding_socket.map(ToString::to_string),
-                    user_info: None,
-                    dead_node_id: dead_node_id.map(ToString::to_string),
-                    dedupe_key: format!(
-                        "member_removed:{}:{}:{}:{}:{}",
-                        app_config.id,
-                        channel,
-                        user_id,
-                        excluding_socket
-                            .map(ToString::to_string)
-                            .unwrap_or_else(|| "_".to_string()),
-                        dead_node_id.unwrap_or("_")
-                    ),
-                    published_at_ms: sockudo_core::history::now_ms(),
-                    retention: retention.unwrap_or(
-                        sockudo_core::presence_history::PresenceHistoryRetentionPolicy {
-                            retention_window_seconds: 3600,
-                            max_events_per_channel: None,
-                            max_bytes_per_channel: None,
-                        },
-                    ),
-                },
-            )
-            .await;
-        }
-
         Ok(())
+    }
+
+    fn spawn_deferred_member_removed_webhook(
+        connection_manager: &Arc<dyn ConnectionManager + Send + Sync>,
+        webhook_integration: Option<&Arc<WebhookIntegration>>,
+        app_config: &App,
+        channel: &str,
+        user_id: &str,
+    ) {
+        if let Some(webhook_integration) = webhook_integration {
+            let wi = Arc::clone(webhook_integration);
+            let cm = Arc::clone(connection_manager);
+            let app = app_config.clone();
+            let ch = channel.to_string();
+            let uid = user_id.to_string();
+            webhook_integration.spawn_deferred(async move {
+                tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+                let still_gone = match Self::user_has_other_connections_in_presence_channel(
+                    cm, &app.id, &ch, &uid, None,
+                )
+                .await
+                {
+                    Ok(has_connections) => !has_connections,
+                    Err(_) => true,
+                };
+                if still_gone && let Err(e) = wi.send_member_removed(&app, &ch, &uid).await {
+                    tracing::warn!(user_id = %uid, channel = %ch, error = %e, "failed to send member_removed webhook");
+                }
+            });
+        }
     }
 
     async fn record_presence_transition(
@@ -1567,5 +1665,91 @@ mod tests {
         assert_eq!(page.items[0].event, PresenceHistoryEventKind::MemberAdded);
         assert_eq!(page.items[1].event, PresenceHistoryEventKind::MemberRemoved);
         assert_eq!(page.items[1].cause, PresenceHistoryEventCause::Disconnect);
+    }
+
+    #[tokio::test]
+    async fn process_pending_removal_serializes_with_presence_lock() {
+        let manager = PresenceManager::new();
+        let connection_manager: Arc<dyn ConnectionManager + Send + Sync> =
+            Arc::new(crate::local_adapter::LocalAdapter::new());
+        let store = Arc::new(MemoryPresenceHistoryStore::new(Default::default()));
+        let app = test_app();
+
+        connection_manager
+            .mark_presence_member_pending(&app.id, "presence-room", "user-lock", "sock-1", None, 42)
+            .await
+            .unwrap();
+
+        let lock_key = presence_lock_key(&app.id, "presence-room", "user-lock");
+        let lock = manager.get_presence_lock(&lock_key);
+        let held_guard = lock.lock().await;
+
+        let locks = Arc::clone(&manager.presence_locks);
+        let task = PendingRemovalTask {
+            _drain_guard: manager.pending_removals.token(),
+            connection_manager: Arc::clone(&connection_manager),
+            presence_history_store: store.clone(),
+            presence_history_enabled: true,
+            webhook_integration: None,
+            metrics: None,
+            app_config: app.clone(),
+            channel: "presence-room".to_string(),
+            user_id: "user-lock".to_string(),
+            socket_for_leave: Some("sock-1".to_string()),
+            generation: 42,
+            retention: Some(default_retention()),
+        };
+
+        let removal_handle = tokio::spawn(async move {
+            PresenceManager::process_pending_removal(&locks, task).await;
+        });
+
+        // While the per-user presence lock is held, pending removal must wait.
+        tokio::time::sleep(Duration::from_millis(25)).await;
+        assert!(
+            !removal_handle.is_finished(),
+            "process_pending_removal bypassed the per-user presence_lock"
+        );
+
+        drop(held_guard);
+        tokio::time::timeout(Duration::from_secs(2), removal_handle)
+            .await
+            .expect("process_pending_removal did not complete after lock release")
+            .unwrap();
+
+        let page = store
+            .read_page(PresenceHistoryReadRequest {
+                app_id: app.id.clone(),
+                channel: "presence-room".to_string(),
+                direction: PresenceHistoryDirection::OldestFirst,
+                limit: 10,
+                cursor: None,
+                bounds: Default::default(),
+            })
+            .await
+            .unwrap();
+        assert_eq!(page.items.len(), 1);
+        assert_eq!(page.items[0].event, PresenceHistoryEventKind::MemberRemoved);
+    }
+
+    #[test]
+    fn cleanup_stale_locks_retains_in_use_entries_atomically() {
+        let manager = PresenceManager::new();
+        for i in 0..100_005 {
+            manager
+                .presence_locks
+                .insert(format_compact!("app:ch:idle-{i}"), Arc::new(Mutex::new(())));
+        }
+        let active_key = format_compact!("app:ch:active");
+        let active_lock = manager.get_presence_lock(&active_key);
+
+        manager.cleanup_stale_locks();
+
+        assert_eq!(manager.presence_locks.len(), 1);
+        let retained = manager.get_presence_lock(&active_key);
+        assert!(
+            Arc::ptr_eq(&active_lock, &retained),
+            "cleanup_stale_locks evicted an in-use lock"
+        );
     }
 }

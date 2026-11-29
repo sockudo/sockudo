@@ -655,18 +655,20 @@ impl PresenceRegistry {
         client_id: &str,
         connection_id: &str,
     ) -> Vec<PresenceRemoval> {
-        let apps = self.apps.pin();
-        let Some(app) = apps.get(app_id) else {
-            return Vec::new();
+        let mut connections = {
+            let apps = self.apps.pin();
+            let Some(app) = apps.get(app_id) else {
+                return Vec::new();
+            };
+            let Some(state) = app.channels.get(channel) else {
+                return Vec::new();
+            };
+            state
+                .clients
+                .get(client_id)
+                .map(|client| client.connection_ids_except(connection_id))
+                .unwrap_or_default()
         };
-        let Some(state) = app.channels.get(channel) else {
-            return Vec::new();
-        };
-        let mut connections = state
-            .clients
-            .get(client_id)
-            .map(|client| client.connection_ids_except(connection_id))
-            .unwrap_or_default();
         connections.sort_unstable();
         let mut removals = Vec::with_capacity(connections.len());
         for old_connection_id in connections {
@@ -1093,5 +1095,43 @@ mod tests {
         assert_eq!(registry.member_count(), same_shard_clients.len());
         registry.unregister_connection("app", "connection");
         assert_eq!(registry.member_count(), 0);
+    }
+
+    #[test]
+    fn remove_client_except_does_not_deadlock_with_concurrent_enter() {
+        let registry = Arc::new(PresenceRegistry::new(1024));
+        registry.register_connection("app", "conn-a");
+        registry.register_connection("app", "conn-b");
+
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let reg_enter = Arc::clone(&registry);
+        let reg_remove = Arc::clone(&registry);
+
+        let worker = std::thread::spawn(move || {
+            let enter_thread = std::thread::spawn(move || {
+                for iteration in 0..500_u64 {
+                    let _ =
+                        reg_enter.enter("app", "room", member("conn-a", "client-1", iteration + 1));
+                    let _ =
+                        reg_enter.enter("app", "room", member("conn-b", "client-1", iteration + 1));
+                }
+            });
+
+            let remove_thread = std::thread::spawn(move || {
+                for _ in 0..500 {
+                    let _ = reg_remove.remove_client_except("app", "room", "client-1", "conn-b");
+                    let _ = reg_remove.remove_client_except("app", "room", "client-1", "conn-a");
+                }
+            });
+
+            enter_thread.join().unwrap();
+            remove_thread.join().unwrap();
+            let _ = done_tx.send(());
+        });
+
+        done_rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("PresenceRegistry::remove_client_except deadlocked with concurrent enter");
+        worker.join().unwrap();
     }
 }
