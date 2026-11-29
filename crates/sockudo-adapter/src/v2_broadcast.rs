@@ -34,7 +34,12 @@ pub(crate) fn serialized_json_len<T: serde::Serialize>(value: &T) -> Option<usiz
         if buf.capacity() > 64 * 1024 {
             buf.shrink_to(4096);
         }
-        ok.then_some(len)
+        if ok {
+            Some(len)
+        } else {
+            tracing::warn!("failed to measure serialized json length");
+            None
+        }
     })
 }
 

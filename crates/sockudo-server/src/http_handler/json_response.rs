@@ -9,6 +9,7 @@ use axum::body::Bytes;
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use serde::Serialize;
+use tracing::warn;
 
 use super::AppError;
 
@@ -29,7 +30,12 @@ pub(super) fn serialized_json_len<T: Serialize>(value: &T) -> usize {
         if buf.capacity() > 64 * 1024 {
             buf.shrink_to(4096);
         }
-        if ok { len } else { 0 }
+        if ok {
+            len
+        } else {
+            warn!("failed to measure serialized json length");
+            0
+        }
     })
 }
 
@@ -75,6 +81,10 @@ impl SonicJsonResponse {
         let body = if sonic_rs::from_str::<sonic_rs::LazyValue>(&cached).is_ok() {
             Bytes::from(cached)
         } else {
+            warn!(
+                cached_bytes = cached.len(),
+                "cached idempotency response is not valid json, falling back"
+            );
             Bytes::from_static(fallback.as_bytes())
         };
         Self {
