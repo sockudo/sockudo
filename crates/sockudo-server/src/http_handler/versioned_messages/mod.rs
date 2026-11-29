@@ -6,9 +6,7 @@ pub(crate) mod mutations;
 pub use mutations::{append_message, delete_message, update_message};
 
 use axum::{
-    Json,
     extract::{Extension, Path, Query, State},
-    http::StatusCode,
     response::IntoResponse,
 };
 use serde::Deserialize;
@@ -31,6 +29,7 @@ use tracing::{instrument, warn};
 
 use super::AppError;
 use super::ai::mutable_not_permitted;
+use super::json_response::SonicJsonResponse;
 use super::system::record_api_metrics;
 
 #[derive(Debug, Deserialize)]
@@ -277,9 +276,9 @@ pub async fn channel_message(
         channel: path.channel_name,
         item: build_versioned_realtime_message(&item),
     };
-    let response_json_bytes = sonic_rs::to_vec(&payload)?;
-    record_api_metrics(&handler, &path.app_id, 0, response_json_bytes.len()).await;
-    Ok((StatusCode::OK, Json(payload)))
+    let response = SonicJsonResponse::ok(&payload)?;
+    record_api_metrics(&handler, &path.app_id, 0, response.len()).await;
+    Ok(response)
 }
 
 /// GET /apps/{app_id}/channels/{channel_name}/messages/{message_serial}/versions
@@ -364,9 +363,9 @@ pub async fn channel_message_versions(
             })
             .collect(),
     };
-    let response_json_bytes = sonic_rs::to_vec(&payload)?;
-    record_api_metrics(&handler, &path.app_id, 0, response_json_bytes.len()).await;
-    Ok((StatusCode::OK, Json(payload)))
+    let response = SonicJsonResponse::ok(&payload)?;
+    record_api_metrics(&handler, &path.app_id, 0, response.len()).await;
+    Ok(response)
 }
 
 #[cfg(test)]

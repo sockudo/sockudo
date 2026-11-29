@@ -1,5 +1,6 @@
 use super::*;
 use crate::http_handler::test_support::*;
+use axum::http::StatusCode;
 use sockudo_adapter::ConnectionHandlerBuilder;
 use sockudo_adapter::local_adapter::LocalAdapter;
 use sockudo_app::memory_app_manager::MemoryAppManager;

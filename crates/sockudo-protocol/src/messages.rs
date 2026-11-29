@@ -1,10 +1,11 @@
 use ahash::AHashMap;
 use serde::de::Error as _;
-use serde::de::{MapAccess, Visitor};
+use serde::de::{DeserializeSeed, MapAccess, SeqAccess, Visitor};
+use serde::ser::SerializeMap;
 use serde::{Deserialize, Serialize};
-use serde_json::Value as JsonValue;
 use sonic_rs::prelude::*;
 use sonic_rs::{Value, json};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 use std::time::Duration;
 
@@ -162,7 +163,7 @@ pub fn is_ai_agent_publish_event(event: &str) -> bool {
 /// Flat only — no Object or Array variant so nesting is structurally impossible.
 /// A null header value. Ably admits `null` under `extras.headers` alongside
 /// strings, numbers and booleans.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(untagged)]
 pub enum ExtrasValue {
     String(String),
@@ -171,50 +172,298 @@ pub enum ExtrasValue {
     Null,
 }
 
+impl<'de> Deserialize<'de> for ExtrasValue {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        deserializer.deserialize_any(ExtrasValueVisitor)
+    }
+}
+
+struct ExtrasValueVisitor;
+
+impl<'de> Visitor<'de> for ExtrasValueVisitor {
+    type Value = ExtrasValue;
+
+    fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("a scalar JSON value (string, number, boolean, or null)")
+    }
+
+    fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+    where
+        E: serde::de::Error,
+    {
+        Ok(ExtrasValue::String(value.to_owned()))
+    }
+
+    fn visit_string<E>(self, value: String) -> Result<Self::Value, E>
+    where
+        E: serde::de::Error,
+    {
+        Ok(ExtrasValue::String(value))
+    }
+
+    fn visit_i64<E>(self, value: i64) -> Result<Self::Value, E>
+    where
+        E: serde::de::Error,
+    {
+        Ok(ExtrasValue::Number(value as f64))
+    }
+
+    fn visit_u64<E>(self, value: u64) -> Result<Self::Value, E>
+    where
+        E: serde::de::Error,
+    {
+        Ok(ExtrasValue::Number(value as f64))
+    }
+
+    fn visit_f64<E>(self, value: f64) -> Result<Self::Value, E>
+    where
+        E: serde::de::Error,
+    {
+        Ok(ExtrasValue::Number(value))
+    }
+
+    fn visit_bool<E>(self, value: bool) -> Result<Self::Value, E>
+    where
+        E: serde::de::Error,
+    {
+        Ok(ExtrasValue::Bool(value))
+    }
+
+    fn visit_unit<E>(self) -> Result<Self::Value, E>
+    where
+        E: serde::de::Error,
+    {
+        Ok(ExtrasValue::Null)
+    }
+
+    fn visit_none<E>(self) -> Result<Self::Value, E>
+    where
+        E: serde::de::Error,
+    {
+        Ok(ExtrasValue::Null)
+    }
+}
+
 /// Structured metadata envelope for V2-specific message features.
 ///
 /// Present on the wire for V2 connections only. V1 connections receive messages
 /// with extras stripped entirely. Pusher SDKs ignore unknown fields so the
 /// field is safe to carry through internal pipelines even when the publisher
 /// is V1.
-#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct MessageExtras {
     /// Flat metadata for server-side event name filtering.
     /// Must be a flat object — no nested objects, no arrays.
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub headers: Option<HashMap<String, ExtrasValue>>,
 
     /// If true: skip connection recovery buffer and webhook forwarding.
     /// Deliver to currently connected V2 subscribers only.
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub ephemeral: Option<bool>,
 
     /// Server-side deduplication key. If the same key arrives again within
     /// the app's idempotency TTL window, the message is silently dropped.
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub idempotency_key: Option<String>,
 
     /// V2-only push payload. HTTP publish with `extras.push` creates an
     /// asynchronous channel push event for push subscribers and is stripped from
     /// V1/Pusher-compatible WebSocket deliveries with the rest of `extras`.
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub push: Option<Value>,
 
     /// Per-message echo control. Overrides the connection-level echo setting
     /// when explicitly set.
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub echo: Option<bool>,
 
     /// AI Transport metadata convention over the existing V2 extras envelope.
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub ai: Option<AiExtras>,
 
     /// Supported compatibility extensions which are not native Sockudo
     /// semantics. Reserved native fields remain typed above and cannot be
     /// shadowed through this map.
-    #[serde(flatten, default, skip_serializing_if = "BTreeMap::is_empty")]
     pub opaque: BTreeMap<String, serde_json::Value>,
+}
+
+impl Serialize for MessageExtras {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        let len = usize::from(self.headers.is_some())
+            + usize::from(self.ephemeral.is_some())
+            + usize::from(self.idempotency_key.is_some())
+            + usize::from(self.push.is_some())
+            + usize::from(self.echo.is_some())
+            + usize::from(self.ai.is_some())
+            + self.opaque.len();
+        let mut map = serializer.serialize_map(Some(len))?;
+        if let Some(ref headers) = self.headers {
+            map.serialize_entry("headers", headers)?;
+        }
+        if let Some(ephemeral) = self.ephemeral {
+            map.serialize_entry("ephemeral", &ephemeral)?;
+        }
+        if let Some(ref idempotency_key) = self.idempotency_key {
+            map.serialize_entry("idempotencyKey", idempotency_key)?;
+        }
+        if let Some(ref push) = self.push {
+            map.serialize_entry("push", push)?;
+        }
+        if let Some(echo) = self.echo {
+            map.serialize_entry("echo", &echo)?;
+        }
+        if let Some(ref ai) = self.ai {
+            map.serialize_entry("ai", ai)?;
+        }
+        for (key, value) in &self.opaque {
+            map.serialize_entry(key, value)?;
+        }
+        map.end()
+    }
+}
+
+enum MessageExtrasKey {
+    Headers,
+    Ephemeral,
+    IdempotencyKey,
+    Push,
+    Echo,
+    Ai,
+    Other(String),
+}
+
+impl<'de> Deserialize<'de> for MessageExtrasKey {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        struct KeyVisitor;
+
+        impl<'de> Visitor<'de> for KeyVisitor {
+            type Value = MessageExtrasKey;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("a message extras field name")
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                Ok(match value {
+                    "headers" => MessageExtrasKey::Headers,
+                    "ephemeral" => MessageExtrasKey::Ephemeral,
+                    "idempotencyKey" => MessageExtrasKey::IdempotencyKey,
+                    "push" => MessageExtrasKey::Push,
+                    "echo" => MessageExtrasKey::Echo,
+                    "ai" => MessageExtrasKey::Ai,
+                    other => MessageExtrasKey::Other(other.to_owned()),
+                })
+            }
+
+            fn visit_string<E>(self, value: String) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                Ok(match value.as_str() {
+                    "headers" => MessageExtrasKey::Headers,
+                    "ephemeral" => MessageExtrasKey::Ephemeral,
+                    "idempotencyKey" => MessageExtrasKey::IdempotencyKey,
+                    "push" => MessageExtrasKey::Push,
+                    "echo" => MessageExtrasKey::Echo,
+                    "ai" => MessageExtrasKey::Ai,
+                    _ => MessageExtrasKey::Other(value),
+                })
+            }
+        }
+
+        deserializer.deserialize_identifier(KeyVisitor)
+    }
+}
+
+impl<'de> Deserialize<'de> for MessageExtras {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        struct MessageExtrasVisitor;
+
+        impl<'de> Visitor<'de> for MessageExtrasVisitor {
+            type Value = MessageExtras;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("a MessageExtras object")
+            }
+
+            fn visit_map<M>(self, mut map: M) -> Result<Self::Value, M::Error>
+            where
+                M: MapAccess<'de>,
+            {
+                let mut extras = MessageExtras::default();
+                let mut seen_headers = false;
+                let mut seen_ephemeral = false;
+                let mut seen_idempotency_key = false;
+                let mut seen_push = false;
+                let mut seen_echo = false;
+                let mut seen_ai = false;
+
+                while let Some(key) = map.next_key::<MessageExtrasKey>()? {
+                    match key {
+                        MessageExtrasKey::Headers => {
+                            if seen_headers {
+                                return Err(M::Error::duplicate_field("headers"));
+                            }
+                            seen_headers = true;
+                            extras.headers = map.next_value()?;
+                        }
+                        MessageExtrasKey::Ephemeral => {
+                            if seen_ephemeral {
+                                return Err(M::Error::duplicate_field("ephemeral"));
+                            }
+                            seen_ephemeral = true;
+                            extras.ephemeral = map.next_value()?;
+                        }
+                        MessageExtrasKey::IdempotencyKey => {
+                            if seen_idempotency_key {
+                                return Err(M::Error::duplicate_field("idempotencyKey"));
+                            }
+                            seen_idempotency_key = true;
+                            extras.idempotency_key = map.next_value()?;
+                        }
+                        MessageExtrasKey::Push => {
+                            if seen_push {
+                                return Err(M::Error::duplicate_field("push"));
+                            }
+                            seen_push = true;
+                            extras.push = map.next_value_seed(OptionSonicValueSeed)?;
+                        }
+                        MessageExtrasKey::Echo => {
+                            if seen_echo {
+                                return Err(M::Error::duplicate_field("echo"));
+                            }
+                            seen_echo = true;
+                            extras.echo = map.next_value()?;
+                        }
+                        MessageExtrasKey::Ai => {
+                            if seen_ai {
+                                return Err(M::Error::duplicate_field("ai"));
+                            }
+                            seen_ai = true;
+                            extras.ai = map.next_value()?;
+                        }
+                        MessageExtrasKey::Other(key) => {
+                            extras.opaque.insert(key, map.next_value()?);
+                        }
+                    }
+                }
+
+                Ok(extras)
+            }
+        }
+
+        deserializer.deserialize_map(MessageExtrasVisitor)
+    }
 }
 
 /// The value of `extras.ai.codec`, which two conventions share.
@@ -301,19 +550,136 @@ impl AiCodec {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct AiExtras {
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub transport: Option<HashMap<String, String>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub codec: Option<AiCodec>,
 
     /// Opaque codec metadata, including Ably AI Transport's `type`, nested
     /// `fields`, `stream`, and `ends`. Native transport/codec headers remain
     /// typed and validated separately.
-    #[serde(flatten, default, skip_serializing_if = "BTreeMap::is_empty")]
     pub opaque: BTreeMap<String, serde_json::Value>,
+}
+
+impl Serialize for AiExtras {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        let len = usize::from(self.transport.is_some())
+            + usize::from(self.codec.is_some())
+            + self.opaque.len();
+        let mut map = serializer.serialize_map(Some(len))?;
+        if let Some(ref transport) = self.transport {
+            map.serialize_entry("transport", transport)?;
+        }
+        if let Some(ref codec) = self.codec {
+            map.serialize_entry("codec", codec)?;
+        }
+        for (key, value) in &self.opaque {
+            map.serialize_entry(key, value)?;
+        }
+        map.end()
+    }
+}
+
+enum AiExtrasKey {
+    Transport,
+    Codec,
+    Other(String),
+}
+
+impl<'de> Deserialize<'de> for AiExtrasKey {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        struct KeyVisitor;
+
+        impl<'de> Visitor<'de> for KeyVisitor {
+            type Value = AiExtrasKey;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("an AI extras field name")
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                Ok(match value {
+                    "transport" => AiExtrasKey::Transport,
+                    "codec" => AiExtrasKey::Codec,
+                    other => AiExtrasKey::Other(other.to_owned()),
+                })
+            }
+
+            fn visit_string<E>(self, value: String) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                Ok(match value.as_str() {
+                    "transport" => AiExtrasKey::Transport,
+                    "codec" => AiExtrasKey::Codec,
+                    _ => AiExtrasKey::Other(value),
+                })
+            }
+        }
+
+        deserializer.deserialize_identifier(KeyVisitor)
+    }
+}
+
+impl<'de> Deserialize<'de> for AiExtras {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        struct AiExtrasVisitor;
+
+        impl<'de> Visitor<'de> for AiExtrasVisitor {
+            type Value = AiExtras;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("an AiExtras object")
+            }
+
+            fn visit_map<M>(self, mut map: M) -> Result<Self::Value, M::Error>
+            where
+                M: MapAccess<'de>,
+            {
+                let mut extras = AiExtras::default();
+                let mut seen_transport = false;
+                let mut seen_codec = false;
+
+                while let Some(key) = map.next_key::<AiExtrasKey>()? {
+                    match key {
+                        AiExtrasKey::Transport => {
+                            if seen_transport {
+                                return Err(M::Error::duplicate_field("transport"));
+                            }
+                            seen_transport = true;
+                            extras.transport = map.next_value()?;
+                        }
+                        AiExtrasKey::Codec => {
+                            if seen_codec {
+                                return Err(M::Error::duplicate_field("codec"));
+                            }
+                            seen_codec = true;
+                            extras.codec = map.next_value()?;
+                        }
+                        AiExtrasKey::Other(key) => {
+                            extras.opaque.insert(key, map.next_value()?);
+                        }
+                    }
+                }
+
+                Ok(extras)
+            }
+        }
+
+        deserializer.deserialize_map(AiExtrasVisitor)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -950,118 +1316,392 @@ pub enum MessageData {
     Json(Value),
 }
 
+/// Zero-copy borrowed-or-owned key helper for JSON object visitors.
+struct KeyStr<'de>(Cow<'de, str>);
+
+impl<'de> Deserialize<'de> for KeyStr<'de> {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        struct KeyStrVisitor;
+
+        impl<'de> Visitor<'de> for KeyStrVisitor {
+            type Value = KeyStr<'de>;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("a JSON object key string")
+            }
+
+            fn visit_borrowed_str<E>(self, value: &'de str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                Ok(KeyStr(Cow::Borrowed(value)))
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                Ok(KeyStr(Cow::Owned(value.to_owned())))
+            }
+
+            fn visit_string<E>(self, value: String) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                Ok(KeyStr(Cow::Owned(value)))
+            }
+        }
+
+        deserializer.deserialize_str(KeyStrVisitor)
+    }
+}
+
+/// Deserializes any Serde data model directly into `sonic_rs::Value` without
+/// round-tripping through `serde_json::Value` or re-parsing JSON text.
+struct SonicValueSeed;
+
+impl<'de> DeserializeSeed<'de> for SonicValueSeed {
+    type Value = Value;
+
+    fn deserialize<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        deserializer.deserialize_any(SonicValueVisitor)
+    }
+}
+
+struct OptionSonicValueSeed;
+
+impl<'de> DeserializeSeed<'de> for OptionSonicValueSeed {
+    type Value = Option<Value>;
+
+    fn deserialize<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        struct OptionVisitor;
+
+        impl<'de> Visitor<'de> for OptionVisitor {
+            type Value = Option<Value>;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("an optional JSON value")
+            }
+
+            fn visit_none<E>(self) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                Ok(None)
+            }
+
+            fn visit_unit<E>(self) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                Ok(None)
+            }
+
+            fn visit_some<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
+            where
+                D: serde::Deserializer<'de>,
+            {
+                SonicValueSeed.deserialize(deserializer).map(Some)
+            }
+        }
+
+        deserializer.deserialize_option(OptionVisitor)
+    }
+}
+
+struct SonicValueVisitor;
+
+impl<'de> Visitor<'de> for SonicValueVisitor {
+    type Value = Value;
+
+    fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("any valid JSON value")
+    }
+
+    fn visit_bool<E>(self, value: bool) -> Result<Self::Value, E>
+    where
+        E: serde::de::Error,
+    {
+        Ok(Value::from(value))
+    }
+
+    fn visit_i64<E>(self, value: i64) -> Result<Self::Value, E>
+    where
+        E: serde::de::Error,
+    {
+        Ok(Value::from(value))
+    }
+
+    fn visit_u64<E>(self, value: u64) -> Result<Self::Value, E>
+    where
+        E: serde::de::Error,
+    {
+        Ok(Value::from(value))
+    }
+
+    fn visit_i128<E>(self, value: i128) -> Result<Self::Value, E>
+    where
+        E: serde::de::Error,
+    {
+        i64::try_from(value)
+            .map(Value::from)
+            .map_err(|_| E::custom("JSON integer out of i64 range"))
+    }
+
+    fn visit_u128<E>(self, value: u128) -> Result<Self::Value, E>
+    where
+        E: serde::de::Error,
+    {
+        u64::try_from(value)
+            .map(Value::from)
+            .map_err(|_| E::custom("JSON integer out of u64 range"))
+    }
+
+    fn visit_f64<E>(self, value: f64) -> Result<Self::Value, E>
+    where
+        E: serde::de::Error,
+    {
+        sonic_rs::Number::from_f64(value)
+            .map(Value::from)
+            .ok_or_else(|| E::custom("MessageData contains a non-finite JSON number"))
+    }
+
+    fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+    where
+        E: serde::de::Error,
+    {
+        Ok(Value::from(value))
+    }
+
+    fn visit_string<E>(self, value: String) -> Result<Self::Value, E>
+    where
+        E: serde::de::Error,
+    {
+        Ok(Value::from(value.as_str()))
+    }
+
+    fn visit_none<E>(self) -> Result<Self::Value, E>
+    where
+        E: serde::de::Error,
+    {
+        Ok(Value::new_null())
+    }
+
+    fn visit_unit<E>(self) -> Result<Self::Value, E>
+    where
+        E: serde::de::Error,
+    {
+        Ok(Value::new_null())
+    }
+
+    fn visit_some<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        deserializer.deserialize_any(self)
+    }
+
+    fn visit_seq<A>(self, mut seq: A) -> Result<Self::Value, A::Error>
+    where
+        A: SeqAccess<'de>,
+    {
+        let mut array = sonic_rs::Array::with_capacity(seq.size_hint().unwrap_or(0));
+        while let Some(elem) = seq.next_element_seed(SonicValueSeed)? {
+            array.push(elem);
+        }
+        Ok(array.into_value())
+    }
+
+    fn visit_map<M>(self, mut map: M) -> Result<Self::Value, M::Error>
+    where
+        M: MapAccess<'de>,
+    {
+        let mut object = sonic_rs::Object::with_capacity(map.size_hint().unwrap_or(0));
+        while let Some(KeyStr(key)) = map.next_key::<KeyStr<'de>>()? {
+            let value = map.next_value_seed(SonicValueSeed)?;
+            object.insert(key.as_ref(), value);
+        }
+        Ok(object.into_value())
+    }
+}
+
 impl<'de> Deserialize<'de> for MessageData {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
     where
         D: serde::Deserializer<'de>,
     {
-        let v = JsonValue::deserialize(deserializer)?;
-        if let Some(s) = v.as_str() {
-            return Ok(MessageData::String(s.to_string()));
-        }
-        if let Some(obj) = v.as_object() {
-            // Flatten workaround for sonic-rs issue #114:
-            // manually split known structured keys and keep remaining keys in `extra`.
-            let channel_data = obj
-                .get("channel_data")
-                .and_then(|x| x.as_str())
-                .map(ToString::to_string);
-            let channel = obj
-                .get("channel")
-                .and_then(|x| x.as_str())
-                .map(ToString::to_string);
-            let user_data = obj
-                .get("user_data")
-                .and_then(|x| x.as_str())
-                .map(ToString::to_string);
+        struct MessageDataVisitor;
 
-            if channel_data.is_some() || channel.is_some() || user_data.is_some() {
-                let mut extra = AHashMap::new();
-                for (k, val) in obj.iter() {
-                    if k != "channel_data" && k != "channel" && k != "user_data" {
-                        extra.insert(
-                            k.to_string(),
-                            serde_json_value_to_sonic(val.clone()).map_err(D::Error::custom)?,
-                        );
+        impl<'de> Visitor<'de> for MessageDataVisitor {
+            type Value = MessageData;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("a string, binary payload, or JSON value")
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                Ok(MessageData::String(value.to_owned()))
+            }
+
+            fn visit_string<E>(self, value: String) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                Ok(MessageData::String(value))
+            }
+
+            fn visit_bytes<E>(self, value: &[u8]) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                Ok(MessageData::Binary(value.to_vec()))
+            }
+
+            fn visit_byte_buf<E>(self, value: Vec<u8>) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                Ok(MessageData::Binary(value))
+            }
+
+            fn visit_bool<E>(self, value: bool) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                SonicValueVisitor.visit_bool(value).map(MessageData::Json)
+            }
+
+            fn visit_i64<E>(self, value: i64) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                SonicValueVisitor.visit_i64(value).map(MessageData::Json)
+            }
+
+            fn visit_u64<E>(self, value: u64) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                SonicValueVisitor.visit_u64(value).map(MessageData::Json)
+            }
+
+            fn visit_i128<E>(self, value: i128) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                SonicValueVisitor.visit_i128(value).map(MessageData::Json)
+            }
+
+            fn visit_u128<E>(self, value: u128) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                SonicValueVisitor.visit_u128(value).map(MessageData::Json)
+            }
+
+            fn visit_f64<E>(self, value: f64) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                SonicValueVisitor.visit_f64(value).map(MessageData::Json)
+            }
+
+            fn visit_none<E>(self) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                Ok(MessageData::Json(Value::new_null()))
+            }
+
+            fn visit_unit<E>(self) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                Ok(MessageData::Json(Value::new_null()))
+            }
+
+            fn visit_some<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
+            where
+                D: serde::Deserializer<'de>,
+            {
+                deserializer.deserialize_any(self)
+            }
+
+            fn visit_seq<A>(self, seq: A) -> Result<Self::Value, A::Error>
+            where
+                A: SeqAccess<'de>,
+            {
+                SonicValueVisitor.visit_seq(seq).map(MessageData::Json)
+            }
+
+            fn visit_map<M>(self, mut map: M) -> Result<Self::Value, M::Error>
+            where
+                M: MapAccess<'de>,
+            {
+                let mut object = sonic_rs::Object::with_capacity(map.size_hint().unwrap_or(0));
+                let mut saw_structured_string_key = false;
+
+                while let Some(KeyStr(key)) = map.next_key::<KeyStr<'de>>()? {
+                    let value = map.next_value_seed(SonicValueSeed)?;
+                    if matches!(key.as_ref(), "channel_data" | "channel" | "user_data")
+                        && value.is_str()
+                    {
+                        saw_structured_string_key = true;
                     }
+                    object.insert(key.as_ref(), value);
                 }
-                return Ok(MessageData::Structured {
-                    channel_data,
-                    channel,
-                    user_data,
-                    extra,
-                });
-            }
-        }
-        Ok(MessageData::Json(
-            serde_json_value_to_sonic(v).map_err(D::Error::custom)?,
-        ))
-    }
-}
 
-fn serde_json_value_to_sonic(mut value: JsonValue) -> Result<Value, String> {
-    stabilize_serde_sonic_floats(&mut value)?;
-    let encoded = serde_json::to_string(&value)
-        .map_err(|err| format!("failed to encode json value for MessageData: {err}"))?;
-    sonic_rs::from_str(&encoded)
-        .map_err(|err| format!("failed to decode json value for MessageData: {err}"))
-}
-
-fn stabilize_serde_sonic_floats(value: &mut JsonValue) -> Result<(), String> {
-    match value {
-        JsonValue::Number(number) if number.is_f64() => {
-            // The two parsers can choose adjacent f64 values for the same extreme decimal.
-            // Canonicalizing their (usually one-step) cycle keeps mixed-library round trips stable.
-            let mut current = number
-                .as_f64()
-                .ok_or_else(|| "MessageData contains an invalid JSON number".to_string())?;
-            let mut representations = Vec::with_capacity(8);
-            for _ in 0..64 {
-                representations.push(current.to_bits());
-                let serde_encoded = serde_json::to_string(&current)
-                    .map_err(|err| format!("failed to encode floating-point MessageData: {err}"))?;
-                let sonic_number: f64 = sonic_rs::from_str(&serde_encoded)
-                    .map_err(|err| format!("failed to decode floating-point MessageData: {err}"))?;
-                let sonic_encoded = sonic_rs::to_string(&sonic_number).map_err(|err| {
-                    format!("failed to normalize floating-point MessageData: {err}")
-                })?;
-                let next = serde_json::from_str::<f64>(&sonic_encoded).map_err(|err| {
-                    format!("failed to normalize floating-point MessageData: {err}")
-                })?;
-                if let Some(cycle_start) = representations
-                    .iter()
-                    .position(|bits| *bits == next.to_bits())
-                {
-                    let canonical_bits = representations[cycle_start..]
-                        .iter()
-                        .copied()
-                        .min()
-                        .ok_or_else(|| {
-                            "MessageData float normalization produced an empty cycle".to_string()
-                        })?;
-                    let canonical = f64::from_bits(canonical_bits);
-                    *number = serde_json::Number::from_f64(canonical).ok_or_else(|| {
-                        "MessageData contains a non-finite JSON number".to_string()
-                    })?;
-                    return Ok(());
+                if !saw_structured_string_key {
+                    return Ok(MessageData::Json(object.into_value()));
                 }
-                current = next;
+
+                // Flatten workaround for sonic-rs issue #114:
+                // manually split known structured keys and keep remaining keys in `extra`.
+                let channel_data = object
+                    .get(&"channel_data")
+                    .and_then(|x| x.as_str())
+                    .map(ToString::to_string);
+                let channel = object
+                    .get(&"channel")
+                    .and_then(|x| x.as_str())
+                    .map(ToString::to_string);
+                let user_data = object
+                    .get(&"user_data")
+                    .and_then(|x| x.as_str())
+                    .map(ToString::to_string);
+
+                if channel_data.is_some() || channel.is_some() || user_data.is_some() {
+                    let mut extra = AHashMap::with_capacity(object.len());
+                    for (k, val) in object.iter_mut() {
+                        if k != "channel_data" && k != "channel" && k != "user_data" {
+                            extra.insert(k.to_string(), std::mem::take(val));
+                        }
+                    }
+                    return Ok(MessageData::Structured {
+                        channel_data,
+                        channel,
+                        user_data,
+                        extra,
+                    });
+                }
+
+                Ok(MessageData::Json(object.into_value()))
             }
-            Err("floating-point MessageData normalization exceeded its iteration limit".to_string())
         }
-        JsonValue::Array(values) => {
-            for value in values {
-                stabilize_serde_sonic_floats(value)?;
-            }
-            Ok(())
-        }
-        JsonValue::Object(values) => {
-            for value in values.values_mut() {
-                stabilize_serde_sonic_floats(value)?;
-            }
-            Ok(())
-        }
-        _ => Ok(()),
+
+        deserializer.deserialize_any(MessageDataVisitor)
     }
 }
 
@@ -1197,14 +1837,114 @@ impl<'de> Deserialize<'de> for ApiMessageData {
     where
         D: serde::Deserializer<'de>,
     {
-        // Untagged enum buffering is incompatible with sonic-rs Value.
-        // Use the same JSON bridge as MessageData for HTTP's serde_json reader.
-        match JsonValue::deserialize(deserializer)? {
-            JsonValue::String(value) => Ok(Self::String(value)),
-            value => serde_json_value_to_sonic(value)
-                .map(Self::Json)
-                .map_err(D::Error::custom),
+        struct ApiMessageDataVisitor;
+
+        impl<'de> Visitor<'de> for ApiMessageDataVisitor {
+            type Value = ApiMessageData;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("a string or JSON value")
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                Ok(ApiMessageData::String(value.to_owned()))
+            }
+
+            fn visit_string<E>(self, value: String) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                Ok(ApiMessageData::String(value))
+            }
+
+            fn visit_bool<E>(self, value: bool) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                SonicValueVisitor
+                    .visit_bool(value)
+                    .map(ApiMessageData::Json)
+            }
+
+            fn visit_i64<E>(self, value: i64) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                SonicValueVisitor.visit_i64(value).map(ApiMessageData::Json)
+            }
+
+            fn visit_u64<E>(self, value: u64) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                SonicValueVisitor.visit_u64(value).map(ApiMessageData::Json)
+            }
+
+            fn visit_i128<E>(self, value: i128) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                SonicValueVisitor
+                    .visit_i128(value)
+                    .map(ApiMessageData::Json)
+            }
+
+            fn visit_u128<E>(self, value: u128) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                SonicValueVisitor
+                    .visit_u128(value)
+                    .map(ApiMessageData::Json)
+            }
+
+            fn visit_f64<E>(self, value: f64) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                SonicValueVisitor.visit_f64(value).map(ApiMessageData::Json)
+            }
+
+            fn visit_none<E>(self) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                Ok(ApiMessageData::Json(Value::new_null()))
+            }
+
+            fn visit_unit<E>(self) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                Ok(ApiMessageData::Json(Value::new_null()))
+            }
+
+            fn visit_some<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
+            where
+                D: serde::Deserializer<'de>,
+            {
+                deserializer.deserialize_any(self)
+            }
+
+            fn visit_seq<A>(self, seq: A) -> Result<Self::Value, A::Error>
+            where
+                A: SeqAccess<'de>,
+            {
+                SonicValueVisitor.visit_seq(seq).map(ApiMessageData::Json)
+            }
+
+            fn visit_map<M>(self, map: M) -> Result<Self::Value, M::Error>
+            where
+                M: MapAccess<'de>,
+            {
+                SonicValueVisitor.visit_map(map).map(ApiMessageData::Json)
+            }
         }
+
+        deserializer.deserialize_any(ApiMessageDataVisitor)
     }
 }
 
@@ -2132,5 +2872,137 @@ mod tests {
         assert!(!None::<&str>.wants_cache());
 
         assert!(Some("cache").wants_cache());
+    }
+
+    #[test]
+    fn message_data_round_trip_is_stable_for_extreme_floats_and_all_wire_formats() {
+        use crate::wire::{WireFormat, deserialize_message, serialize_message};
+
+        let extreme_inputs = [
+            "0.0",
+            "-0.0",
+            "0.1",
+            "0.30000000000000004",
+            "1e-308",
+            "2.2250738585072014e-308",
+            "5e-324",
+            "1.7976931348623157e308",
+            "-1.7976931348623157e308",
+            "9007199254740993.0",
+            "1.2345678901234567e-100",
+            r#"{"a":5e-324,"b":[1.7976931348623157e308,-0.0,1e-308,42,-42,18446744073709551615]}"#,
+            r#"{"channel":"private-room","nested":{"x":2.2250738585072014e-308,"y":5e-324}}"#,
+        ];
+
+        for raw in extreme_inputs {
+            let from_serde: MessageData = serde_json::from_str(raw).unwrap();
+            let from_sonic: MessageData = sonic_rs::from_str(raw).unwrap();
+            for data in [from_serde, from_sonic] {
+                let message = PusherMessage {
+                    event: Some("float-test".to_string()),
+                    channel: Some("public-room".to_string()),
+                    data: Some(data),
+                    name: None,
+                    user_id: None,
+                    tags: None,
+                    sequence: None,
+                    conflation_key: None,
+                    message_id: None,
+                    stream_id: None,
+                    serial: None,
+                    idempotency_key: None,
+                    extras: None,
+                    delta_sequence: None,
+                    delta_conflation_key: None,
+                };
+                for format in [
+                    WireFormat::Json,
+                    WireFormat::MessagePack,
+                    WireFormat::Protobuf,
+                ] {
+                    let encoded = serialize_message(&message, format).unwrap();
+                    let decoded = deserialize_message(&encoded, format).unwrap();
+                    let reencoded = serialize_message(&decoded, format).unwrap();
+                    let redecode = deserialize_message(&reencoded, format).unwrap();
+                    assert_eq!(redecode, decoded, "unstable for {raw} in {format:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn message_data_structured_and_duplicate_key_semantics_match() {
+        let structured: MessageData =
+            sonic_rs::from_str(r#"{"channel":"presence-1","channel_data":"{}","extra":123}"#)
+                .unwrap();
+        assert!(matches!(
+            structured,
+            MessageData::Structured {
+                channel: Some(ref ch),
+                channel_data: Some(ref cd),
+                user_data: None,
+                ref extra,
+            } if ch == "presence-1" && cd == "{}" && extra.get("extra").and_then(|v| v.as_i64()) == Some(123)
+        ));
+
+        // Duplicate key overwriting string with non-string falls back to Json.
+        let overwritten: MessageData =
+            sonic_rs::from_str(r#"{"channel":"room","channel":123}"#).unwrap();
+        assert!(matches!(overwritten, MessageData::Json(_)));
+    }
+
+    #[test]
+    fn message_extras_and_ai_extras_round_trip_with_both_deserializers() {
+        let input = r#"{
+            "headers": {"tier": "pro", "score": 1.5, "ok": true, "empty": null},
+            "ephemeral": true,
+            "idempotencyKey": "idem-1",
+            "push": {"notification": {"title": "Hi"}},
+            "echo": false,
+            "ai": {
+                "transport": {"run-id": "r1"},
+                "codec": "vercel-ai-sdk-ui-message",
+                "type": "text-delta",
+                "fields": {"nested": [1, 2, 3]}
+            },
+            "ref": {"timeserial": "ts-1"}
+        }"#;
+
+        let from_sonic: MessageExtras = sonic_rs::from_str(input).unwrap();
+        let from_serde: MessageExtras = serde_json::from_str(input).unwrap();
+        assert_eq!(from_sonic, from_serde);
+        assert_eq!(from_sonic.ephemeral, Some(true));
+        assert_eq!(from_sonic.idempotency_key.as_deref(), Some("idem-1"));
+        assert_eq!(from_sonic.echo, Some(false));
+        assert_eq!(
+            from_sonic
+                .push
+                .as_ref()
+                .and_then(|v| v["notification"]["title"].as_str()),
+            Some("Hi")
+        );
+        assert_eq!(
+            from_sonic
+                .opaque_value("ref")
+                .and_then(|v| v["timeserial"].as_str()),
+            Some("ts-1")
+        );
+        assert!(from_sonic.validate_opaque().is_ok());
+
+        let reencoded = sonic_rs::to_string(&from_sonic).unwrap();
+        let reparsed: MessageExtras = sonic_rs::from_str(&reencoded).unwrap();
+        assert_eq!(reparsed, from_sonic);
+
+        // Null push deserializes as None; nested header values are rejected.
+        let null_push: MessageExtras = sonic_rs::from_str(r#"{"push": null}"#).unwrap();
+        assert!(null_push.push.is_none());
+
+        let nested_header = sonic_rs::from_str::<MessageExtras>(r#"{"headers":{"bad":{"a":1}}}"#);
+        assert!(nested_header.is_err());
+
+        // Duplicate known keys are rejected.
+        let dup_field =
+            sonic_rs::from_str::<MessageExtras>(r#"{"ephemeral": true, "ephemeral": false}"#);
+        assert!(dup_field.is_err());
     }
 }
