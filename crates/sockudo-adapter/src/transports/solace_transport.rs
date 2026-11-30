@@ -15,6 +15,7 @@ use parking_lot::Mutex;
 use rumqttc::Outgoing;
 use rumqttc::v5::mqttbytes::QoS;
 use rumqttc::v5::mqttbytes::v5::Publish;
+use rumqttc::v5::mqttbytes::v5::{Filter, SubscribeReasonCode};
 use rumqttc::v5::{AsyncClient, Event, EventLoop, Incoming};
 use sockudo_core::error::{Error, Result};
 use sockudo_core::metrics::MetricsInterface;
@@ -23,7 +24,7 @@ use sockudo_core::solace_client::{build_mqtt_options, qos_from_config};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, trace, warn};
 
@@ -107,6 +108,10 @@ struct Shared {
     listening: AtomicBool,
     /// Set once `Lost` has been reported, so `Restored` is only reported after a `Lost`.
     lost_reported: AtomicBool,
+    /// True while the broker has accepted every subscription on the current session.
+    subscribed: AtomicBool,
+    subscribe_lock: tokio::sync::Mutex<()>,
+    subscribe_waiter: Mutex<Option<oneshot::Sender<bool>>>,
     shutdown: CancellationToken,
     metrics: OnceLock<Arc<dyn MetricsInterface + Send + Sync>>,
     on_listener_state: OnceLock<Arc<dyn Fn(ListenerState) + Send + Sync>>,
@@ -164,6 +169,9 @@ impl HorizontalTransport for SolaceTransport {
             connected: AtomicBool::new(true),
             listening: AtomicBool::new(false),
             lost_reported: AtomicBool::new(false),
+            subscribed: AtomicBool::new(false),
+            subscribe_lock: tokio::sync::Mutex::new(()),
+            subscribe_waiter: Mutex::new(None),
             shutdown: CancellationToken::new(),
             metrics: OnceLock::new(),
             on_listener_state: OnceLock::new(),
@@ -239,7 +247,10 @@ impl HorizontalTransport for SolaceTransport {
             handlers.on_request.clone(),
         );
 
-        subscribe_all(&self.shared).await?;
+        tokio::time::timeout(self.shared.publish_timeout, subscribe_all(&self.shared))
+            .await
+            .map_err(|_| Error::Internal("Timed out subscribing on Solace".to_string()))??;
+        self.shared.subscribed.store(true, Ordering::Release);
         self.shared.listening.store(true, Ordering::Release);
         Ok(())
     }
@@ -249,13 +260,19 @@ impl HorizontalTransport for SolaceTransport {
     }
 
     async fn check_health(&self) -> Result<()> {
-        if self.shared.connected.load(Ordering::Acquire) {
-            Ok(())
-        } else {
-            Err(Error::Internal(
+        if !self.shared.connected.load(Ordering::Acquire) {
+            return Err(Error::Internal(
                 "Solace connection is not currently connected".to_string(),
-            ))
+            ));
         }
+        if self.shared.listening.load(Ordering::Acquire)
+            && !self.shared.subscribed.load(Ordering::Acquire)
+        {
+            return Err(Error::Internal(
+                "Solace subscriptions are not active".to_string(),
+            ));
+        }
+        Ok(())
     }
 
     fn set_metrics(&self, metrics: Arc<dyn MetricsInterface + Send + Sync>) {
@@ -295,15 +312,32 @@ async fn publish_payload(shared: &Shared, topic: &str, payload: Vec<u8>) -> Resu
     }
 }
 
+/// Subscribe to all topics in one packet and wait for the broker to accept every filter.
 async fn subscribe_all(shared: &Shared) -> Result<()> {
-    for topic in shared.topics.all() {
-        shared
-            .client
-            .subscribe(topic, shared.qos)
-            .await
-            .map_err(|e| Error::Internal(format!("Failed to subscribe on Solace: {e}")))?;
+    let _guard = shared.subscribe_lock.lock().await;
+    let (tx, rx) = oneshot::channel();
+    *shared.subscribe_waiter.lock() = Some(tx);
+    let filters: Vec<Filter> = shared
+        .topics
+        .all()
+        .into_iter()
+        .map(|topic| Filter::new(topic, shared.qos))
+        .collect();
+    if let Err(e) = shared.client.subscribe_many(filters).await {
+        *shared.subscribe_waiter.lock() = None;
+        return Err(Error::Internal(format!(
+            "Failed to subscribe on Solace: {e}"
+        )));
     }
-    Ok(())
+    match rx.await {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(Error::Internal(
+            "Solace rejected a subscription; check the client ACL for the topic prefix".to_string(),
+        )),
+        Err(_) => Err(Error::Internal(
+            "Solace session was reset before the subscription was confirmed".to_string(),
+        )),
+    }
 }
 
 /// Re-establish the subscriptions on a fresh session, retrying until they are queued, then
@@ -315,7 +349,10 @@ async fn resubscribe(shared: Arc<Shared>) {
             attempt = tokio::time::timeout(shared.publish_timeout, subscribe_all(&shared)) => attempt,
         };
         match attempt {
-            Ok(Ok(())) => break,
+            Ok(Ok(())) => {
+                shared.subscribed.store(true, Ordering::Release);
+                break;
+            }
             Ok(Err(e)) => warn!(adapter = DRIVER, error = %e, "resubscribe failed, retrying"),
             Err(_) => warn!(adapter = DRIVER, "resubscribe timed out, retrying"),
         }
@@ -346,6 +383,7 @@ async fn run_event_loop(shared: Arc<Shared>, mut eventloop: EventLoop, senders: 
             Ok(Event::Incoming(Incoming::ConnAck(_))) => {
                 reconnect_delay = RECONNECT_DELAY_MIN;
                 shared.connected.store(true, Ordering::Release);
+                shared.subscribed.store(false, Ordering::Release);
                 if shared.listening.load(Ordering::Acquire) {
                     // Sessions start clean, so subscriptions are gone after a reconnect.
                     tokio::spawn(resubscribe(shared.clone()));
@@ -353,16 +391,15 @@ async fn run_event_loop(shared: Arc<Shared>, mut eventloop: EventLoop, senders: 
                 info!(adapter = DRIVER, "transport connection established");
             }
             Ok(Event::Incoming(Incoming::SubAck(ack))) => {
-                if ack.return_codes.iter().any(|code| {
-                    !matches!(
-                        code,
-                        rumqttc::v5::mqttbytes::v5::SubscribeReasonCode::Success(_)
-                    )
-                }) {
-                    warn!(
-                        adapter = DRIVER,
-                        "broker rejected a subscription, check the client ACL for the topic prefix"
-                    );
+                let accepted = ack
+                    .return_codes
+                    .iter()
+                    .all(|code| matches!(code, SubscribeReasonCode::Success(_)));
+                if !accepted {
+                    warn!(adapter = DRIVER, "broker rejected a subscription");
+                }
+                if let Some(waiter) = shared.subscribe_waiter.lock().take() {
+                    let _ = waiter.send(accepted);
                 }
             }
             Ok(Event::Incoming(Incoming::Publish(publish))) => {
@@ -370,6 +407,7 @@ async fn run_event_loop(shared: Arc<Shared>, mut eventloop: EventLoop, senders: 
             }
             Ok(_) => {}
             Err(e) => {
+                shared.subscribed.store(false, Ordering::Release);
                 if shared.connected.swap(false, Ordering::AcqRel)
                     && shared.listening.load(Ordering::Acquire)
                     && !shared.lost_reported.swap(true, Ordering::AcqRel)
