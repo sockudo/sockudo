@@ -18,6 +18,8 @@ use crate::rabbitmq_adapter::RabbitMqAdapter;
 use crate::redis_adapter::{RedisAdapter, RedisAdapterOptions};
 #[cfg(feature = "redis-cluster")]
 use crate::redis_cluster_adapter::RedisClusterAdapter;
+#[cfg(feature = "solace")]
+use crate::solace_adapter::SolaceAdapter;
 use sockudo_core::error::{Error, Result};
 use std::sync::Arc;
 
@@ -63,6 +65,8 @@ pub enum TypedAdapter {
     Kafka(Arc<KafkaAdapter>),
     #[cfg(feature = "rabbitmq")]
     RabbitMq(Arc<RabbitMqAdapter>),
+    #[cfg(feature = "solace")]
+    Solace(Arc<SolaceAdapter>),
 }
 
 impl TypedAdapter {
@@ -88,6 +92,8 @@ impl TypedAdapter {
             TypedAdapter::Kafka(adapter) => adapter.local_adapter.clone(),
             #[cfg(feature = "rabbitmq")]
             TypedAdapter::RabbitMq(adapter) => adapter.local_adapter.clone(),
+            #[cfg(feature = "solace")]
+            TypedAdapter::Solace(adapter) => adapter.local_adapter.clone(),
         }
     }
 
@@ -163,6 +169,10 @@ impl TypedAdapter {
             TypedAdapter::RabbitMq(adapter) => {
                 adapter.set_cache_manager(cache_manager, idempotency_ttl);
             }
+            #[cfg(feature = "solace")]
+            TypedAdapter::Solace(adapter) => {
+                adapter.set_cache_manager(cache_manager, idempotency_ttl);
+            }
         }
     }
 
@@ -196,6 +206,8 @@ impl TypedAdapter {
             TypedAdapter::Kafka(adapter) => adapter.set_metrics(metrics).await,
             #[cfg(feature = "rabbitmq")]
             TypedAdapter::RabbitMq(adapter) => adapter.set_metrics(metrics).await,
+            #[cfg(feature = "solace")]
+            TypedAdapter::Solace(adapter) => adapter.set_metrics(metrics).await,
         }
     }
 }
@@ -487,6 +499,27 @@ impl AdapterFactory {
                     }
                 }
             }
+            #[cfg(feature = "solace")]
+            AdapterDriver::Solace => match SolaceAdapter::new(config.solace.clone()).await {
+                Ok(mut adapter) => {
+                    Self::configure_horizontal_adapter(&mut adapter, config, api_only).await?;
+                    let adapter = Arc::new(adapter);
+                    let typed = TypedAdapter::Solace(adapter.clone());
+                    Ok((adapter, typed))
+                }
+                Err(e) => {
+                    if !config.fallback_to_local {
+                        tracing::error!(adapter = "solace", error = %e, "failed to initialize adapter");
+                        return Err(e);
+                    }
+                    warn!(adapter = "solace", error = %e, "failed to initialize adapter, falling back to local");
+                    let local_adapter = Arc::new(LocalAdapter::new_with_buffer_multiplier(
+                        config.buffer_multiplier_per_cpu,
+                    ));
+                    let typed = TypedAdapter::Local(local_adapter.clone());
+                    Ok((local_adapter, typed))
+                }
+            },
             #[cfg(feature = "google-pubsub")]
             AdapterDriver::GooglePubSub => {
                 let google_pubsub_cfg = GooglePubSubAdapterConfig {
@@ -673,6 +706,23 @@ impl AdapterFactory {
                 }
                 warn!(
                     adapter = "rabbitmq",
+                    "adapter requested but not compiled in, falling back to local"
+                );
+                let local_adapter = Arc::new(LocalAdapter::new_with_buffer_multiplier(
+                    config.buffer_multiplier_per_cpu,
+                ));
+                let typed = TypedAdapter::Local(local_adapter.clone());
+                Ok((local_adapter, typed))
+            }
+            #[cfg(not(feature = "solace"))]
+            AdapterDriver::Solace => {
+                if !config.fallback_to_local {
+                    return Err(Error::HorizontalAdapter(
+                        "Solace adapter requested but not compiled in. Fallback to local adapter is disabled. Build with --features solace or set adapter.fallback_to_local = true".to_string()
+                    ));
+                }
+                warn!(
+                    adapter = "solace",
                     "adapter requested but not compiled in, falling back to local"
                 );
                 let local_adapter = Arc::new(LocalAdapter::new_with_buffer_multiplier(
