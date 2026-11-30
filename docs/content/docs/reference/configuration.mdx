@@ -482,9 +482,10 @@ prefix = "sockudo/queue"
 ```
 
 The same settings come from `SOLACE_*` environment variables (see
-[Environment variables](/docs/reference/environment-variables)); they apply to both
-`adapter.solace` and `queue.solace`. Because `SOLACE_PREFIX` sets both, set the queue prefix in the
-config file when the adapter and queue share a broker.
+[Environment variables](/docs/reference/environment-variables)). They are applied after the config
+file and to both `adapter.solace` and `queue.solace`, so they override the file. A `prefix` in
+`[queue.solace]` therefore has no effect while `SOLACE_PREFIX` is set. To give the adapter and the
+queue different prefixes, unset `SOLACE_PREFIX` and set both prefixes in the config file.
 
 Adapter messages use `<prefix>/broadcast`, `<prefix>/requests` and `<prefix>/responses`. Every node
 subscribes to all three, so the adapter is not persistent: messages published while a node is
