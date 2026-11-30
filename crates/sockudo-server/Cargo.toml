@@ -51,6 +51,7 @@ full = [
   "nats",
   "pulsar",
   "rabbitmq",
+  "solace",
   "google-pubsub",
   "kafka",
   "iggy",
@@ -99,6 +100,7 @@ redis-cluster = [
 nats = ["sockudo-core/nats", "sockudo-adapter/nats", "sockudo-delta?/nats", "sockudo-queue/nats", "sockudo-push?/nats"]
 pulsar = ["sockudo-core/pulsar", "sockudo-adapter/pulsar", "sockudo-queue/pulsar", "sockudo-push?/pulsar"]
 rabbitmq = ["sockudo-core/rabbitmq", "sockudo-adapter/rabbitmq", "sockudo-queue/rabbitmq", "sockudo-push?/rabbitmq"]
+solace = ["sockudo-core/solace", "sockudo-adapter/solace", "sockudo-queue/solace", "sockudo-push?/solace"]
 google-pubsub = ["sockudo-core/google-pubsub", "sockudo-adapter/google-pubsub", "sockudo-queue/google-pubsub", "sockudo-push?/google-pubsub"]
 kafka = ["sockudo-core/kafka", "sockudo-adapter/kafka", "sockudo-queue/kafka", "sockudo-push?/kafka"]
 iggy = ["sockudo-core/iggy", "sockudo-adapter/iggy", "sockudo-queue/iggy", "sockudo-push?/iggy"]
