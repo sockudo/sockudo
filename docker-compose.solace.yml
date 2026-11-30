@@ -1,0 +1,159 @@
+# =============================================================================
+# Sockudo + Solace PubSub+ horizontal scaling simulation
+#
+# Two Sockudo nodes share one Solace broker through the `solace` adapter. The nodes
+# connect with different connection types so both paths get exercised:
+#   sockudo-1  MQTT 5 over TCP        (SOLACE_CONNECTION_TYPE=mqtt, broker port 1883)
+#   sockudo-2  MQTT 5 over WebSocket  (SOLACE_CONNECTION_TYPE=ws,   broker port 8000)
+#
+# Usage:
+#   docker compose -f docker-compose.solace.yml up --build
+#   docker compose -f docker-compose.solace.yml down -v
+#
+# Check:
+#   curl -f http://localhost:6001/up/demo-app          # node 1 health
+#   curl -f http://localhost:6002/up/demo-app          # node 2 health
+#   open http://localhost:8080                         # Solace admin (admin / admin), see
+#                                                      # Clients and Subscriptions for
+#                                                      # sockudo/sim/broadcast|requests|responses
+# Connect one WebSocket client to each node (ports 6001 and 6002) with app key `demo-key`,
+# subscribe both to the same channel, and publish through either node's HTTP API; the other
+# node's client should receive the event over Solace.
+#
+# Development only: anonymous broker access, demo app credentials, memory drivers, no TLS.
+# The broker image and its default MQTT listeners (1883, 8000 on the `default` Message VPN)
+# are not verified by this repository's tests.
+# =============================================================================
+
+name: sockudo-solace
+
+x-sockudo: &sockudo
+  build:
+    context: .
+    dockerfile: Dockerfile
+    target: runtime
+    args:
+      # Lean build: only what this simulation needs.
+      SOCKUDO_FEATURES: "v2,solace"
+  image: sockudo-solace-sim:local
+  restart: unless-stopped
+  depends_on:
+    solace:
+      condition: service_healthy
+  networks:
+    - sockudo-solace
+
+x-sockudo-env: &sockudo-env
+  RUST_LOG: "info,sockudo=debug"
+  DEBUG: "false"
+  HOST: "0.0.0.0"
+  METRICS_ENABLED: "true"
+  METRICS_HOST: "0.0.0.0"
+  SHUTDOWN_GRACE_PERIOD: "5"
+
+  # In-process drivers; only the adapter crosses nodes.
+  APP_MANAGER_DRIVER: "memory"
+  CACHE_DRIVER: "memory"
+  QUEUE_DRIVER: "memory"
+  RATE_LIMITER_DRIVER: "memory"
+
+  # Horizontal adapter on Solace. Fail startup instead of silently running single-node.
+  ADAPTER_DRIVER: "solace"
+  ADAPTER_FALLBACK_TO_LOCAL: "false"
+  SOLACE_HOST: "solace"
+  SOLACE_PREFIX: "sockudo/sim"
+  SOLACE_QOS: "1"
+  SOLACE_NODES_NUMBER: "2"
+  SOLACE_REQUEST_TIMEOUT_MS: "5000"
+  SOLACE_CONNECTION_TIMEOUT_MS: "10000"
+
+  SOCKUDO_DEFAULT_APP_ID: "demo-app"
+  SOCKUDO_DEFAULT_APP_KEY: "demo-key"
+  SOCKUDO_DEFAULT_APP_SECRET: "demo-secret"
+  SOCKUDO_ENABLE_CLIENT_MESSAGES: "true"
+  SOCKUDO_DEFAULT_APP_ENABLED: "true"
+
+services:
+  # ---------------------------------------------------------------------------
+  # Solace PubSub+ Standard (single node, free tier)
+  # ---------------------------------------------------------------------------
+  solace:
+    image: solace/solace-pubsub-standard:latest
+    container_name: sockudo-solace-broker
+    shm_size: 1g
+    ulimits:
+      core: -1
+      nofile:
+        soft: 2448
+        hard: 38048
+    environment:
+      username_admin_globalaccesslevel: admin
+      username_admin_password: admin
+    ports:
+      - "8080:8080"   # admin UI and SEMP
+      - "1883:1883"   # MQTT over TCP
+      - "8000:8000"   # MQTT over WebSocket
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:5550/health-check/guaranteed-active || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 60s
+    networks:
+      - sockudo-solace
+
+  # ---------------------------------------------------------------------------
+  # Sockudo node 1: MQTT over TCP
+  # ---------------------------------------------------------------------------
+  sockudo-1:
+    <<: *sockudo
+    container_name: sockudo-solace-1
+    environment:
+      <<: *sockudo-env
+      PORT: "6001"
+      METRICS_PORT: "9601"
+      INSTANCE_PROCESS_ID: "sockudo-1"
+      SOLACE_CONNECTION_TYPE: "mqtt"
+      SOLACE_PORT: "1883"
+    ports:
+      - "6001:6001"
+      - "9601:9601"
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:6001/up/demo-app"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+
+  # ---------------------------------------------------------------------------
+  # Sockudo node 2: MQTT over WebSocket
+  # ---------------------------------------------------------------------------
+  sockudo-2:
+    <<: *sockudo
+    container_name: sockudo-solace-2
+    depends_on:
+      solace:
+        condition: service_healthy
+      sockudo-1:
+        condition: service_started
+    environment:
+      <<: *sockudo-env
+      PORT: "6002"
+      METRICS_PORT: "9602"
+      INSTANCE_PROCESS_ID: "sockudo-2"
+      SOLACE_CONNECTION_TYPE: "ws"
+      SOLACE_PORT: "8000"
+      SOLACE_WS_PATH: "/"
+    ports:
+      - "6002:6002"
+      - "9602:9602"
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:6002/up/demo-app"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+
+networks:
+  sockudo-solace:
+    driver: bridge
