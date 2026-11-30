@@ -63,8 +63,15 @@ struct Confirmations {
     stale_sends: usize,
     /// Publishes on the wire, waiting for the broker PUBACK.
     in_flight: HashMap<u16, PublishWaiter>,
-    /// Waiter for the SUBACK of the subscription being established.
-    subscribe_waiter: Option<oneshot::Sender<bool>>,
+    /// The subscribe handed to the client whose packet id is not known yet.
+    awaiting_subscribe: Option<oneshot::Sender<bool>>,
+    /// True once `awaiting_subscribe` has been queued in the client.
+    subscribe_queued: bool,
+    /// Abandoned subscribes that may still leave the client later. Their outgoing events are
+    /// skipped so they are not attributed to a newer subscribe.
+    stale_subscribe_sends: usize,
+    /// Subscribes on the wire, waiting for the broker SUBACK.
+    subscribe_in_flight: HashMap<u16, oneshot::Sender<bool>>,
 }
 
 struct Shared {
@@ -253,12 +260,17 @@ impl Shared {
             .await
             .map_err(|_| Error::Queue("Timed out waiting to subscribe on Solace".to_string()))?;
         let (tx, rx) = oneshot::channel();
-        self.confirmations.lock().subscribe_waiter = Some(tx);
+        {
+            let mut confirmations = self.confirmations.lock();
+            confirmations.awaiting_subscribe = Some(tx);
+            confirmations.subscribe_queued = false;
+        }
         let result = tokio::time::timeout_at(deadline, async {
             self.client
                 .subscribe(filter, QoS::AtMostOnce)
                 .await
                 .map_err(|e| Error::Queue(format!("Failed to subscribe to Solace queue: {e}")))?;
+            self.confirmations.lock().subscribe_queued = true;
             match rx.await {
                 Ok(true) => Ok(()),
                 Ok(false) => Err(Error::Queue(
@@ -271,12 +283,24 @@ impl Shared {
             }
         })
         .await;
-        self.confirmations.lock().subscribe_waiter = None;
+        self.finish_subscribe();
         result.unwrap_or_else(|_| {
             Err(Error::Queue(
                 "Timed out waiting for Solace to confirm the subscription".to_string(),
             ))
         })
+    }
+
+    fn finish_subscribe(&self) {
+        let mut confirmations = self.confirmations.lock();
+        // A queued subscribe that never reported a packet id may still leave later.
+        if confirmations.awaiting_subscribe.take().is_some() && confirmations.subscribe_queued {
+            confirmations.stale_subscribe_sends += 1;
+        }
+        confirmations.subscribe_queued = false;
+        confirmations
+            .subscribe_in_flight
+            .retain(|_, waiter| !waiter.is_closed());
     }
 
     fn on_outgoing_publish(&self, pkid: u16) {
@@ -311,16 +335,37 @@ impl Shared {
         let _ = waiter.send(result);
     }
 
-    fn on_suback(&self, accepted: bool) {
-        if let Some(waiter) = self.confirmations.lock().subscribe_waiter.take() {
-            let _ = waiter.send(accepted);
+    fn on_outgoing_subscribe(&self, pkid: u16) {
+        if pkid == 0 {
+            return;
+        }
+        let mut confirmations = self.confirmations.lock();
+        // A retransmission reuses the packet id.
+        if confirmations.subscribe_in_flight.contains_key(&pkid) {
+            return;
+        }
+        if confirmations.stale_subscribe_sends > 0 {
+            confirmations.stale_subscribe_sends -= 1;
+            return;
+        }
+        if let Some(waiter) = confirmations.awaiting_subscribe.take() {
+            confirmations.subscribe_in_flight.insert(pkid, waiter);
         }
     }
 
-    /// Fail publishes that were on the wire when the session ended. Publishes still queued in
+    fn on_suback(&self, pkid: u16, accepted: bool) {
+        let Some(waiter) = self.confirmations.lock().subscribe_in_flight.remove(&pkid) else {
+            return;
+        };
+        let _ = waiter.send(accepted);
+    }
+
+    /// Fail requests that were on the wire when the session ended. Requests still queued in
     /// the client keep their place, so their confirmations stay aligned.
     fn fail_in_flight(&self) {
-        self.confirmations.lock().in_flight.clear();
+        let mut confirmations = self.confirmations.lock();
+        confirmations.in_flight.clear();
+        confirmations.subscribe_in_flight.clear();
     }
 }
 
@@ -379,18 +424,22 @@ async fn run_event_loop(shared: Arc<Shared>, mut eventloop: EventLoop) {
                 info!("queue connection established");
             }
             Ok(Event::Incoming(Incoming::SubAck(ack))) => {
-                shared.on_suback(ack.return_codes.iter().all(|code| {
-                    matches!(
-                        code,
-                        rumqttc::v5::mqttbytes::v5::SubscribeReasonCode::Success(_)
-                    )
-                }));
+                shared.on_suback(
+                    ack.pkid,
+                    ack.return_codes.iter().all(|code| {
+                        matches!(
+                            code,
+                            rumqttc::v5::mqttbytes::v5::SubscribeReasonCode::Success(_)
+                        )
+                    }),
+                );
             }
             Ok(Event::Incoming(Incoming::PubAck(ack))) => {
                 shared.on_puback(ack.pkid, ack.reason);
             }
             Ok(Event::Incoming(Incoming::Publish(publish))) => dispatch_delivery(&shared, publish),
             Ok(Event::Outgoing(Outgoing::Publish(pkid))) => shared.on_outgoing_publish(pkid),
+            Ok(Event::Outgoing(Outgoing::Subscribe(pkid))) => shared.on_outgoing_subscribe(pkid),
             Ok(_) => {}
             Err(e) => {
                 shared.connected.store(false, Ordering::Release);
@@ -727,6 +776,55 @@ mod tests {
             rx.try_recv(),
             Err(oneshot::error::TryRecvError::Closed)
         ));
+    }
+
+    #[test]
+    fn suback_resolves_the_waiter_that_owns_the_packet_id() {
+        let shared = test_shared();
+        let (tx, mut rx) = oneshot::channel();
+        shared.confirmations.lock().awaiting_subscribe = Some(tx);
+        shared.on_outgoing_subscribe(5);
+        shared.on_suback(5, true);
+        assert!(rx.try_recv().unwrap());
+    }
+
+    #[test]
+    fn abandoned_subscribe_is_not_attributed_to_the_next_subscription() {
+        let shared = test_shared();
+        // Subscribe A timed out while queued, then B registers its waiter.
+        shared.confirmations.lock().stale_subscribe_sends = 1;
+        let (tx_b, mut rx_b) = oneshot::channel();
+        shared.confirmations.lock().awaiting_subscribe = Some(tx_b);
+
+        // A leaves the client first and gets packet id 1; B gets packet id 2.
+        shared.on_outgoing_subscribe(1);
+        shared.on_outgoing_subscribe(2);
+        shared.on_suback(1, true);
+        assert!(rx_b.try_recv().is_err(), "A's SUBACK must not resolve B");
+        shared.on_suback(2, false);
+        assert!(!rx_b.try_recv().unwrap());
+    }
+
+    #[test]
+    fn late_suback_after_finish_does_not_resolve_a_newer_subscription() {
+        let shared = test_shared();
+        // A reached the wire, but its waiter was dropped when the call timed out.
+        let (tx_a, rx_a) = oneshot::channel();
+        shared.confirmations.lock().awaiting_subscribe = Some(tx_a);
+        shared.on_outgoing_subscribe(3);
+        drop(rx_a);
+        shared.finish_subscribe();
+
+        let (tx_b, mut rx_b) = oneshot::channel();
+        shared.confirmations.lock().awaiting_subscribe = Some(tx_b);
+        shared.on_outgoing_subscribe(4);
+        shared.on_suback(3, true);
+        assert!(
+            rx_b.try_recv().is_err(),
+            "A's late SUBACK must not resolve B"
+        );
+        shared.on_suback(4, true);
+        assert!(rx_b.try_recv().unwrap());
     }
 
     #[test]
