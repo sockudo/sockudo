@@ -23,6 +23,8 @@ pub mod queue;
 pub mod rate_limiter;
 #[cfg(feature = "redis")]
 pub mod redis_client;
+#[cfg(feature = "solace")]
+pub mod solace_client;
 pub mod token;
 pub mod utils;
 pub mod version_store;

@@ -11,6 +11,7 @@ pub struct AdapterConfig {
     pub nats: NatsAdapterConfig,
     pub pulsar: PulsarAdapterConfig,
     pub rabbitmq: RabbitMqAdapterConfig,
+    pub solace: SolaceAdapterConfig,
     pub google_pubsub: GooglePubSubAdapterConfig,
     pub kafka: KafkaAdapterConfig,
     pub iggy: IggyConfig,
@@ -67,6 +68,7 @@ impl Default for AdapterConfig {
             nats: NatsAdapterConfig::default(),
             pulsar: PulsarAdapterConfig::default(),
             rabbitmq: RabbitMqAdapterConfig::default(),
+            solace: SolaceAdapterConfig::default(),
             google_pubsub: GooglePubSubAdapterConfig::default(),
             kafka: KafkaAdapterConfig::default(),
             iggy: IggyConfig::default(),
@@ -234,6 +236,163 @@ pub struct RabbitMqAdapterConfig {
     pub request_timeout_ms: u64,
     pub connection_timeout_ms: u64,
     pub nodes_number: Option<u32>,
+}
+
+/// How Sockudo connects to a Solace PubSub+ broker. Every variant speaks MQTT 5.0; the
+/// variants differ in the transport underneath it.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum SolaceConnectionType {
+    /// MQTT over plain TCP (broker default port 1883).
+    #[default]
+    Mqtt,
+    /// MQTT over TLS (broker default port 8883).
+    Mqtts,
+    /// MQTT over WebSocket (broker default port 8000).
+    Ws,
+    /// MQTT over secure WebSocket (broker default port 8443).
+    Wss,
+}
+
+impl SolaceConnectionType {
+    #[must_use]
+    pub const fn default_port(self) -> u16 {
+        match self {
+            Self::Mqtt => 1883,
+            Self::Mqtts => 8883,
+            Self::Ws => 8000,
+            Self::Wss => 8443,
+        }
+    }
+
+    #[must_use]
+    pub const fn is_websocket(self) -> bool {
+        matches!(self, Self::Ws | Self::Wss)
+    }
+
+    #[must_use]
+    pub const fn is_tls(self) -> bool {
+        matches!(self, Self::Mqtts | Self::Wss)
+    }
+
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Mqtt => "mqtt",
+            Self::Mqtts => "mqtts",
+            Self::Ws => "ws",
+            Self::Wss => "wss",
+        }
+    }
+}
+
+impl std::str::FromStr for SolaceConnectionType {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "mqtt" | "tcp" => Ok(Self::Mqtt),
+            "mqtts" | "ssl" | "tls" => Ok(Self::Mqtts),
+            "ws" | "mqtt-ws" | "websocket" => Ok(Self::Ws),
+            "wss" | "mqtt-wss" | "websocket-secure" => Ok(Self::Wss),
+            _ => Err(format!("Unknown Solace connection type: {s}")),
+        }
+    }
+}
+
+/// Solace PubSub+ connection settings shared by the adapter and the queue backend.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SolaceAdapterConfig {
+    pub connection_type: SolaceConnectionType,
+    pub host: String,
+    /// Falls back to the connection type's default port when unset.
+    pub port: Option<u16>,
+    /// URL path for the WebSocket upgrade. Ignored for TCP connection types.
+    pub ws_path: String,
+    pub username: Option<String>,
+    pub password: Option<String>,
+    /// PEM file with the CA certificates that sign the broker certificate. System roots are
+    /// used when unset. Only used by `mqtts` and `wss`.
+    pub tls_ca_file: Option<String>,
+    /// Topic prefix. Must not contain MQTT wildcards.
+    pub prefix: String,
+    /// MQTT QoS for adapter messages: 0 (at most once) or 1 (at least once).
+    pub qos: u8,
+    pub keep_alive_secs: u64,
+    /// Largest MQTT packet accepted from the broker.
+    pub max_packet_size_bytes: u32,
+    pub request_timeout_ms: u64,
+    pub connection_timeout_ms: u64,
+    pub nodes_number: Option<u32>,
+}
+
+impl std::fmt::Debug for SolaceAdapterConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SolaceAdapterConfig")
+            .field("connection_type", &self.connection_type)
+            .field("host", &self.host)
+            .field("port", &self.port)
+            .field("ws_path", &self.ws_path)
+            .field("username", &self.username.as_ref().map(|_| "<redacted>"))
+            .field("password", &self.password.as_ref().map(|_| "<redacted>"))
+            .field("prefix", &self.prefix)
+            .field("qos", &self.qos)
+            .finish_non_exhaustive()
+    }
+}
+
+impl SolaceAdapterConfig {
+    #[must_use]
+    pub fn effective_port(&self) -> u16 {
+        self.port
+            .unwrap_or_else(|| self.connection_type.default_port())
+    }
+
+    /// `ws://host:port/path` style broker URL for WebSocket connection types.
+    #[must_use]
+    pub fn websocket_url(&self) -> String {
+        let scheme = if self.connection_type.is_tls() {
+            "wss"
+        } else {
+            "ws"
+        };
+        let path = self.ws_path.trim();
+        let path = if path.is_empty() || path == "/" {
+            String::new()
+        } else if path.starts_with('/') {
+            path.to_string()
+        } else {
+            format!("/{path}")
+        };
+        format!("{scheme}://{}:{}{path}", self.host, self.effective_port())
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        if self.host.trim().is_empty() {
+            return Err("solace host must not be empty".to_string());
+        }
+        if self.qos > 1 {
+            return Err("solace qos must be 0 or 1".to_string());
+        }
+        validate_solace_topic(&self.prefix).map_err(|e| format!("solace prefix {e}"))?;
+        if self.host.contains(['/', '?', '#', '@', ' ']) {
+            return Err("solace host must be a bare host name or address".to_string());
+        }
+        if self.tls_ca_file.is_some() && !self.connection_type.is_tls() {
+            return Err(format!(
+                "solace tls_ca_file is set but connection_type {} does not use TLS",
+                self.connection_type.as_str()
+            ));
+        }
+        if self.keep_alive_secs == 0 {
+            return Err("solace keep_alive_secs must be greater than 0".to_string());
+        }
+        if self.max_packet_size_bytes == 0 {
+            return Err("solace max_packet_size_bytes must be greater than 0".to_string());
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -502,6 +661,50 @@ impl Default for RabbitMqAdapterConfig {
         Self {
             url: "amqp://guest:guest@127.0.0.1:5672/%2f".to_string(),
             prefix: "sockudo_adapter".to_string(),
+            request_timeout_ms: 5000,
+            connection_timeout_ms: 5000,
+            nodes_number: None,
+        }
+    }
+}
+
+/// Check a Solace topic path: non-empty `/`-separated segments of `[A-Za-z0-9._-]`, at most
+/// 200 bytes, not starting with `$`. This keeps prefixes and queue names from forming
+/// wildcards, shared subscriptions, or system topics.
+pub fn validate_solace_topic(topic: &str) -> Result<(), String> {
+    if topic.is_empty() || topic.len() > 200 {
+        return Err("must be 1 to 200 bytes".to_string());
+    }
+    for segment in topic.split('/') {
+        if segment.is_empty()
+            || segment.starts_with('$')
+            || !segment
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+        {
+            return Err(
+                "must use non-empty segments of letters, digits, '.', '_' or '-' separated by '/'"
+                    .to_string(),
+            );
+        }
+    }
+    Ok(())
+}
+
+impl Default for SolaceAdapterConfig {
+    fn default() -> Self {
+        Self {
+            connection_type: SolaceConnectionType::default(),
+            host: "127.0.0.1".to_string(),
+            port: None,
+            ws_path: "/".to_string(),
+            username: None,
+            password: None,
+            tls_ca_file: None,
+            prefix: "sockudo/adapter".to_string(),
+            qos: 1,
+            keep_alive_secs: 30,
+            max_packet_size_bytes: 512 * 1024,
             request_timeout_ms: 5000,
             connection_timeout_ms: 5000,
             nodes_number: None,

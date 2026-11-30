@@ -39,6 +39,7 @@ pub enum PushQueueDriver {
     Nats,
     Pulsar,
     RabbitMq,
+    Solace,
     #[serde(rename = "google-pubsub")]
     GooglePubsub,
     Kafka,
@@ -57,6 +58,7 @@ impl FromStr for PushQueueDriver {
             "nats" => Ok(Self::Nats),
             "pulsar" => Ok(Self::Pulsar),
             "rabbitmq" | "rabbit-mq" => Ok(Self::RabbitMq),
+            "solace" | "solace-pubsub" | "solace_pubsub" => Ok(Self::Solace),
             "google-pubsub" | "google_pubsub" | "gcp-pubsub" | "pubsub" => Ok(Self::GooglePubsub),
             "kafka" => Ok(Self::Kafka),
             "iggy" | "apache-iggy" | "apache_iggy" => Ok(Self::Iggy),

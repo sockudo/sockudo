@@ -521,6 +521,7 @@ fn push_queue_driver_name(driver: &PushQueueDriver) -> &'static str {
         PushQueueDriver::Nats => "nats",
         PushQueueDriver::Pulsar => "pulsar",
         PushQueueDriver::RabbitMq => "rabbitmq",
+        PushQueueDriver::Solace => "solace",
         PushQueueDriver::GooglePubsub => "google-pubsub",
         PushQueueDriver::Kafka => "kafka",
         PushQueueDriver::Iggy => "iggy",

@@ -87,6 +87,10 @@ pub(super) fn apply(options: &mut ServerOptions) -> Result<(), Box<dyn std::erro
         options.adapter.rabbitmq.nodes_number = Some(nodes);
     }
 
+    // --- Solace Adapter and queue backend ---
+    apply_solace_env(&mut options.adapter.solace)?;
+    apply_solace_env(&mut options.queue.solace)?;
+
     // --- Google Pub/Sub Adapter ---
     if let Ok(project_id) = std::env::var("GOOGLE_PUBSUB_PROJECT_ID") {
         options.adapter.google_pubsub.project_id = project_id;
@@ -312,5 +316,45 @@ pub(super) fn apply(options: &mut ServerOptions) -> Result<(), Box<dyn std::erro
     options.adapter.omq.send_hwm = parse_env::<u32>("OMQ_SEND_HWM", options.adapter.omq.send_hwm);
     options.adapter.omq.recv_hwm = parse_env::<u32>("OMQ_RECV_HWM", options.adapter.omq.recv_hwm);
 
+    Ok(())
+}
+
+/// Both `adapter.solace` and `queue.solace` read the same `SOLACE_*` variables.
+fn apply_solace_env(config: &mut SolaceAdapterConfig) -> Result<(), Box<dyn std::error::Error>> {
+    if let Ok(value) = std::env::var("SOLACE_CONNECTION_TYPE") {
+        config.connection_type = value.parse::<SolaceConnectionType>()?;
+    }
+    if let Ok(host) = std::env::var("SOLACE_HOST") {
+        config.host = host;
+    }
+    if let Some(port) = parse_env_optional::<u16>("SOLACE_PORT") {
+        config.port = Some(port);
+    }
+    if let Ok(path) = std::env::var("SOLACE_WS_PATH") {
+        config.ws_path = path;
+    }
+    if let Ok(username) = std::env::var("SOLACE_USERNAME") {
+        config.username = Some(username);
+    }
+    if let Ok(password) = std::env::var("SOLACE_PASSWORD") {
+        config.password = Some(password);
+    }
+    if let Ok(path) = std::env::var("SOLACE_TLS_CA_FILE") {
+        config.tls_ca_file = Some(path);
+    }
+    if let Ok(prefix) = std::env::var("SOLACE_PREFIX") {
+        config.prefix = prefix;
+    }
+    config.qos = parse_env::<u8>("SOLACE_QOS", config.qos);
+    config.keep_alive_secs = parse_env::<u64>("SOLACE_KEEP_ALIVE_SECS", config.keep_alive_secs);
+    config.max_packet_size_bytes =
+        parse_env::<u32>("SOLACE_MAX_PACKET_SIZE_BYTES", config.max_packet_size_bytes);
+    config.connection_timeout_ms =
+        parse_env::<u64>("SOLACE_CONNECTION_TIMEOUT_MS", config.connection_timeout_ms);
+    config.request_timeout_ms =
+        parse_env::<u64>("SOLACE_REQUEST_TIMEOUT_MS", config.request_timeout_ms);
+    if let Some(nodes) = parse_env_optional::<u32>("SOLACE_NODES_NUMBER") {
+        config.nodes_number = Some(nodes);
+    }
     Ok(())
 }

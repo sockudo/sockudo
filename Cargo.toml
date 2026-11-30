@@ -126,6 +126,7 @@ tikv-jemallocator = "0.7"
 moka = { version = "0.12.11", features = ["future", "sync"] }
 lapin = { version = "4.3.0", default-features = false, features = ["rustls", "tokio"] }
 omq-tokio = "0.39.2"
+rumqttc = { version = "0.25.1", default-features = false, features = ["use-rustls-no-provider", "websocket"] }
 num_cpus = "1.17.0"
 oxidelta = "0.1.4"
 parking_lot = "0.13.0"

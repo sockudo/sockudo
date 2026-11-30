@@ -57,6 +57,7 @@ pub struct QueueConfig {
     pub nats: NatsAdapterConfig,
     pub pulsar: PulsarAdapterConfig,
     pub rabbitmq: RabbitMqAdapterConfig,
+    pub solace: SolaceAdapterConfig,
     pub google_pubsub: GooglePubSubAdapterConfig,
     pub kafka: KafkaAdapterConfig,
     pub iggy: IggyConfig,
