@@ -33,9 +33,9 @@ use sockudo_core::queue::{
 };
 use sockudo_core::solace_client::build_mqtt_options;
 use sockudo_core::webhook_types::{JobData, JobProcessorFnAsync};
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 use tokio::sync::{Semaphore, mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
@@ -50,12 +50,21 @@ const DISCONNECT_FLUSH_TIMEOUT: Duration = Duration::from_millis(500);
 
 type PublishWaiter = oneshot::Sender<std::result::Result<(), String>>;
 
+/// Publish confirmations. Only one publish is outstanding at a time (`publish_lock`), so the
+/// next outgoing packet id and PUBACK belong to it.
 #[derive(Default)]
 struct Confirmations {
-    /// Publishes handed to the client whose packet id is not known yet, in send order.
-    awaiting_send: VecDeque<PublishWaiter>,
+    /// The publish handed to the client whose packet id is not known yet.
+    awaiting_send: Option<PublishWaiter>,
+    /// True once `awaiting_send` has been queued in the client.
+    queued: bool,
+    /// Abandoned publishes that may still leave the client later. Their outgoing events are
+    /// skipped so they are not attributed to a newer publish.
+    stale_sends: usize,
     /// Publishes on the wire, waiting for the broker PUBACK.
     in_flight: HashMap<u16, PublishWaiter>,
+    /// Waiter for the SUBACK of the subscription being established.
+    subscribe_waiter: Option<oneshot::Sender<bool>>,
 }
 
 struct Shared {
@@ -68,6 +77,9 @@ struct Shared {
     /// Stops the MQTT event loop, after the workers have drained.
     shutdown: CancellationToken,
     publish_lock: tokio::sync::Mutex<()>,
+    subscribe_lock: tokio::sync::Mutex<()>,
+    /// Consumers whose subscription is being restored after a reconnect.
+    pending_resubscribes: AtomicUsize,
     confirmations: Mutex<Confirmations>,
     /// Job topic -> worker inbox.
     consumers: DashMap<String, mpsc::Sender<Publish>>,
@@ -125,6 +137,8 @@ impl SolaceQueueManager {
             workers_stop: CancellationToken::new(),
             shutdown: CancellationToken::new(),
             publish_lock: tokio::sync::Mutex::new(()),
+            subscribe_lock: tokio::sync::Mutex::new(()),
+            pending_resubscribes: AtomicUsize::new(0),
             confirmations: Mutex::new(Confirmations::default()),
             consumers: DashMap::new(),
         });
@@ -132,7 +146,6 @@ impl SolaceQueueManager {
         tokio::spawn(run_event_loop(shared.clone(), eventloop));
 
         info!(
-            queue_driver = "solace",
             connection_type = shared.config.connection_type.as_str(),
             "queue manager connected"
         );
@@ -152,16 +165,10 @@ impl SolaceQueueManager {
             return Ok(());
         }
         let topic = self.job_topic(queue_name)?;
-        for chunk in jobs.chunks(self.shared.reliability.max_batch_size) {
-            let mut pending = Vec::with_capacity(chunk.len());
-            for data in chunk {
-                let payload = sonic_rs::to_vec(data)
-                    .map_err(|e| Error::Queue(format!("Failed to serialize Solace job: {e}")))?;
-                pending.push(self.shared.send(&topic, payload, 1).await?);
-            }
-            for waiter in pending {
-                self.shared.await_confirmation(waiter).await?;
-            }
+        for data in jobs {
+            let payload = sonic_rs::to_vec(&data)
+                .map_err(|e| Error::Queue(format!("Failed to serialize Solace job: {e}")))?;
+            self.shared.publish_confirmed(&topic, payload, 1).await?;
         }
         Ok(())
     }
@@ -172,57 +179,104 @@ impl Shared {
         Duration::from_millis(self.config.request_timeout_ms.max(1))
     }
 
-    /// Hand a QoS 1 message to the MQTT client and return a receiver for the broker PUBACK.
-    async fn send(
-        &self,
-        topic: &str,
-        payload: Vec<u8>,
-        attempt: u32,
-    ) -> Result<oneshot::Receiver<std::result::Result<(), String>>> {
+    fn require_connected(&self) -> Result<()> {
+        if self.connected.load(Ordering::Acquire) {
+            Ok(())
+        } else {
+            Err(Error::Queue(
+                "Solace queue connection is not connected".to_string(),
+            ))
+        }
+    }
+
+    /// Publish at QoS 1 and wait for the broker PUBACK. The whole call, including waiting for
+    /// the publish slot, is bounded by `request_timeout_ms`.
+    async fn publish_confirmed(&self, topic: &str, payload: Vec<u8>, attempt: u32) -> Result<()> {
+        self.require_connected()?;
+        let deadline = tokio::time::Instant::now() + self.timeout();
+        let timed_out =
+            || Error::Queue("Timed out waiting for Solace to confirm the job".to_string());
+
+        let guard = tokio::time::timeout_at(deadline, self.publish_lock.lock())
+            .await
+            .map_err(|_| timed_out())?;
         let (tx, rx) = oneshot::channel();
-        // Holding the lock across the send keeps `awaiting_send` in packet-id assignment order.
-        let _guard = self.publish_lock.lock().await;
-        self.confirmations.lock().awaiting_send.push_back(tx);
+        {
+            let mut confirmations = self.confirmations.lock();
+            confirmations.awaiting_send = Some(tx);
+            confirmations.queued = false;
+        }
+
         let properties = PublishProperties {
             user_properties: vec![(DELIVERY_ATTEMPT_PROPERTY.to_string(), attempt.to_string())],
             ..Default::default()
         };
-        if let Err(e) = self
-            .client
-            .publish_with_properties(
-                topic,
-                QoS::AtLeastOnce,
-                false,
-                Bytes::from(payload),
-                properties,
-            )
-            .await
+        let outcome = tokio::time::timeout_at(deadline, async {
+            self.client
+                .publish_with_properties(
+                    topic,
+                    QoS::AtLeastOnce,
+                    false,
+                    Bytes::from(payload),
+                    properties,
+                )
+                .await
+                .map_err(|e| Error::Queue(format!("Failed to publish Solace job: {e}")))?;
+            self.confirmations.lock().queued = true;
+            match rx.await {
+                Ok(Ok(())) => Ok(()),
+                Ok(Err(reason)) => Err(Error::Queue(format!("Solace rejected job: {reason}"))),
+                Err(_) => Err(Error::Queue(
+                    "Solace session was reset before the job was confirmed".to_string(),
+                )),
+            }
+        })
+        .await;
+
         {
-            self.confirmations.lock().awaiting_send.pop_back();
-            return Err(Error::Queue(format!("Failed to publish Solace job: {e}")));
+            let mut confirmations = self.confirmations.lock();
+            // A queued publish that never reported a packet id may still leave later.
+            if confirmations.awaiting_send.take().is_some() && confirmations.queued {
+                confirmations.stale_sends += 1;
+            }
+            confirmations.queued = false;
         }
-        Ok(rx)
+        drop(guard);
+        outcome.unwrap_or_else(|_| Err(timed_out()))
     }
 
-    async fn await_confirmation(
-        &self,
-        rx: oneshot::Receiver<std::result::Result<(), String>>,
-    ) -> Result<()> {
-        match tokio::time::timeout(self.timeout(), rx).await {
-            Ok(Ok(Ok(()))) => Ok(()),
-            Ok(Ok(Err(reason))) => Err(Error::Queue(format!("Solace rejected job: {reason}"))),
-            Ok(Err(_)) => Err(Error::Queue(
-                "Solace session was reset before the job was confirmed".to_string(),
-            )),
-            Err(_) => Err(Error::Queue(
-                "Timed out waiting for Solace to confirm the job".to_string(),
-            )),
-        }
-    }
-
-    async fn publish_confirmed(&self, topic: &str, payload: Vec<u8>, attempt: u32) -> Result<()> {
-        let rx = self.send(topic, payload, attempt).await?;
-        self.await_confirmation(rx).await
+    /// Subscribe and wait for the broker to accept every filter.
+    async fn subscribe_confirmed(&self, filter: String) -> Result<()> {
+        self.require_connected()?;
+        let deadline = tokio::time::Instant::now() + self.timeout();
+        let _guard = tokio::time::timeout_at(deadline, self.subscribe_lock.lock())
+            .await
+            .map_err(|_| Error::Queue("Timed out waiting to subscribe on Solace".to_string()))?;
+        let (tx, rx) = oneshot::channel();
+        self.confirmations.lock().subscribe_waiter = Some(tx);
+        let result = tokio::time::timeout_at(deadline, async {
+            self.client
+                .subscribe(filter, QoS::AtMostOnce)
+                .await
+                .map_err(|e| Error::Queue(format!("Failed to subscribe to Solace queue: {e}")))?;
+            match rx.await {
+                Ok(true) => Ok(()),
+                Ok(false) => Err(Error::Queue(
+                    "Solace rejected the queue subscription; check the client ACL and that shared subscriptions are enabled"
+                        .to_string(),
+                )),
+                Err(_) => Err(Error::Queue(
+                    "Solace session was reset before the subscription was confirmed".to_string(),
+                )),
+            }
+        })
+        .await;
+        self.confirmations.lock().subscribe_waiter = None;
+        result.unwrap_or_else(|_| {
+            Err(Error::Queue(
+                "Timed out waiting for Solace to confirm the subscription".to_string(),
+            ))
+        })
     }
 
     fn on_outgoing_publish(&self, pkid: u16) {
@@ -230,11 +284,15 @@ impl Shared {
             return;
         }
         let mut confirmations = self.confirmations.lock();
-        // A retransmission after reconnect reuses the packet id.
+        // A retransmission reuses the packet id.
         if confirmations.in_flight.contains_key(&pkid) {
             return;
         }
-        if let Some(waiter) = confirmations.awaiting_send.pop_front() {
+        if confirmations.stale_sends > 0 {
+            confirmations.stale_sends -= 1;
+            return;
+        }
+        if let Some(waiter) = confirmations.awaiting_send.take() {
             confirmations.in_flight.insert(pkid, waiter);
         }
     }
@@ -253,11 +311,36 @@ impl Shared {
         let _ = waiter.send(result);
     }
 
-    fn reset_confirmations(&self) {
-        let mut confirmations = self.confirmations.lock();
-        confirmations.awaiting_send.clear();
-        confirmations.in_flight.clear();
+    fn on_suback(&self, accepted: bool) {
+        if let Some(waiter) = self.confirmations.lock().subscribe_waiter.take() {
+            let _ = waiter.send(accepted);
+        }
     }
+
+    /// Fail publishes that were on the wire when the session ended. Publishes still queued in
+    /// the client keep their place, so their confirmations stay aligned.
+    fn fail_in_flight(&self) {
+        self.confirmations.lock().in_flight.clear();
+    }
+}
+
+/// Restore one consumer's subscription after a reconnect, retrying until the broker accepts it.
+async fn resubscribe_consumer(shared: Arc<Shared>, topic: String) {
+    shared.pending_resubscribes.fetch_add(1, Ordering::AcqRel);
+    loop {
+        if shared.shutdown.is_cancelled() || !shared.consumers.contains_key(&topic) {
+            break;
+        }
+        match shared.subscribe_confirmed(share_filter(&topic)).await {
+            Ok(()) => break,
+            Err(e) => warn!(queue = %topic, error = %e, "resubscribe failed, retrying"),
+        }
+        tokio::select! {
+            _ = shared.shutdown.cancelled() => break,
+            _ = tokio::time::sleep(Duration::from_secs(1)) => {}
+        }
+    }
+    shared.pending_resubscribes.fetch_sub(1, Ordering::AcqRel);
 }
 
 fn validate_queue_name(queue_name: &str) -> Result<()> {
@@ -282,18 +365,26 @@ async fn run_event_loop(shared: Arc<Shared>, mut eventloop: EventLoop) {
             Ok(Event::Incoming(Incoming::ConnAck(_))) => {
                 reconnect_delay = RECONNECT_DELAY_MIN;
                 shared.connected.store(true, Ordering::Release);
-                // Sessions are clean, so earlier publishes are gone and subscriptions must be
-                // restored.
-                shared.reset_confirmations();
-                for entry in shared.consumers.iter() {
-                    if let Err(e) = shared
-                        .client
-                        .try_subscribe(share_filter(entry.key()), QoS::AtMostOnce)
-                    {
-                        warn!(queue_driver = "solace", error = %e, "resubscribe failed");
-                    }
+                // Sessions are clean: publishes on the old wire are gone and the
+                // subscriptions must be restored.
+                shared.fail_in_flight();
+                let topics: Vec<String> = shared
+                    .consumers
+                    .iter()
+                    .map(|entry| entry.key().clone())
+                    .collect();
+                for topic in topics {
+                    tokio::spawn(resubscribe_consumer(shared.clone(), topic));
                 }
-                info!(queue_driver = "solace", "queue connection established");
+                info!("queue connection established");
+            }
+            Ok(Event::Incoming(Incoming::SubAck(ack))) => {
+                shared.on_suback(ack.return_codes.iter().all(|code| {
+                    matches!(
+                        code,
+                        rumqttc::v5::mqttbytes::v5::SubscribeReasonCode::Success(_)
+                    )
+                }));
             }
             Ok(Event::Incoming(Incoming::PubAck(ack))) => {
                 shared.on_puback(ack.pkid, ack.reason);
@@ -303,11 +394,10 @@ async fn run_event_loop(shared: Arc<Shared>, mut eventloop: EventLoop) {
             Ok(_) => {}
             Err(e) => {
                 shared.connected.store(false, Ordering::Release);
-                // Waiting publishers fail now instead of timing out.
-                shared.reset_confirmations();
+                // Publishes already on the wire fail now instead of timing out.
+                shared.fail_in_flight();
                 warn!(
-                    queue_driver = "solace",
-                    error = %e,
+                                        error = %e,
                     retry_delay_ms = reconnect_delay.as_millis() as u64,
                     "queue connection error, retrying"
                 );
@@ -330,7 +420,7 @@ async fn run_event_loop(shared: Arc<Shared>, mut eventloop: EventLoop) {
         })
         .await;
     }
-    debug!(queue_driver = "solace", "event loop ended");
+    debug!("event loop ended");
 }
 
 fn share_filter(topic: &str) -> String {
@@ -340,12 +430,12 @@ fn share_filter(topic: &str) -> String {
 fn dispatch_delivery(shared: &Arc<Shared>, publish: Publish) {
     let topic = String::from_utf8_lossy(&publish.topic).into_owned();
     let Some(sender) = shared.consumers.get(&topic).map(|entry| entry.clone()) else {
-        warn!(queue_driver = "solace", queue = %topic, "delivery for a queue without a consumer, job dropped");
+        warn!(queue = %topic, "delivery for a queue without a consumer, job dropped");
         return;
     };
     // Shared subscriptions deliver at QoS 0, so a full worker inbox means the job is lost.
     if sender.try_send(publish).is_err() {
-        warn!(queue_driver = "solace", queue = %topic, "worker inbox full or closed, job dropped");
+        warn!(queue = %topic, "worker inbox full or closed, job dropped");
     }
 }
 
@@ -386,16 +476,9 @@ impl QueueInterface for SolaceQueueManager {
                 entry.insert(tx);
             }
         }
-        if let Err(e) = self
-            .shared
-            .client
-            .subscribe(share_filter(&topic), QoS::AtMostOnce)
-            .await
-        {
+        if let Err(e) = self.shared.subscribe_confirmed(share_filter(&topic)).await {
             self.shared.consumers.remove(&topic);
-            return Err(Error::Queue(format!(
-                "Failed to subscribe to Solace queue: {e}"
-            )));
+            return Err(e);
         }
 
         let callback: ArcJobProcessorFn = Arc::from(callback);
@@ -441,7 +524,7 @@ impl QueueInterface for SolaceQueueManager {
                     error!(error = %error, "solace queue callback task failed while draining");
                 }
             }
-            info!(queue_driver = "solace", "queue consumer stopped");
+            info!("queue consumer stopped");
         });
 
         Ok(())
@@ -460,13 +543,13 @@ impl QueueInterface for SolaceQueueManager {
     }
 
     async fn check_health(&self) -> Result<()> {
-        if self.shared.connected.load(Ordering::Acquire) {
-            Ok(())
-        } else {
-            Err(Error::Queue(
-                "Solace queue connection is not connected".to_string(),
-            ))
+        self.shared.require_connected()?;
+        if self.shared.pending_resubscribes.load(Ordering::Acquire) > 0 {
+            return Err(Error::Queue(
+                "Solace queue subscriptions are being restored".to_string(),
+            ));
         }
+        Ok(())
     }
 
     fn backend(&self) -> QueueBackendKind {
@@ -503,10 +586,12 @@ async fn process_delivery(
         Ok(job) => match callback(job).await {
             Ok(()) => Outcome::Done,
             Err(_) => {
+                // The processor error can carry endpoint or payload data, so only its
+                // occurrence is logged.
                 warn!(
-                    queue_driver = "solace",
                     attempt_count = attempt,
-                    "queue processor failed"
+                    max_attempts = max_attempts,
+                    "queue processor failed, error omitted because it may contain endpoint or payload data"
                 );
                 if attempt >= max_attempts {
                     Outcome::DeadLetter
@@ -516,7 +601,7 @@ async fn process_delivery(
             }
         },
         Err(error) => {
-            error!(queue_driver = "solace", error = %error, "failed to deserialize queue job");
+            error!(error = %error, "failed to deserialize queue job");
             Outcome::DeadLetter
         }
     };
@@ -537,8 +622,7 @@ async fn process_delivery(
     if let Err(error) = republished {
         // The delivery was QoS 0, so there is nothing to leave unacknowledged.
         error!(
-            queue_driver = "solace",
-            error = %error,
+                        error = %error,
             "failed to republish queue delivery, job dropped"
         );
     }
@@ -575,6 +659,74 @@ mod tests {
         assert!(validate_queue_name("a+b").is_err());
         assert!(validate_queue_name("a#").is_err());
         assert!(validate_queue_name("").is_err());
+    }
+
+    fn test_shared() -> Shared {
+        let options = build_mqtt_options(&SolaceAdapterConfig::default(), "test").unwrap();
+        let (client, _eventloop) = AsyncClient::new(options, 8);
+        Shared {
+            client,
+            config: SolaceAdapterConfig::default(),
+            reliability: QueueReliabilityConfig::default(),
+            connected: AtomicBool::new(true),
+            workers_stop: CancellationToken::new(),
+            shutdown: CancellationToken::new(),
+            publish_lock: tokio::sync::Mutex::new(()),
+            subscribe_lock: tokio::sync::Mutex::new(()),
+            pending_resubscribes: AtomicUsize::new(0),
+            confirmations: Mutex::new(Confirmations::default()),
+            consumers: DashMap::new(),
+        }
+    }
+
+    #[test]
+    fn puback_resolves_the_waiter_that_owns_the_packet_id() {
+        let shared = test_shared();
+        let (tx, mut rx) = oneshot::channel();
+        shared.confirmations.lock().awaiting_send = Some(tx);
+        shared.on_outgoing_publish(7);
+        shared.on_puback(7, PubAckReason::Success);
+        assert_eq!(rx.try_recv().unwrap(), Ok(()));
+    }
+
+    #[test]
+    fn no_matching_subscribers_rejects_the_enqueue() {
+        let shared = test_shared();
+        let (tx, mut rx) = oneshot::channel();
+        shared.confirmations.lock().awaiting_send = Some(tx);
+        shared.on_outgoing_publish(3);
+        shared.on_puback(3, PubAckReason::NoMatchingSubscribers);
+        assert!(rx.try_recv().unwrap().is_err());
+    }
+
+    #[test]
+    fn abandoned_publish_is_not_attributed_to_the_next_job() {
+        let shared = test_shared();
+        // Job A timed out while queued, then job B registers its waiter.
+        shared.confirmations.lock().stale_sends = 1;
+        let (tx_b, mut rx_b) = oneshot::channel();
+        shared.confirmations.lock().awaiting_send = Some(tx_b);
+
+        // A leaves the client first and gets packet id 1; B gets packet id 2.
+        shared.on_outgoing_publish(1);
+        shared.on_outgoing_publish(2);
+        shared.on_puback(1, PubAckReason::UnspecifiedError);
+        assert!(rx_b.try_recv().is_err(), "A's PUBACK must not resolve B");
+        shared.on_puback(2, PubAckReason::Success);
+        assert_eq!(rx_b.try_recv().unwrap(), Ok(()));
+    }
+
+    #[test]
+    fn session_reset_fails_publishes_already_on_the_wire() {
+        let shared = test_shared();
+        let (tx, mut rx) = oneshot::channel();
+        shared.confirmations.lock().awaiting_send = Some(tx);
+        shared.on_outgoing_publish(9);
+        shared.fail_in_flight();
+        assert!(matches!(
+            rx.try_recv(),
+            Err(oneshot::error::TryRecvError::Closed)
+        ));
     }
 
     #[test]
