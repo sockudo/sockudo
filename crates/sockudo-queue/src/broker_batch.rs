@@ -18,6 +18,7 @@ pub(crate) struct PreparedBrokerBatch {
         feature = "kafka",
         feature = "nats",
         feature = "rabbitmq",
+        feature = "solace",
         feature = "sns"
     )),
     allow(dead_code)

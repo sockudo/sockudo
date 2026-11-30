@@ -5,6 +5,7 @@
     feature = "nats",
     feature = "pulsar",
     feature = "rabbitmq",
+    feature = "solace",
     feature = "sns"
 ))]
 mod broker_batch;
@@ -34,6 +35,8 @@ pub mod redis_queue_manager;
 mod redis_scripts;
 #[cfg(feature = "sns")]
 pub mod sns_queue_manager;
+#[cfg(feature = "solace")]
+pub mod solace_queue_manager;
 #[cfg(feature = "sqs")]
 pub mod sqs_queue_manager;
 #[cfg(any(
@@ -42,7 +45,8 @@ pub mod sqs_queue_manager;
     feature = "kafka",
     feature = "nats",
     feature = "pulsar",
-    feature = "rabbitmq"
+    feature = "rabbitmq",
+    feature = "solace"
 ))]
 mod worker_registry;
 
@@ -66,6 +70,8 @@ pub use redis_cluster_queue_manager::RedisClusterQueueManager;
 pub use redis_queue_manager::RedisQueueManager;
 #[cfg(feature = "sns")]
 pub use sns_queue_manager::SnsQueueManager;
+#[cfg(feature = "solace")]
+pub use solace_queue_manager::SolaceQueueManager;
 #[cfg(feature = "sqs")]
 pub use sqs_queue_manager::SqsQueueManager;
 
