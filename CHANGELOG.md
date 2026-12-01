@@ -26,6 +26,14 @@ every node runs this release.
 
 ### Fixed
 
+- Standalone Redis connections (a direct URL, no Sentinel) no longer stay on a primary that a
+  failover demoted behind the same endpoint, such as a managed primary endpoint that moves by DNS.
+  Writes there failed with `READONLY` until restart, and adapter `PUBLISH` still succeeded but
+  reached only that server's subscribers, so other nodes silently missed this node's broadcasts.
+  Each standalone client now checks its cached connections with `ROLE` once per second, and
+  promptly when the adapter, queue, or rate limiter sees a failed command such as `READONLY`; on a
+  replica it rebuilds them with backoff and the adapter's Pub/Sub listener resubscribes, again
+  once the endpoint answers as a primary.
 - APNs device pushes derive `apns-topic` from the push type (`.voip`, `.complication`,
   `.pushkit.fileprovider`, `.push-type.widgets`, ...). `voip`, `complication` and `fileprovider`
   overrides previously went out with the bare bundle ID and were rejected by Apple. An

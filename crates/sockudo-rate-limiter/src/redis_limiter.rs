@@ -6,7 +6,7 @@ use async_trait::async_trait;
 use redis::{AsyncCommands, Client};
 use sockudo_core::error::{Error, Result};
 use sockudo_core::rate_limiter::{RateLimitConfig, RateLimitResult, RateLimiter};
-use sockudo_core::redis_client::RedisClient;
+use sockudo_core::redis_client::{RedisClient, is_read_only};
 use tracing::warn;
 
 /// Redis-based rate limiter implementation
@@ -155,9 +155,17 @@ impl RedisRateLimiter {
                         ))
                     })
             }
-            Err(error) => Err(Error::Redis(format!(
-                "redis sliding-window command failed: {error}"
-            ))),
+            Err(error) => {
+                // READONLY: the cached connection reached a replica, such as a primary
+                // demoted by failover. The client replaces it with its reconnect backoff
+                // rather than one reconnect per rate-limit check.
+                if is_read_only(&error) {
+                    self.client.invalidate_for(&error);
+                }
+                Err(Error::Redis(format!(
+                    "redis sliding-window command failed: {error}"
+                )))
+            }
         }
     }
 }
