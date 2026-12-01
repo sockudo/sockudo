@@ -1,6 +1,8 @@
 ---
 import { Menu, Moon, Search, Sun } from '@lucide/astro';
 import Stars from './Stars.astro';
+import SocialIcon from './SocialIcon.astro';
+import { discordUrl, xUrl } from '@/lib/social';
 
 interface Props {
   solid?: boolean;
@@ -29,7 +31,7 @@ const links = [
     <a class="brand" href="/" aria-label="Sockudo home">
       <img src="/sockudo-logo/sockudo-icon-color.svg" alt="" width="28" height="28" />
       <span>Sockudo</span>
-      <span class="tag">v5.2</span>
+      <span class="tag">v5.3</span>
     </a>
     <nav class="main-nav" aria-label="Primary">
       {links.map((l) => <a href={l.href} aria-current={l.match(path) ? 'page' : undefined}>{l.label}</a>)}
@@ -40,6 +42,12 @@ const links = [
         <span class="label">Search docs…</span>
         <kbd data-mod-key>Ctrl K</kbd>
       </button>
+      <a class="icon-btn social-link" href={discordUrl} target="_blank" rel="noreferrer" aria-label="Join the Sockudo Discord">
+        <SocialIcon name="discord" />
+      </a>
+      <a class="icon-btn social-link" href={xUrl} target="_blank" rel="noreferrer" aria-label="Follow Sockudo on X">
+        <SocialIcon name="x" />
+      </a>
       <Stars />
       <button class="icon-btn theme-toggle" type="button" aria-label="Toggle color theme" data-theme-toggle>
         <Sun class="sun" />

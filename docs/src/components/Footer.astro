@@ -1,5 +1,6 @@
 ---
 import { repoUrl } from '@/lib/github';
+import { discordUrl, xUrl } from '@/lib/social';
 
 const cols = [
   {
@@ -26,6 +27,8 @@ const cols = [
     title: 'Project',
     links: [
       ['GitHub', repoUrl],
+      ['Discord', discordUrl],
+      ['X', xUrl],
       ['Releases', `${repoUrl}/releases`],
       ['Blog', '/blog'],
       ['Support the project', 'https://buymeacoffee.com/radooku'],

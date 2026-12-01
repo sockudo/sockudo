@@ -305,6 +305,7 @@ button {
 }
 .main-nav a {
   position: relative;
+  white-space: nowrap;
   padding: 6px 12px;
   border-radius: 10px;
   font-size: 0.9rem;
@@ -1720,6 +1721,19 @@ html:not(.js) [data-reveal] {
 }
 
 /* ───────────────────────── Responsive ───────────────────────── */
+/* Keep the header on one line on laptop widths: collapse search to an icon before the nav wraps. */
+@media (max-width: 1180px) {
+  .search-trigger {
+    min-width: 0;
+    width: 38px;
+    padding: 0;
+    justify-content: center;
+  }
+  .search-trigger .label,
+  .search-trigger kbd {
+    display: none;
+  }
+}
 @media (max-width: 1240px) {
   .docs-shell,
   .docs-shell.no-toc {
@@ -1782,6 +1796,9 @@ html:not(.js) [data-reveal] {
 }
 @media (max-width: 560px) {
   .stars .gh span {
+    display: none;
+  }
+  .social-link {
     display: none;
   }
   .brand .tag {
