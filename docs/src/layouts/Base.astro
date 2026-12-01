@@ -26,7 +26,9 @@ const {
 } = Astro.props;
 const fullTitle = title ? `${title} | Sockudo Docs` : 'Sockudo — Realtime infrastructure you own';
 const canonical = new URL(Astro.url.pathname, Astro.site);
-const ogImage = new URL('/sockudo-logo/sockudo-logo-color.png', Astro.site);
+// 1200x630 card from scripts/og-image.mjs; the bare wide logo was cropped by X and unreadable on dark.
+const ogImage = new URL('/og-image.png', Astro.site);
+const ogImageAlt = 'Sockudo logo with the tagline: Realtime infrastructure you own.';
 ---
 
 <!doctype html>
@@ -47,8 +49,16 @@ const ogImage = new URL('/sockudo-logo/sockudo-logo-color.png', Astro.site);
     <meta property="og:description" content={description} />
     <meta property="og:url" content={canonical} />
     <meta property="og:image" content={ogImage} />
+    <meta property="og:image:type" content="image/png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta property="og:image:alt" content={ogImageAlt} />
     <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:site" content="@sockudorealtime" />
+    <meta name="twitter:title" content={fullTitle} />
+    <meta name="twitter:description" content={description} />
     <meta name="twitter:image" content={ogImage} />
+    <meta name="twitter:image:alt" content={ogImageAlt} />
     <script is:inline>
       (() => {
         let t;
