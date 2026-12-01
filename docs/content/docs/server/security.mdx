@@ -321,7 +321,7 @@ Use shared Redis-backed limits in multi-node deployments.
 - alert on authentication failures, signature failures, and provider credential errors
 - keep the metrics port (`9601` by default) off the public network
 
-## Fixed in 5.2.1
+## Fixed in 5.3.0
 
 | Advisory | Issue | Workaround for 5.2.0 |
 | --- | --- | --- |
@@ -330,7 +330,7 @@ Use shared Redis-backed limits in multi-node deployments.
 | GHSA-4795-c9wj-3q58 | A presence subscribe without `channel_data` panicked the connection task. | None in config; upgrade. |
 | GHSA-xfrj-v26g-242j | `/stats` and `/operator/stats` listed every tenant without credentials; `/up/{appId}` revealed app ids and created unbounded metric labels. | `HTTP_API_USAGE_ENABLED=false` and block `/up/` + app id at ingress. |
 
-Upgrade notes for 5.2.1:
+Upgrade notes for 5.3.0:
 
 - `GET /stats` and `GET /operator/stats` require a Pusher-signed request and report only
   the signing app.

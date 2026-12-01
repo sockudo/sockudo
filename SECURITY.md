@@ -36,15 +36,15 @@ lines get fixes only when the issue is severe and the backport is practical.
 
 | Version | Supported |
 | ------- | --------- |
-| 5.2.x   | Yes       |
-| < 5.2   | No        |
+| 5.3.x   | Yes       |
+| < 5.3   | No        |
 
 Client and server SDKs in this repository follow the same policy for their latest published
 version.
 
 ## Security advisories
 
-Fixed in 5.2.1 (all affect 5.2.0). Reported by apudiu.
+Fixed in 5.3.0 (all affect 5.2.0). Reported by apudiu.
 
 | Advisory | Severity | Summary |
 | -------- | -------- | ------- |
@@ -53,7 +53,7 @@ Fixed in 5.2.1 (all affect 5.2.0). Reported by apudiu.
 | GHSA-4795-c9wj-3q58 | See advisory | Presence subscribe without `channel_data` panicked the connection task. |
 | GHSA-xfrj-v26g-242j | See advisory | Unauthenticated `/stats`, `/operator/stats`, and `/up/{appId}` disclosed tenants and app ids. |
 
-5.2.1 changes operator-visible behavior: on the client-facing listener, native `/stats` and
+5.3.0 changes operator-visible behavior: on the client-facing listener, native `/stats` and
 `/operator/stats` require a Pusher-signed request and return only the signing app, and
 `/up/{appId}` answers exactly like `/up`. The unsigned operator views moved to the internal
 metrics listener. See the security page in the docs for upgrade notes and 5.2.0 workarounds.

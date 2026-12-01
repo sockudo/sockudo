@@ -47,12 +47,12 @@ it binds to ports `6001` and `9601`, because both are above 1024.
 
    ```bash
    curl --proto '=https' --tlsv1.2 -sSfL https://sockudo.io/install.sh \
-     | sh -s -- --version 5.2.0 --bin-dir "$HOME/sockudo-5.2.0"
-   sudo install -o root -g root -m 0755 "$HOME/sockudo-5.2.0/sockudo" /usr/local/bin/sockudo
+     | sh -s -- --version 5.3.0 --bin-dir "$HOME/sockudo-5.3.0"
+   sudo install -o root -g root -m 0755 "$HOME/sockudo-5.3.0/sockudo" /usr/local/bin/sockudo
    ```
 
    From a source build, install `target/release/sockudo` the same way. Verify with
-   `/usr/local/bin/sockudo --version`, which prints `sockudo 5.2.0`.
+   `/usr/local/bin/sockudo --version`, which prints `sockudo 5.3.0`.
 
 3. Install the configuration and the secret environment file:
 
