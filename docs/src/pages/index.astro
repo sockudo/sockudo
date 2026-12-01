@@ -13,6 +13,13 @@ import Cta from '@/components/home/Cta.astro';
 ---
 
 <Base bodyClass="home-page" description="Sockudo is a self-hosted, high-performance realtime server written in Rust. Pusher-compatible today; recovery, history, mutable messages, push and AI Transport when you need them.">
+  <Fragment slot="head">
+    <script>
+      if (!matchMedia('(prefers-reduced-motion: reduce)').matches) {
+        void import('@/scripts/three/hero').catch(() => {});
+      }
+    </script>
+  </Fragment>
   <main id="main-content" class="home">
     <Hero />
     <Marquee />

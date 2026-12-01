@@ -5,19 +5,19 @@ gsap.registerPlugin(ScrollTrigger);
 
 const reduce = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
 
-/** Wires every homepage interaction; returns nothing because teardown hooks into astro:before-swap. */
 export function initHome() {
   const root = document.querySelector<HTMLElement>('main.home');
   if (!root) return;
   const disposers: (() => void)[] = [];
-  const once = () => {
-    disposers.forEach((d) => d());
-    ScrollTrigger.getAll().forEach((t) => t.kill());
-    document.removeEventListener('astro:before-swap', once);
-  };
-  document.addEventListener('astro:before-swap', once);
+  document.addEventListener(
+    'astro:before-swap',
+    () => {
+      disposers.forEach((d) => d());
+      ScrollTrigger.getAll().forEach((t) => t.kill());
+    },
+    { once: true },
+  );
 
-  mountScenes(disposers);
   heroIntro();
   floatingCards(disposers);
   installBox();
@@ -26,73 +26,98 @@ export function initHome() {
   chatDemo(disposers);
   tickers(disposers);
   starCountUp();
+  pauseOffscreenCssAnimations(root, disposers);
+  mountScenes(root, disposers);
 }
 
-function mountScenes(disposers: (() => void)[]) {
-  const webgl = (() => {
-    try {
-      const c = document.createElement('canvas');
-      return !!(c.getContext('webgl2') || c.getContext('webgl'));
-    } catch {
-      return false;
-    }
-  })();
-  if (!webgl) return;
+function pauseOffscreenCssAnimations(root: HTMLElement, disposers: (() => void)[]) {
+  const animated = [...root.querySelectorAll<HTMLElement | SVGElement>('*')].filter(
+    (el) => getComputedStyle(el).animationIterationCount === 'infinite',
+  );
+  if (!animated.length) return;
+  const io = new IntersectionObserver(
+    (entries) => {
+      for (const entry of entries) {
+        const element = entry.target as HTMLElement | SVGElement;
+        element.style.animationPlayState = entry.isIntersecting ? '' : 'paused';
+      }
+    },
+    { rootMargin: '25% 0px' },
+  );
+  animated.forEach((el) => io.observe(el));
+  disposers.push(() => {
+    io.disconnect();
+    animated.forEach((el) => (el.style.animationPlayState = ''));
+  });
+}
 
-  const heroCanvas = document.querySelector<HTMLCanvasElement>('[data-hero-canvas]');
-  if (heroCanvas)
-    import('./three/hero').then(({ mountHero }) => {
-      const d = mountHero(heroCanvas);
-      disposers.push(d);
-      heroCanvas.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 1600, easing: 'ease-out', fill: 'forwards' });
-    });
+function hasWebGL2() {
+  try {
+    return !!document.createElement('canvas').getContext('webgl2');
+  } catch {
+    return false;
+  }
+}
 
-  const fan = document.querySelector<HTMLElement>('[data-fanout]');
-  if (fan) {
-    // Load the second scene only when the section approaches.
-    const io = new IntersectionObserver(
-      ([e]) => {
-        if (!e.isIntersecting) return;
-        io.disconnect();
-        import('./three/fanout').then(({ mountFanout }) => {
-          const canvas = fan.querySelector<HTMLCanvasElement>('[data-fanout-canvas]')!;
-          const labels = fan.querySelector<HTMLElement>('[data-fanout-labels]')!;
-          const scene = mountFanout(canvas, labels);
-          disposers.push(scene.dispose);
-          const steps = [...fan.querySelectorAll<HTMLElement>('.step')];
-          steps[0]?.classList.add('active');
-          steps.forEach((el, i) =>
-            ScrollTrigger.create({
-              trigger: el,
-              start: 'top 60%',
-              end: 'bottom 40%',
-              onToggle: (self) => {
-                if (!self.isActive) return;
-                steps.forEach((s, j) => s.classList.toggle('active', j === i));
-                scene.setStep(i);
-              },
-            }),
-          );
-        });
-      },
-      { rootMargin: '600px 0px' },
-    );
-    io.observe(fan);
-    disposers.push(() => io.disconnect());
+function mountScenes(root: HTMLElement, disposers: (() => void)[]) {
+  if (!hasWebGL2()) return;
+
+  const heroCanvas = root.querySelector<HTMLCanvasElement>('[data-hero-canvas]');
+  if (heroCanvas && !reduce()) {
+    import('./three/hero')
+      .then(({ mountHero }) => {
+        if (heroCanvas.isConnected && !reduce()) disposers.push(mountHero(heroCanvas));
+      })
+      .catch((error) => console.warn('hero scene failed to load', error));
   }
 
-  const globe = document.querySelector<HTMLCanvasElement>('[data-globe-canvas]');
-  if (globe) {
+  const loadWhenNear = (element: Element, load: () => void) => {
     const io = new IntersectionObserver(
-      ([e]) => {
-        if (!e.isIntersecting) return;
+      ([entry]) => {
+        if (!entry.isIntersecting) return;
         io.disconnect();
-        import('./three/globe').then(({ mountGlobe }) => disposers.push(mountGlobe(globe)));
+        load();
       },
-      { rootMargin: '600px 0px' },
+      { rootMargin: '800px 0px' },
     );
-    io.observe(globe);
+    io.observe(element);
     disposers.push(() => io.disconnect());
+  };
+
+  const fan = root.querySelector<HTMLElement>('[data-fanout]');
+  if (fan) {
+    loadWhenNear(fan, () => {
+      import('./three/fanout').then(({ mountFanout }) => {
+        if (!fan.isConnected) return;
+        const canvas = fan.querySelector<HTMLCanvasElement>('[data-fanout-canvas]')!;
+        const labels = fan.querySelector<HTMLElement>('[data-fanout-labels]')!;
+        const scene = mountFanout(canvas, labels);
+        disposers.push(scene.dispose);
+        const steps = [...fan.querySelectorAll<HTMLElement>('.step')];
+        steps[0]?.classList.add('active');
+        steps.forEach((el, i) =>
+          ScrollTrigger.create({
+            trigger: el,
+            start: 'top 60%',
+            end: 'bottom 40%',
+            onToggle: (self) => {
+              if (!self.isActive) return;
+              steps.forEach((s, j) => s.classList.toggle('active', j === i));
+              scene.setStep(i);
+            },
+          }),
+        );
+      });
+    });
+  }
+
+  const globe = root.querySelector<HTMLCanvasElement>('[data-globe-canvas]');
+  if (globe) {
+    loadWhenNear(globe, () => {
+      import('./three/globe').then(({ mountGlobe }) => {
+        if (globe.isConnected) disposers.push(mountGlobe(globe));
+      });
+    });
   }
 }
 
@@ -142,10 +167,22 @@ function floatingCards(disposers: (() => void)[]) {
     });
     raf = requestAnimationFrame(loop);
   };
-  raf = requestAnimationFrame(loop);
+  const stop = () => {
+    cancelAnimationFrame(raf);
+    raf = 0;
+  };
+  const io = new IntersectionObserver(
+    ([e]) => {
+      if (!e.isIntersecting) stop();
+      else if (!raf) raf = requestAnimationFrame(loop);
+    },
+    { rootMargin: '120px 0px' },
+  );
+  io.observe(cards[0].closest('.hero') ?? cards[0]);
   addEventListener('pointermove', onMove, { passive: true });
   disposers.push(() => {
-    cancelAnimationFrame(raf);
+    stop();
+    io.disconnect();
     removeEventListener('pointermove', onMove);
   });
 }

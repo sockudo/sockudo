@@ -6,6 +6,7 @@ import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 
 export const reduceMotion = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
 export const isSmall = () => matchMedia('(max-width: 760px)').matches;
+const scenePixelRatio = () => Math.min(devicePixelRatio, 1.5);
 
 export const PALETTE = {
   violet: new THREE.Color('#8b4dff'),
@@ -59,7 +60,7 @@ export interface Stage {
  */
 export function createStage({ canvas, fov = 45, bloom = { strength: 1.1, radius: 0.7, threshold: 0.05 }, clearAlpha = 0 }: StageOptions): Stage {
   const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true, powerPreference: 'high-performance' });
-  renderer.setPixelRatio(Math.min(devicePixelRatio, isSmall() ? 1.5 : 1.75));
+  renderer.setPixelRatio(scenePixelRatio());
   renderer.setClearColor(0x000000, clearAlpha);
   renderer.outputColorSpace = THREE.SRGBColorSpace;
 
@@ -67,12 +68,10 @@ export function createStage({ canvas, fov = 45, bloom = { strength: 1.1, radius:
   const camera = new THREE.PerspectiveCamera(fov, 1, 0.1, 200);
 
   let composer: EffectComposer | undefined;
-  let bloomPass: UnrealBloomPass | undefined;
   if (bloom) {
     composer = new EffectComposer(renderer);
     composer.addPass(new RenderPass(scene, camera));
-    bloomPass = new UnrealBloomPass(new THREE.Vector2(256, 256), bloom.strength, bloom.radius, bloom.threshold);
-    composer.addPass(bloomPass);
+    composer.addPass(new UnrealBloomPass(new THREE.Vector2(256, 256), bloom.strength, bloom.radius, bloom.threshold));
     composer.addPass(new OutputPass());
   }
 
@@ -89,7 +88,6 @@ export function createStage({ canvas, fov = 45, bloom = { strength: 1.1, radius:
     size.h = h;
     renderer.setSize(w, h, false);
     composer?.setSize(w, h);
-    bloomPass?.resolution.set(w, h);
     camera.aspect = w / h;
     camera.updateProjectionMatrix();
     resizeFns.forEach((f) => f(w, h));
@@ -151,7 +149,10 @@ export function createStage({ canvas, fov = 45, bloom = { strength: 1.1, radius:
         const mat = m.material as THREE.Material | THREE.Material[] | undefined;
         (Array.isArray(mat) ? mat : mat ? [mat] : []).forEach((x) => x.dispose());
       });
-      composer?.dispose();
+      if (composer) {
+        composer.passes.forEach((pass) => pass.dispose());
+        composer.dispose();
+      }
       renderer.dispose();
     },
   };
@@ -164,7 +165,7 @@ export function glowPoints(count: number, opts: { size?: number; opacity?: numbe
   geo.setAttribute('color', new THREE.BufferAttribute(new Float32Array(count * 3), 3));
   geo.setAttribute('size', new THREE.BufferAttribute(new Float32Array(count).fill(1), 1));
   const mat = new THREE.ShaderMaterial({
-    uniforms: { map: { value: glowTexture() }, baseSize: { value: opts.size ?? 0.3 }, opacity: { value: opts.opacity ?? 1 }, pr: { value: Math.min(devicePixelRatio, 1.75) } },
+    uniforms: { map: { value: glowTexture() }, baseSize: { value: opts.size ?? 0.3 }, opacity: { value: opts.opacity ?? 1 }, pr: { value: scenePixelRatio() } },
     vertexShader: /* glsl */ `
       attribute float size;
       attribute vec3 color;
