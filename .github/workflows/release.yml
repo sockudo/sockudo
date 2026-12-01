@@ -394,6 +394,10 @@ jobs:
       - name: Publish workspace crates to crates.io
         env:
           CRATES_IO_TOKEN: ${{ secrets.CRATES_IO_TOKEN }}
+          # .cargo/config.toml sets registry.global-min-publish-age = "3 days", which rejects the
+          # sibling crates this job published minutes earlier when packaging their dependents.
+          # Third-party versions stay pinned by Cargo.lock, which was resolved under that guard.
+          CARGO_RESOLVER_INCOMPATIBLE_PUBLISH_AGE: allow
         if: env.CRATES_IO_TOKEN != ''
         run: |
           # Publish crates in dependency order, skipping already-published ones.
@@ -424,7 +428,10 @@ jobs:
               | jq -r ".packages[] | select(.name == \"$crate\") | .version")
 
             # Check if this version already exists on crates.io
-            HTTP_STATUS=$(curl -s -o /dev/null -w "%{http_code}" "https://crates.io/api/v1/crates/$crate/$VERSION")
+            # crates.io answers 403 to API requests without a User-Agent.
+            HTTP_STATUS=$(curl -s -o /dev/null -w "%{http_code}" \
+              -A "sockudo-release-workflow (https://github.com/sockudo/sockudo)" \
+              "https://crates.io/api/v1/crates/$crate/$VERSION")
             if [ "$HTTP_STATUS" = "200" ]; then
               echo "$crate@$VERSION already published, skipping."
             else
