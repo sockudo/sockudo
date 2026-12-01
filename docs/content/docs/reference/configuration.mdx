@@ -123,7 +123,7 @@ probes that need it at `http://<pod>:9601/up/<app-id>`.
 ## Operator stats endpoints
 
 `[http_api] usage_enabled` (default `true`, env `HTTP_API_USAGE_ENABLED`) mounts `GET /usage`,
-`GET /stats`, and `GET /operator/stats`. Since 5.2.1 the two stats routes require a
+`GET /stats`, and `GET /operator/stats`. Since 5.3.0 the two stats routes require a
 Pusher-signed HTTP API request (`auth_key`, `auth_timestamp`, `auth_version`,
 `auth_signature`), the same signing used by `/apps/{appId}/events`, and report only the
 app whose key signed the request. Unsigned requests are rejected. Process-wide memory and

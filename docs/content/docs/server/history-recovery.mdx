@@ -137,7 +137,7 @@ the hot replay buffer and never durable history. Rejected and dropped resumes ar
 the history recovery failure metric with codes `not_subscribed` and
 `subscription_failed`.
 
-Before 5.2.1 an unsubscribed connection could resume private and presence channels
+Before 5.3.0 an unsubscribed connection could resume private and presence channels
 (GHSA-r5q6-rw3h-q24r). If you cannot upgrade, set `connection_recovery.enabled = false`.
 
 <Callout type="warn" title="Never treat a failed resume as recovered">

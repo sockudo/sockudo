@@ -341,7 +341,7 @@ match channels that need per-channel authorization or are user-scoped: `private-
 `presence-*` (including encrypted and cache variants), `#server-to-user-*`, and
 user-limited `name#user` channels. A pattern such as `*` or `pri*` receives matching
 public channels only; restricted channels are delivered only to connections that
-subscribed to that exact channel. Before 5.2.1 wildcard patterns could receive restricted
+subscribed to that exact channel. Before 5.3.0 wildcard patterns could receive restricted
 channels (GHSA-gg5j-wcw2-v78r).
 
 V2 subscriptions accept one compound `filter`. Its non-empty `events`, `tags`, and `expression`

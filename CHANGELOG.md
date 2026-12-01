@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+## [5.3.0] - 2026-12-01
+
+Protocol V1 Pusher compatibility is unchanged. This release fixes four security advisories
+affecting 5.2.0 (see Security). Upgrade notes: unsigned `/stats` and `/operator/stats` moved off
+the client-facing listener (see Changed), the SurrealDB backend needs a SurrealDB 4.x server, and
+failed webhook deliveries are now retried, so receivers may see duplicate POSTs.
+
 ### Observability
 
 - Server logs one `shutdown drain complete` line with per-outcome close counts when a node drains,
@@ -42,6 +49,10 @@ docs page for 5.2.0 workarounds.
   `shutdown_close_spread_ms` (default `0`) delay and spread the `4200` closes
   across the grace period. `@sockudo/client` adds `retryJitterMs`.
 - `SECURITY.md` with private vulnerability reporting instructions (#529).
+- `redis_health_check_attempts` (`REDIS_HEALTH_CHECK_ATTEMPTS`, default `2`) retries the
+  standalone Redis and Redis Cluster adapter `PING` in `/up` and `/ready` within
+  `health_check_timeout_ms`, so one dropped `PING` no longer fails a readiness probe. Startup
+  fails if the timeout cannot fit 250 ms per attempt plus 100 ms between attempts (#625).
 
 - Redis Cluster adapter: broadcast bucketing spreads broadcast fan-out across
   shards. `adapter.cluster.broadcast_buckets` (1–64, default `3`, set to the
@@ -142,6 +153,19 @@ docs page for 5.2.0 workarounds.
 
 ### Fixed
 
+- After a Redis outage, the Redis and Redis Cluster adapters no longer answer publishes with
+  `200` while delivering them only to the publishing node (#566). While its Pub/Sub
+  subscription was down a node expired its peers and took the single-node shortcut, and
+  listeners backed off up to 10 s before resubscribing; in a 3-node repro, 111 of 238 publishes
+  after Redis returned were missed by some node. A node with a lost subscription (with Redis
+  Cluster, any shard's) no longer trusts an empty peer list, so a broadcast that cannot reach
+  Redis fails; on restore it heartbeats at once and publishes cross-node for `node_timeout_ms`
+  while peers reappear. Listener retries start at 100 ms and cap at 1 s.
+- A WebSocket Close frame that failed to write is no longer reported as sent, a Close whose
+  caller went away no longer leaves the socket live (later retries returned `AlreadyClosing`),
+  and drain accounting no longer counts a writer failure from before the drain as a shutdown
+  write failure. The writer, session cleanup, and drain logs and metrics now read one recorded
+  terminal cause (#591).
 - Paced shutdown (`shutdown_close_delay_ms` / `shutdown_close_spread_ms`) no longer logs
   `failed to close websocket` for sockets that disconnect before their scheduled `4200`.
   The drain snapshots socket IDs and resolves each at its turn, skips writers whose
@@ -251,6 +275,9 @@ docs page for 5.2.0 workarounds.
 
 ### Performance
 
+- Non-delta fanout enqueues prepared payloads with a plain loop instead of one future and
+  semaphore permit per subscriber: 156 → 20 ns per subscriber at 64 sockets and 316 → 76 ns at
+  2,048, with no allocations per fan-out (#628).
 - V2 fanout for non-delta sockets encodes a message once per `(append mode, wire format)` group
   and shares a refcounted `Bytes` across sockets instead of encoding it per socket. In the
   encoding benchmark, a 64 KB JSON message to 1,000 sockets drops from 3.06 ms to 13.1 µs;

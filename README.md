@@ -172,7 +172,7 @@ cargo install sockudo --locked
 **Helm.** The chart is published at the release version:
 
 ```bash
-helm install sockudo oci://ghcr.io/sockudo/charts/sockudo --version 5.2.0
+helm install sockudo oci://ghcr.io/sockudo/charts/sockudo --version 5.3.0
 ```
 
 **From source.** Use `--release --features full` for every integration:
@@ -203,7 +203,7 @@ Compose registers its own default app: `demo-app` / `demo-key` / `demo-secret`.
 A production-shaped install with Redis, ingress, autoscaling and monitoring:
 
 ```bash
-helm install sockudo oci://ghcr.io/sockudo/charts/sockudo --version 5.2.0 \
+helm install sockudo oci://ghcr.io/sockudo/charts/sockudo --version 5.3.0 \
   --set config.adapterDriver=redis \
   --set redis.host=redis-master \
   --set redis.existingSecret=my-redis-secret \

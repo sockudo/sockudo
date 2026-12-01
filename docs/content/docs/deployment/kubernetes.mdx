@@ -16,8 +16,8 @@ pods still need shared adapters and stores, and scale-down still disconnects the
 ## Install the chart
 
 The chart is published as an OCI artifact at `oci://ghcr.io/sockudo/charts/sockudo`. The release
-pipeline packages it with the same version as the Sockudo release, so chart `5.2.0` deploys image
-`5.2.0` by default.
+pipeline packages it with the same version as the Sockudo release, so chart `5.3.0` deploys image
+`5.3.0` by default.
 
 <Steps>
 
@@ -47,7 +47,7 @@ pipeline packages it with the same version as the Sockudo release, so chart `5.2
 
    ```bash
    helm upgrade --install sockudo oci://ghcr.io/sockudo/charts/sockudo \
-     --version 5.2.0 \
+     --version 5.3.0 \
      --namespace sockudo \
      --create-namespace \
      --values values-production.yaml
@@ -85,7 +85,7 @@ spec:
   source:
     repoURL: ghcr.io/sockudo/charts
     chart: sockudo
-    targetRevision: 5.2.0
+    targetRevision: 5.3.0
     helm:
       valuesObject:
         replicaCount: 3
@@ -177,7 +177,7 @@ replicaCount: 3
 
 image:
   repository: ghcr.io/sockudo/sockudo
-  tag: "5.2.0"
+  tag: "5.3.0"
   pullPolicy: IfNotPresent
 
 strategy:
