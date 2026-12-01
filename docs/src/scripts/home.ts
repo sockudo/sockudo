@@ -32,7 +32,7 @@ export function initHome() {
 
 function pauseOffscreenCssAnimations(root: HTMLElement, disposers: (() => void)[]) {
   const animated = [...root.querySelectorAll<HTMLElement | SVGElement>('*')].filter(
-    (el) => getComputedStyle(el).animationIterationCount === 'infinite',
+    (el) => getComputedStyle(el).animationIterationCount.split(',').some((count) => count.trim() === 'infinite'),
   );
   if (!animated.length) return;
   const io = new IntersectionObserver(
