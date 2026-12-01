@@ -142,6 +142,14 @@ docs page for 5.2.0 workarounds.
 
 ### Fixed
 
+- Standalone Redis connections (a direct URL, no Sentinel) no longer stay on a primary that a
+  failover demoted behind the same endpoint, such as a managed primary endpoint that moves by DNS.
+  Writes there failed with `READONLY` until restart, and adapter `PUBLISH` still succeeded but
+  reached only that server's subscribers, so other nodes silently missed this node's broadcasts.
+  Each standalone client now checks its cached connections with `ROLE` once per second, and
+  promptly when the adapter, queue, or rate limiter sees a failed command such as `READONLY`; on a
+  replica it rebuilds them with backoff and the adapter's Pub/Sub listener resubscribes, again
+  once the endpoint answers as a primary.
 - Paced shutdown (`shutdown_close_delay_ms` / `shutdown_close_spread_ms`) no longer logs
   `failed to close websocket` for sockets that disconnect before their scheduled `4200`.
   The drain snapshots socket IDs and resolves each at its turn, skips writers whose
