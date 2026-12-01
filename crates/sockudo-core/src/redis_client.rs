@@ -127,6 +127,21 @@ impl Inner {
         self.notify_primary_change();
     }
 
+    /// Drops the cached connections after a `READONLY` reply, unless that
+    /// already happened less than [`ROLE_CHECK_INTERVAL`] before `now`.
+    /// Returns whether it did.
+    fn reset_after_read_only(&self, now: tokio::time::Instant) -> bool {
+        // Held through the clear, so a concurrent caller that sees the cooldown
+        // can't fetch the rejected connection before it is dropped.
+        let mut last = self.last_read_only_reset.lock();
+        if last.is_some_and(|at| now.duration_since(at) < ROLE_CHECK_INTERVAL) {
+            return false;
+        }
+        *last = Some(now);
+        self.clear_slots();
+        true
+    }
+
     fn cached_managers(&self) -> Vec<ConnectionManager> {
         [
             &self.connection,
@@ -385,14 +400,8 @@ impl RedisClient {
             self.invalidate();
             return;
         }
-        let now = tokio::time::Instant::now();
-        {
-            let mut last = self.inner.last_read_only_reset.lock();
-            if last.is_none_or(|at| now.duration_since(at) >= ROLE_CHECK_INTERVAL) {
-                *last = Some(now);
-                self.inner.clear_slots();
-            }
-        }
+        self.inner
+            .reset_after_read_only(tokio::time::Instant::now());
         if matches!(self.inner.source, ClientSource::Standalone(_)) {
             self.inner.role_check.notify_one();
         }
@@ -1164,6 +1173,67 @@ mod tests {
             )
             .await
             .is_err()
+        );
+    }
+
+    /// Fills every connection slot with a lazy manager, which never connects.
+    fn fill_slots(inner: &Inner) {
+        for slot in [
+            &inner.connection,
+            &inner.events_connection,
+            &inner.health_connection,
+        ] {
+            let client = redis::Client::open("redis://127.0.0.1:1/").expect("client metadata");
+            *slot.lock() = Some(
+                ConnectionManager::new_lazy_with_config(client, connection_manager_config())
+                    .expect("lazy connection manager"),
+            );
+        }
+    }
+
+    fn read_only_error() -> redis::RedisError {
+        redis::RedisError::from((
+            redis::ErrorKind::Server(redis::ServerErrorKind::ReadOnly),
+            "You can't write against a read only replica.",
+        ))
+    }
+
+    #[tokio::test]
+    async fn read_only_resets_cached_connections_at_most_once_per_second() {
+        let inner = offline_inner();
+        let start = tokio::time::Instant::now();
+
+        fill_slots(&inner);
+        assert!(inner.reset_after_read_only(start));
+        assert!(inner.cached_managers().is_empty());
+
+        // Late errors from the old connections keep their replacements.
+        fill_slots(&inner);
+        assert!(!inner.reset_after_read_only(start + Duration::from_millis(999)));
+        assert_eq!(inner.cached_managers().len(), 3);
+
+        assert!(inner.reset_after_read_only(start + ROLE_CHECK_INTERVAL));
+        assert!(inner.cached_managers().is_empty());
+    }
+
+    #[tokio::test]
+    async fn invalidate_for_resets_standalone_connections_only_on_read_only() {
+        let client = RedisClient {
+            inner: Arc::new(offline_inner()),
+        };
+        fill_slots(&client.inner);
+
+        // The connection manager reconnects after I/O errors on its own, so a
+        // standalone cache survives them (checked before any READONLY cooldown).
+        let dropped =
+            redis::RedisError::from(std::io::Error::from(std::io::ErrorKind::ConnectionReset));
+        client.invalidate_for(&dropped);
+        assert_eq!(client.inner.cached_managers().len(), 3);
+
+        client.invalidate_for(&read_only_error());
+        assert!(
+            client.inner.cached_managers().is_empty(),
+            "READONLY drops every cached connection"
         );
     }
 
