@@ -6,7 +6,8 @@ import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 
 export const reduceMotion = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
 export const isSmall = () => matchMedia('(max-width: 760px)').matches;
-const scenePixelRatio = () => Math.min(devicePixelRatio, 1.5);
+const MAX_RENDER_PIXEL_RATIO = 1.5;
+const scenePixelRatio = () => Math.min(devicePixelRatio, MAX_RENDER_PIXEL_RATIO);
 
 export const PALETTE = {
   violet: new THREE.Color('#8b4dff'),
