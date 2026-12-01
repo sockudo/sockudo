@@ -40,6 +40,11 @@ pub(crate) trait QueueRedisProvider: Clone + Send + Sync + 'static {
     async fn command_connection(&self) -> Result<Self::Connection>;
     async fn worker_connection(&self) -> Result<Self::Connection>;
     fn invalidate(&self);
+    /// Like `invalidate`, with the command error: a `READONLY` reply means the
+    /// connection reached a replica.
+    fn invalidate_for(&self, _error: &redis::RedisError) {
+        self.invalidate();
+    }
     fn backend(&self) -> QueueBackendKind;
 }
 
@@ -87,6 +92,10 @@ impl QueueRedisProvider for StandaloneRedisProvider {
 
     fn invalidate(&self) {
         self.client.invalidate();
+    }
+
+    fn invalidate_for(&self, error: &redis::RedisError) {
+        self.client.invalidate_for(error);
     }
 
     fn backend(&self) -> QueueBackendKind {

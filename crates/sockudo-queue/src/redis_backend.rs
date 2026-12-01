@@ -348,7 +348,7 @@ impl<P: QueueRedisProvider> ReliableRedisQueue<P> {
             None => future.await,
         };
         result.map_err(|error| {
-            self.inner.provider.invalidate();
+            self.inner.provider.invalidate_for(&error);
             Error::Queue(format!("Redis queue {operation} failed: {error}"))
         })
     }
