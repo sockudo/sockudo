@@ -1534,4 +1534,12 @@ async fn fcm_requests_carry_expiry_as_android_ttl() {
     assert!(ttl.ends_with('s'));
     let seconds: u64 = ttl.trim_end_matches('s').parse().unwrap();
     assert!((86_390..=86_400).contains(&seconds));
+
+    job.expires_at_ms = Some(now_ms() + 30 * 86_400_000);
+    let request = dispatcher.build_request(&job).await.unwrap();
+    let body: Value = sonic_rs::from_slice(&request.body).unwrap();
+    assert_eq!(
+        body["message"]["android"]["ttl"], "2419200s",
+        "FCM rejects a ttl above 28 days, so it is capped"
+    );
 }

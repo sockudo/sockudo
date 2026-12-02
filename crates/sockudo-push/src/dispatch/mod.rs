@@ -138,6 +138,7 @@ impl HmsDispatcher {
         if let Some(token) = recipient_token(&job.recipient) {
             rendered["message"]["token"] = json!([token]);
         }
+        outcome::apply_android_ttl(&mut rendered, job.expires_at_ms, outcome::MAX_HMS_TTL_SECS);
         json_request(
             self.endpoint
                 .joined_url(&format!("/v1/{}/messages:send", self.app_id)),

@@ -363,7 +363,7 @@ fn prune_nulls(mut value: Value) -> Value {
 
 fn render_template_fields(payload: &PushPayload) -> Result<PushPayload, PayloadTransformError> {
     let data = &payload.template_data;
-    Ok(PushPayload {
+    let rendered = PushPayload {
         title: render_optional_template(&payload.title, data)?,
         subtitle: render_optional_template(&payload.subtitle, data)?,
         body: render_optional_template(&payload.body, data)?,
@@ -375,7 +375,13 @@ fn render_template_fields(payload: &PushPayload) -> Result<PushPayload, PayloadT
         thread_id: render_optional_template(&payload.thread_id, data)?,
         url: render_optional_template(&payload.url, data)?,
         ..payload.clone()
-    })
+    };
+    rendered
+        .validate_templated_fields()
+        .map_err(|_| PayloadTransformError::InvalidTemplate {
+            reason: "expanded url, image, tag or threadId is invalid",
+        })?;
+    Ok(rendered)
 }
 
 fn render_optional_template(
@@ -1066,5 +1072,35 @@ mod tests {
         let effective = resolve_template_payload(&template, &input, &[]).unwrap();
         assert_eq!(effective.payload.badge, Some(7));
         assert_eq!(effective.payload.channel_id.as_deref(), Some("messages"));
+    }
+
+    #[test]
+    fn expanded_template_fields_are_checked_again() {
+        let mut long_tag = payload();
+        long_tag.tag = Some("{{ data.tag }}".to_owned());
+        long_tag.template_data = json!({"tag": "t".repeat(crate::domain::MAX_PUSH_KEY_BYTES + 1)});
+        assert!(matches!(
+            render_provider_payload(PushProviderKind::Fcm, &long_tag, &[]),
+            Err(PayloadTransformError::InvalidTemplate { .. })
+        ));
+
+        let mut spaced_url = payload();
+        spaced_url.url = Some("https://example.com/{{ data.path }}".to_owned());
+        spaced_url.template_data = json!({"path": "a b"});
+        assert!(matches!(
+            render_provider_payload(PushProviderKind::WebPush, &spaced_url, &[]),
+            Err(PayloadTransformError::InvalidTemplate { .. })
+        ));
+
+        let mut valid = payload();
+        valid.url = Some("https://example.com/chat/{{ data.id }}".to_owned());
+        valid.template_data = json!({"id": 42});
+        let web = render_provider_payload(PushProviderKind::WebPush, &valid, &[])
+            .unwrap()
+            .payload;
+        assert_eq!(
+            web["notification"]["navigate"],
+            "https://example.com/chat/42"
+        );
     }
 }

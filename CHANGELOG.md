@@ -19,7 +19,8 @@ every node runs this release.
   `background` at priority 5, data-only FCM/HMS). A `url` with a title adds Declarative Web Push
   (`web_push: 8030`, `navigate`).
 - A publish's `expiresAtMs` is sent as each provider's time to live: `apns-expiration`,
-  FCM/HMS `android.ttl` and the Web Push `TTL` header.
+  FCM/HMS `android.ttl` and the Web Push `TTL` header, capped at 28 days for FCM and Web Push and
+  15 days for HMS.
 - APNs overrides accept the `location`, `pushtotalk`, `widgets`, `controls` and `accessory` push
   types, and `apns-priority: 1`.
 

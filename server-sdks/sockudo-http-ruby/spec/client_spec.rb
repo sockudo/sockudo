@@ -398,9 +398,9 @@ describe Sockudo do
                                                     body: MultiJson.dump({ 'ok' => true, 'closed_connections' => 3 })
                                                   })
           expect(@client.terminate_channel_connections('private-room')).to eq({
-                                                                               ok: true,
-                                                                               closed_connections: 3
-                                                                             })
+                                                                                ok: true,
+                                                                                closed_connections: 3
+                                                                              })
           expect(WebMock).to have_requested(:post, api_path).with(body: '{}')
         end
 

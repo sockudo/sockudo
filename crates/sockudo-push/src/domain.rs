@@ -1165,9 +1165,20 @@ impl PushPayload {
         if let Some(icon) = &self.icon {
             validate_https_url("icon", icon)?;
         }
+        self.validate_templated_fields()?;
+        require_optional_bound("category", &self.category, MAX_PUSH_KEY_BYTES)?;
+        require_optional_bound("channelId", &self.channel_id, MAX_PUSH_KEY_BYTES)?;
+        require_json_bound("templateData", &self.template_data, MAX_TEMPLATE_DATA_BYTES)
+    }
+
+    /// Checks for the fields that may contain `{{ data.* }}` placeholders. Run at admission
+    /// and again after placeholders are expanded, since expansion can change both length
+    /// and shape.
+    pub fn validate_templated_fields(&self) -> Result<(), PushDomainError> {
         require_optional_bound("image", &self.image, MAX_PUSH_ICON_BYTES)?;
         if let Some(image) = &self.image {
             validate_https_url("image", image)?;
+            require_url_characters("image", image)?;
         }
         require_optional_bound("url", &self.url, MAX_PUSH_ICON_BYTES)?;
         if let Some(url) = &self.url {
@@ -1175,12 +1186,10 @@ impl PushPayload {
                 field: "url",
                 reason: "must be an absolute URL",
             })?;
+            require_url_characters("url", url)?;
         }
         require_optional_bound("threadId", &self.thread_id, MAX_PUSH_KEY_BYTES)?;
-        require_optional_bound("category", &self.category, MAX_PUSH_KEY_BYTES)?;
-        require_optional_bound("channelId", &self.channel_id, MAX_PUSH_KEY_BYTES)?;
-        require_optional_bound("tag", &self.tag, MAX_PUSH_KEY_BYTES)?;
-        require_json_bound("templateData", &self.template_data, MAX_TEMPLATE_DATA_BYTES)
+        require_optional_bound("tag", &self.tag, MAX_PUSH_KEY_BYTES)
     }
 
     /// True when the payload asks for a background update and shows nothing to the user.
@@ -2130,6 +2139,21 @@ fn require_optional_bound(
         .is_some_and(|value| value.len() > max_bytes)
     {
         return Err(PushDomainError::TooLarge { field, max_bytes });
+    }
+    Ok(())
+}
+
+/// `Url::parse` silently percent-encodes spaces and drops some control characters; reject them
+/// so the URL a provider receives is the one the caller sent.
+fn require_url_characters(field: &'static str, value: &str) -> Result<(), PushDomainError> {
+    if value
+        .chars()
+        .any(|character| character.is_whitespace() || character.is_control())
+    {
+        return Err(PushDomainError::InvalidField {
+            field,
+            reason: "must not contain whitespace or control characters",
+        });
     }
     Ok(())
 }

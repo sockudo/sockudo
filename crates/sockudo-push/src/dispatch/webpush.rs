@@ -430,7 +430,9 @@ impl WebPushDispatcher {
             .prepare_request(&endpoint, p256dh, auth, &body, authorization)
             .await?;
         let mut headers = prepared.headers;
-        if let Some(ttl) = super::outcome::remaining_ttl_secs(job.expires_at_ms) {
+        if let Some(ttl) =
+            super::outcome::remaining_ttl_secs(job.expires_at_ms, super::outcome::MAX_FCM_TTL_SECS)
+        {
             headers.insert("ttl".to_owned(), ttl.to_string());
         }
         headers.extend(web_push_headers(&rendered)?);

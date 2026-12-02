@@ -491,7 +491,13 @@ Every field is optional. Unset fields are left out of the provider request.
 | `templateId` | References a stored template. | | | | |
 
 A publish's `expiresAtMs` is also sent to each provider as its time to live: `apns-expiration`, FCM
-and HMS `android.ttl`, and the Web Push `TTL` header. An override that sets its own value keeps it.
+and HMS `android.ttl`, and the Web Push `TTL` header. The relative values are capped at what each
+service stores, 28 days for FCM and Web Push and 15 days for HMS, while the publish keeps its own
+expiry. An override that sets its own value keeps it.
+
+`url`, `image`, `tag` and `threadId` may contain `{{ data.* }}` placeholders. They are checked again
+after expansion, and a publish whose expanded values are too long or are not clean URLs fails
+before any provider request.
 
 ### Idempotency
 

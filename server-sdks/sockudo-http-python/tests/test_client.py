@@ -723,7 +723,10 @@ def test_terminate_channel_connections_posts_empty_body_to_channel_path():
     assert result.ok
     assert json.loads(result.message) == {"ok": True, "closed_connections": 3}
     assert seen["method"] == "POST"
-    assert seen["raw_path"] == "/apps/app-id/channels/private-room%3A1/terminate_connections"
+    assert (
+        seen["raw_path"]
+        == "/apps/app-id/channels/private-room%3A1/terminate_connections"
+    )
     assert seen["body"] == {}
     sockudo.close()
 

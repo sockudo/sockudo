@@ -148,7 +148,9 @@ describe("Sockudo", function () {
             .replace(/auth_timestamp=[0-9]+/, "auth_timestamp=X")
             .replace(/auth_signature=[0-9a-f]{64}/, "auth_signature=Y");
         })
-        .get("/apps/999/connections?auth_key=111111&auth_timestamp=X&auth_version=1.0&auth_signature=Y")
+        .get(
+          "/apps/999/connections?auth_key=111111&auth_timestamp=X&auth_version=1.0&auth_signature=Y",
+        )
         .reply(200, { connections: 42 });
 
       sockudo
