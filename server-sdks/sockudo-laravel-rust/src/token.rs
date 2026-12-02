@@ -51,11 +51,8 @@ struct Header<'a> {
 struct Claims<'a> {
     #[serde(rename = "x-sockudo-capability")]
     capability: &'a BTreeMap<String, Vec<String>>,
-    #[serde(
-        rename = "x-sockudo-client-id",
-        skip_serializing_if = "Option::is_none"
-    )]
-    client_id: Option<&'a str>,
+    #[serde(rename = "x-sockudo-client-id")]
+    client_id: &'a str,
     iat: u64,
     exp: u64,
     jti: &'a str,
@@ -95,9 +92,10 @@ impl<'a> CapabilityToken<'a> {
         self
     }
 
-    /// Sets the verified identity used for presence and user-limited channels.
-    pub fn client_id(mut self, client_id: Option<&str>) -> Self {
-        self.client_id = client_id.map(str::to_owned);
+    /// Sets the verified identity used for presence and user-limited channels. Sockudo
+    /// requires it, so [`issue`](Self::issue) fails without one.
+    pub fn client_id(mut self, client_id: impl Into<String>) -> Self {
+        self.client_id = Some(client_id.into());
         self
     }
 
@@ -151,9 +149,10 @@ impl<'a> CapabilityToken<'a> {
             }
         }
 
-        if let Some(client_id) = &self.client_id {
-            check_identifier("client ID", client_id)?;
-        }
+        let Some(client_id) = self.client_id.as_deref() else {
+            return Err(Error::Token("a client ID is required".into()));
+        };
+        check_identifier("client ID", client_id)?;
 
         let jti = self
             .jti
@@ -174,7 +173,7 @@ impl<'a> CapabilityToken<'a> {
         })?;
         let claims = encode(&Claims {
             capability: &self.capability,
-            client_id: self.client_id.as_deref(),
+            client_id,
             iat: now,
             exp,
             jti: &jti,

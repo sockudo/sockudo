@@ -37,7 +37,7 @@ class SockudoManager
      */
     public function capabilityToken(
         array $capability,
-        ?string $clientId = null,
+        string $clientId,
         ?int $ttl = null,
         ?string $connection = null,
     ): array {

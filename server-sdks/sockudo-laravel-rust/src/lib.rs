@@ -115,7 +115,7 @@ impl Sockudo {
     pub fn capability_token(
         &self,
         capability: BTreeMap<String, Vec<String>>,
-        client_id: Option<&str>,
+        client_id: &str,
     ) -> Result<IssuedToken> {
         CapabilityToken::new(&self.config.key, &self.config.secret)
             .capability(capability)

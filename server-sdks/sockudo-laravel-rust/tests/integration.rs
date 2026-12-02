@@ -79,7 +79,7 @@ fn provider_adds_the_sockudo_broadcast_connection() {
 fn capability_tokens_are_hs256_jwts_signed_with_the_app_secret() {
     let issued = CapabilityToken::new("app-key", "app-secret")
         .allow("private-orders.1", ["subscribe", "history"])
-        .client_id(Some("user-1"))
+        .client_id("user-1")
         .ttl(Duration::from_secs(600))
         .jti("jti-1")
         .issued_at(1_700_000_000)
@@ -113,7 +113,23 @@ fn capability_tokens_are_hs256_jwts_signed_with_the_app_secret() {
 
 #[test]
 fn capability_tokens_enforce_sockudo_limits() {
-    let token = || CapabilityToken::new("k", "s");
+    let token = || CapabilityToken::new("k", "s").client_id("u");
+
+    assert!(
+        CapabilityToken::new("k", "s")
+            .allow("*", ["subscribe"])
+            .issue()
+            .is_err(),
+        "no client ID"
+    );
+    assert!(
+        token()
+            .allow("*", ["subscribe"])
+            .client_id("")
+            .issue()
+            .is_err(),
+        "empty client ID"
+    );
 
     assert!(token().issue().is_err(), "no patterns");
     assert!(
@@ -130,7 +146,7 @@ fn capability_tokens_enforce_sockudo_limits() {
     assert!(
         token()
             .allow("*", ["subscribe"])
-            .client_id(Some(&"a".repeat(129)))
+            .client_id("a".repeat(129))
             .issue()
             .is_err()
     );
@@ -150,7 +166,7 @@ fn the_service_issues_tokens_with_the_configured_ttl() {
     let issued = sockudo
         .capability_token(
             BTreeMap::from([("*".into(), vec!["subscribe".into()])]),
-            Some("7"),
+            "7",
         )
         .unwrap();
     let claims = decode(issued.token.split('.').nth(1).unwrap());

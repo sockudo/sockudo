@@ -47,11 +47,12 @@ class CapabilityTokenTest extends TestCase
     public function testItRejectsTokensSockudoWouldRefuse(): void
     {
         $cases = [
-            fn() => CapabilityToken::issue('k', 's', []),
-            fn() => CapabilityToken::issue('k', 's', ['*' => []]),
-            fn() => CapabilityToken::issue('k', 's', ['*' => ['subscribe']], ttl: 86_401),
+            fn() => CapabilityToken::issue('k', 's', [], 'u'),
+            fn() => CapabilityToken::issue('k', 's', ['*' => []], 'u'),
+            fn() => CapabilityToken::issue('k', 's', ['*' => ['subscribe']], 'u', ttl: 86_401),
+            fn() => CapabilityToken::issue('k', 's', ['*' => ['subscribe']], ''),
             fn() => CapabilityToken::issue('k', 's', ['*' => ['subscribe']], str_repeat('a', 129)),
-            fn() => CapabilityToken::issue('k', 's', array_fill_keys(array_map(strval(...), range(1, 101)), ['subscribe'])),
+            fn() => CapabilityToken::issue('k', 's', array_fill_keys(array_map(strval(...), range(1, 101)), ['subscribe']), 'u'),
         ];
 
         foreach ($cases as $case) {

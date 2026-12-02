@@ -163,13 +163,14 @@ pub async fn token(
         vec!["subscribe".to_owned()],
     )]);
 
-    Ok(Json(sockudo.capability_token(capability, Some(&user.id.to_string()))?))
+    Ok(Json(sockudo.capability_token(capability, &user.id.to_string())?))
 }
 ```
 
 `IssuedToken` serializes as `{ "token": "…", "expiresAt": … }`. Point the client's `authUrl` at the
 route. To build a token without the service, use `CapabilityToken::new(key, secret)` with
-`allow(pattern, operations)`, `client_id`, and `ttl`. Patterns and operations follow the
+`allow(pattern, operations)`, `client_id` (required: Sockudo rejects tokens without
+`x-sockudo-client-id`), and `ttl`. Patterns and operations follow the
 [capability token rules](/docs/getting-started/authentication#protocol-v2-capability-tokens).
 
 ## Connect Laravel Echo

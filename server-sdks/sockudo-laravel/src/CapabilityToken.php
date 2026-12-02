@@ -22,6 +22,9 @@ final class CapabilityToken
     public const MAX_TOKEN_BYTES = 8 * 1024;
 
     /**
+     * Sockudo requires the client ID (`x-sockudo-client-id`, 1 to 128 bytes): it is
+     * the verified identity used for presence and user-limited channels.
+     *
      * @param array<string, list<string>> $capability Channel pattern => operations
      *
      * @return array{token: string, expires_at: int, jti: string}
@@ -30,7 +33,7 @@ final class CapabilityToken
         string $appKey,
         string $appSecret,
         array $capability,
-        ?string $clientId = null,
+        string $clientId,
         int $ttl = 3600,
         ?string $jti = null,
         ?int $now = null,
@@ -45,9 +48,7 @@ final class CapabilityToken
 
         self::validateCapability($capability);
 
-        if ($clientId !== null) {
-            self::validateIdentifier('client id', $clientId);
-        }
+        self::validateIdentifier('client id', $clientId);
 
         $jti ??= bin2hex(random_bytes(16));
         self::validateIdentifier('jti', $jti);
@@ -58,11 +59,8 @@ final class CapabilityToken
             'iat' => $now,
             'exp' => $now + $ttl,
             'jti' => $jti,
+            'x-sockudo-client-id' => $clientId,
         ];
-
-        if ($clientId !== null) {
-            $claims['x-sockudo-client-id'] = $clientId;
-        }
 
         $segments = [
             self::base64Url(self::json(['alg' => 'HS256', 'typ' => 'JWT', 'kid' => $appKey])),
