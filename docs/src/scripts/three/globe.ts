@@ -4,7 +4,7 @@ import { PALETTE, createStage, fresnelMaterial, glowPoints, isSmall, reduceMotio
 /** Dotted globe with arcing message pulses between regions. */
 export function mountGlobe(canvas: HTMLCanvasElement) {
   const small = isSmall();
-  const stage = createStage({ canvas, fov: 35, bloom: { strength: 0.6, radius: 0.5, threshold: 0.12 } });
+  const stage = createStage(canvas, { fov: 35 });
   const { scene, camera } = stage;
   camera.position.set(0, 0.6, 13);
   camera.lookAt(0, 0, 0);
@@ -75,7 +75,7 @@ export function mountGlobe(canvas: HTMLCanvasElement) {
   let px = 0;
   let tx = 0;
   const onPointer = (e: PointerEvent) => (tx = (e.clientX / innerWidth) * 2 - 1);
-  addEventListener('pointermove', onPointer, { passive: true });
+  addEventListener('pointermove', onPointer, { passive: true, signal: stage.signal });
 
   stage.onFrame((t, dt) => {
     px += (tx - px) * 0.03;
@@ -96,8 +96,5 @@ export function mountGlobe(canvas: HTMLCanvasElement) {
 
   if (reduceMotion()) stage.renderOnce();
 
-  return () => {
-    removeEventListener('pointermove', onPointer);
-    stage.dispose();
-  };
+  return stage.dispose;
 }

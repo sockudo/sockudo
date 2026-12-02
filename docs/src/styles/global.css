@@ -205,19 +205,19 @@ button {
   width: 60vw;
   height: 60vw;
   border-radius: 50%;
-  filter: blur(90px);
   opacity: 0.22;
   animation: aurora-drift 26s ease-in-out infinite alternate;
+  will-change: transform;
 }
 .backdrop .aurora.a1 {
   top: -30vw;
   left: -10vw;
-  background: radial-gradient(circle, #7c3aed, transparent 65%);
+  background: radial-gradient(circle closest-side, rgb(124 58 237 / 0.9), rgb(124 58 237 / 0.35) 38%, transparent 72%);
 }
 .backdrop .aurora.a2 {
   top: -25vw;
   right: -20vw;
-  background: radial-gradient(circle, #c026d3, transparent 65%);
+  background: radial-gradient(circle closest-side, rgb(192 38 211 / 0.85), rgb(192 38 211 / 0.3) 40%, transparent 72%);
   animation-delay: -9s;
   opacity: 0.14;
 }
@@ -232,9 +232,7 @@ button {
 
 /* ───────────────────────── Glass primitives ───────────────────────── */
 .glass {
-  background: var(--glass);
-  -webkit-backdrop-filter: blur(18px) saturate(160%);
-  backdrop-filter: blur(18px) saturate(160%);
+  background: linear-gradient(180deg, rgb(255 255 255 / 0.04), transparent 40%), var(--glass);
   border: 1px solid var(--glass-border);
   box-shadow: inset 0 1px 0 var(--glass-highlight);
 }
@@ -337,8 +335,6 @@ button {
   color: var(--fg-subtle);
   background: var(--glass);
   border: 1px solid var(--border);
-  -webkit-backdrop-filter: blur(12px);
-  backdrop-filter: blur(12px);
   transition:
     border-color 0.2s,
     box-shadow 0.2s;
@@ -405,8 +401,6 @@ kbd {
   border-radius: 12px;
   border: 1px solid var(--border);
   background: var(--glass);
-  -webkit-backdrop-filter: blur(12px);
-  backdrop-filter: blur(12px);
   font-size: 0.85rem;
   font-weight: 550;
   overflow: hidden;
@@ -512,8 +506,6 @@ kbd {
   color: var(--fg);
   background: var(--glass);
   border-color: var(--glass-border);
-  -webkit-backdrop-filter: blur(14px);
-  backdrop-filter: blur(14px);
 }
 .btn-glass:hover {
   border-color: var(--accent);

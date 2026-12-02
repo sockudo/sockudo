@@ -42,11 +42,17 @@ const installs = [
         </a>
       </div>
 
-      <div class="install glass" data-hero-in data-install>
+      <div class="install glass" data-hero-in data-tabs>
         <div class="install-tabs" role="tablist" aria-label="Install method">
           {
             installs.map((i, n) => (
-              <button type="button" role="tab" aria-selected={n === 0 ? 'true' : 'false'} data-install-tab={i.id}>
+              <button
+                type="button"
+                role="tab"
+                id={`install-tab-${i.id}`}
+                aria-controls={`install-${i.id}`}
+                aria-selected={n === 0 ? 'true' : 'false'}
+              >
                 {i.label}
               </button>
             ))
@@ -56,7 +62,7 @@ const installs = [
           <span class="prompt" aria-hidden="true">$</span>
           {
             installs.map((i, n) => (
-              <code data-install-cmd={i.id} hidden={n !== 0}>
+              <code id={`install-${i.id}`} role="tabpanel" aria-labelledby={`install-tab-${i.id}`} hidden={n !== 0}>
                 {i.cmd}
               </code>
             ))
@@ -148,8 +154,6 @@ const installs = [
     color: var(--fg-muted);
     background: rgb(255 255 255 / 0.04);
     border: 1px solid var(--glass-border);
-    -webkit-backdrop-filter: blur(12px);
-    backdrop-filter: blur(12px);
     transition:
       border-color 0.2s,
       color 0.2s;

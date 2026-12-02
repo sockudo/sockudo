@@ -8,7 +8,7 @@ import { PALETTE, createStage, fresnelMaterial, glowPoints, isSmall, reduceMotio
  */
 export function mountFanout(canvas: HTMLCanvasElement, labelsRoot: HTMLElement) {
   const small = isSmall();
-  const stage = createStage({ canvas, fov: 38, bloom: { strength: 0.6, radius: 0.5, threshold: 0.12 } });
+  const stage = createStage(canvas, { fov: 38 });
   const { scene, camera } = stage;
 
   const root = new THREE.Group();
@@ -27,7 +27,6 @@ export function mountFanout(canvas: HTMLCanvasElement, labelsRoot: HTMLElement) 
 
   /* Nodes: hexagonal prisms with fresnel glass */
   const nodeAngles = [Math.PI * 0.95, Math.PI * 0.28, -Math.PI * 0.38];
-  const nodeNames = ['node-a', 'node-b', 'node-c'];
   const nodes: { pos: THREE.Vector3; mesh: THREE.Group; angle: number; core: THREE.Mesh }[] = [];
   for (const a of nodeAngles) {
     const pos = new THREE.Vector3(ringC.x + Math.cos(a) * ringR, 0, Math.sin(a) * ringR);
@@ -209,7 +208,6 @@ export function mountFanout(canvas: HTMLCanvasElement, labelsRoot: HTMLElement) 
     clients: clientPos[perNode + 3].clone().add(new THREE.Vector3(0, 0.5, 0)),
     history: storePos.clone().add(new THREE.Vector3(0, -0.6, 0)),
   };
-  void nodeNames;
   const labelEls = [...labelsRoot.querySelectorAll<HTMLElement>('[data-anchor]')];
   const v = new THREE.Vector3();
 
@@ -324,5 +322,5 @@ export function mountFanout(canvas: HTMLCanvasElement, labelsRoot: HTMLElement) 
   };
   setStep(0);
 
-  return { setStep, dispose: () => stage.dispose() };
+  return { setStep, dispose: stage.dispose };
 }
