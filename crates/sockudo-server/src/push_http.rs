@@ -2770,6 +2770,7 @@ mod tests {
             icon: None,
             sound: None,
             collapse_key: None,
+            ..Default::default()
         }
     }
 
@@ -3482,6 +3483,7 @@ mod tests {
             icon: None,
             sound: None,
             collapse_key: None,
+            ..Default::default()
         };
         request.live_activity = Some(ApnsLiveActivityPayload {
             event: ApnsLiveActivityEvent::Update,

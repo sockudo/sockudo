@@ -21,7 +21,7 @@ use crate::domain::{
     PushProviderKind, PushRecipient, stable_hash,
 };
 use crate::pipeline::now_ms;
-use crate::transform::apns_request_payload;
+use crate::transform::{apns_request_payload, apns_topic_suffix};
 use crate::{PushMetrics, delivery_outcome_label};
 
 const DEFAULT_APNS_BROADCAST_ENDPOINT: &str = "https://api-broadcast.push.apple.com";
@@ -185,24 +185,45 @@ impl ApnsDispatcher {
                         "liveactivity payload requires an APNs Live Activity recipient",
                     ));
                 }
+                let push_type =
+                    header_string(&headers, "apns-push-type").unwrap_or_else(|| "alert".to_owned());
                 let mut request_headers = BTreeMap::new();
-                request_headers.insert("apns-topic".to_owned(), self.topic.clone());
                 request_headers.insert(
-                    "apns-push-type".to_owned(),
-                    header_string(&headers, "apns-push-type").unwrap_or_else(|| "alert".to_owned()),
+                    "apns-topic".to_owned(),
+                    self.device_topic(&push_type, &headers)?,
                 );
                 let priority =
                     header_string(&headers, "apns-priority").unwrap_or_else(|| "10".to_owned());
-                if !matches!(priority.as_str(), "5" | "10") {
+                if !matches!(priority.as_str(), "1" | "5" | "10") {
                     return Err(provider_error(
                         "invalid_payload",
                         ProviderFailureClass::CallerPayload,
-                        "APNs device priority must be 5 or 10",
+                        "APNs device priority must be 1, 5 or 10",
                     ));
                 }
+                if push_type == "background" && priority == "10" {
+                    return Err(provider_error(
+                        "invalid_payload",
+                        ProviderFailureClass::CallerPayload,
+                        "APNs background pushes must use priority 5 or 1",
+                    ));
+                }
+                request_headers.insert("apns-push-type".to_owned(), push_type);
                 request_headers.insert("apns-priority".to_owned(), priority);
                 copy_optional_header(&headers, &mut request_headers, "apns-collapse-id");
                 copy_optional_header(&headers, &mut request_headers, "apns-expiration");
+                if !request_headers.contains_key("apns-expiration")
+                    && let Some(expires_at_ms) = job.expires_at_ms
+                {
+                    request_headers.insert(
+                        "apns-expiration".to_owned(),
+                        (expires_at_ms / 1_000).to_string(),
+                    );
+                }
+                let apns_id = header_string(&headers, "apns-id")
+                    .filter(|value| is_canonical_uuid(value))
+                    .unwrap_or_else(|| deterministic_apns_id(job));
+                request_headers.insert("apns-id".to_owned(), apns_id);
                 (
                     self.endpoint
                         .joined_url(&format!("/3/device/{device_token}")),
@@ -237,6 +258,39 @@ impl ApnsDispatcher {
             ));
         }
         Ok(request)
+    }
+
+    /// The bundle-ID topic with the suffix Apple requires for `push_type`. A caller-supplied
+    /// `apns-topic` is accepted only when it is this app's bundle ID or one of its suffixed
+    /// topics, which is also how `mdm` (whose topic comes from the MDM certificate) is sent.
+    fn device_topic(&self, push_type: &str, headers: &Object) -> Result<String, ProviderError> {
+        if let Some(topic) = header_string(headers, "apns-topic") {
+            let own_topic = topic == self.topic
+                || topic
+                    .strip_prefix(self.topic.as_str())
+                    .is_some_and(|suffix| suffix.starts_with('.'));
+            if own_topic || push_type == "mdm" {
+                return Ok(topic);
+            }
+            return Err(provider_error(
+                "invalid_payload",
+                ProviderFailureClass::CallerPayload,
+                "apns-topic does not belong to the configured bundle ID",
+            ));
+        }
+        match apns_topic_suffix(push_type) {
+            Some(_) if push_type == "mdm" => Err(provider_error(
+                "invalid_payload",
+                ProviderFailureClass::CallerPayload,
+                "mdm pushes need the apns-topic from the MDM certificate",
+            )),
+            Some(suffix) => Ok(format!("{}{suffix}", self.topic)),
+            None => Err(provider_error(
+                "invalid_payload",
+                ProviderFailureClass::CallerPayload,
+                "unsupported apns-push-type",
+            )),
+        }
     }
 
     fn validate_live_activity_configuration(&self, broadcast: bool) -> Result<(), ProviderError> {
@@ -631,6 +685,14 @@ fn deterministic_apns_id(job: &DeliveryJob) -> String {
         &digest[16..20],
         &digest[20..32]
     )
+}
+
+fn is_canonical_uuid(value: &str) -> bool {
+    value.len() == 36
+        && value.bytes().enumerate().all(|(index, byte)| match index {
+            8 | 13 | 18 | 23 => byte == b'-',
+            _ => byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte),
+        })
 }
 
 fn validate_apns_identifier(label: &str, value: &str) -> Result<(), ProviderError> {

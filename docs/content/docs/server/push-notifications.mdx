@@ -467,14 +467,31 @@ console.log(response.publishId);
 
 ### Payload fields
 
-| Field | Meaning |
-| --- | --- |
-| `title`, `body` | Notification text. |
-| `icon` | An `https` image URL. |
-| `sound` | Platform sound name. |
-| `collapseKey` | Collapses superseded notifications (APNs `apns-collapse-id`, Web Push `topic`, FCM/HMS `collapse_key`). |
-| `templateData` | Arbitrary JSON delivered as the provider `data` object, and the source for template placeholders. |
-| `templateId` | References a stored template. |
+Every field is optional. Unset fields are left out of the provider request.
+
+| Field | Meaning | APNs | FCM | Web Push | HMS |
+| --- | --- | --- | --- | --- | --- |
+| `title`, `body` | Notification text. | `aps.alert.title`, `.body` | `notification.title`, `.body` | `notification.title`, `.body` | `notification.title`, `.body` |
+| `subtitle` | Second line. | `aps.alert.subtitle` | | | |
+| `icon` | Small icon, an `https` URL. Also the large image when `image` is not set. | | | `notification.icon` | |
+| `image` | Large image, an `https` URL. | Top-level `image`, with `mutable-content: 1` for a Notification Service Extension to download | `notification.image` | `notification.image` | `notification.image` |
+| `sound` | Platform sound name. | `aps.sound` | `android.notification.sound` | | `android.notification.sound` |
+| `badge` | Absolute badge count. `0` clears it. | `aps.badge` | `android.notification.notification_count` | `notification.app_badge` | |
+| `collapseKey` | Collapses superseded notifications. | `apns-collapse-id` | `android.collapse_key` | `Topic` header, hashed when longer than 32 URL-safe characters | `android.collapse_key` |
+| `tag` | Replaces a notification already showing. Defaults to `collapseKey`, so one conversation keeps one notification. | | `android.notification.tag` | `notification.tag` | |
+| `threadId` | Groups notifications. | `aps.thread-id` | | | |
+| `category` | Notification actions. | `aps.category` | `android.notification.click_action` | | |
+| `channelId` | Android notification channel. | | `android.notification.channel_id` | | |
+| `url` | URL opened on tap. | Top-level `url` | `data.url` unless `templateData.url` is set | `notification.navigate`, plus `web_push: 8030` for Declarative Web Push when a title is set | |
+| `priority` | `high` or `normal`. | `apns-priority` `10` or `5` | `android.priority` | `Urgency` header | `android.urgency` |
+| `contentAvailable` | Background update. Without `title`, `subtitle`, `body`, `sound` or `badge` it is a silent push. | `aps.content-available: 1`; silent pushes use push type `background` at priority `5` | Silent pushes are data-only | Silent pushes set `notification.silent` | Silent pushes are data-only |
+| `mutableContent` | Lets a Notification Service Extension change the notification. Implied by `image`. | `aps.mutable-content: 1` | | | |
+| `interruptionLevel` | `passive`, `active`, `time-sensitive` or `critical`. | `aps.interruption-level` | | | |
+| `templateData` | Your data, and the source for template placeholders. | `data` | `data`, with non-string values sent as JSON text because FCM data is a string map | `data` | `data`, as a JSON string |
+| `templateId` | References a stored template. | | | | |
+
+A publish's `expiresAtMs` is also sent to each provider as its time to live: `apns-expiration`, FCM
+and HMS `android.ttl`, and the Web Push `TTL` header. An override that sets its own value keeps it.
 
 ### Idempotency
 
@@ -551,6 +568,21 @@ provider, it replaces the generic payload mapping for that provider. APNs overri
 APNs request headers, Web Push `headers.ttl`, `headers.urgency`, and `headers.topic` become Web
 Push request headers, and FCM/HMS/WNS overrides are sent as the provider body with runtime recipient
 tokens added by the worker. Overrides are validated and size-checked before dispatch.
+
+For APNs overrides:
+
+- Every top-level key except `headers` is sent as the request body, so custom keys can sit next to
+  `aps` as Apple recommends.
+- `apns-push-type` accepts `alert`, `background`, `voip`, `complication`, `fileprovider`, `mdm`,
+  `location`, `pushtotalk`, `widgets`, `controls` and `accessory` (`liveactivity` uses the
+  [Live Activity](/docs/server/apple-live-activities) recipients).
+- Sockudo derives `apns-topic` from the configured bundle ID and the push type, for example
+  `com.example.app.voip` or `com.example.app.push-type.widgets`. An `apns-topic` header is accepted
+  only when it is that bundle ID or one of its suffixed topics; `mdm` pushes must send the topic
+  from the MDM certificate.
+- `apns-priority` may be `10`, `5` or `1`; `background` pushes cannot use `10`.
+- `apns-id` is kept when it is a lowercase canonical UUID. Otherwise Sockudo sends an ID that stays
+  the same across retries of one publish to one device.
 
 ```json
 {

@@ -232,3 +232,23 @@ pub(super) fn json_field(body: &[u8], path: &[&str]) -> Option<String> {
     }
     current.as_str().map(str::to_owned)
 }
+
+/// Seconds left before a publish's `expiresAt`, for providers that take a relative TTL.
+pub(super) fn remaining_ttl_secs(expires_at_ms: Option<u64>) -> Option<u64> {
+    expires_at_ms
+        .map(|expires_at_ms| expires_at_ms.saturating_sub(crate::pipeline::now_ms()) / 1_000)
+}
+
+/// Sends a publish's `expiresAt` as the Android TTL unless the payload already sets one.
+/// Used by FCM and HMS, whose `android.ttl` is a duration string such as `"3600s"`.
+pub(super) fn apply_android_ttl(payload: &mut sonic_rs::Value, expires_at_ms: Option<u64>) {
+    use sonic_rs::JsonValueTrait;
+    let Some(ttl) = remaining_ttl_secs(expires_at_ms) else {
+        return;
+    };
+    let message = &mut payload["message"];
+    if message.get("android_v2").is_some() || message["android"].get("ttl").is_some() {
+        return;
+    }
+    message["android"]["ttl"] = sonic_rs::Value::from(format!("{ttl}s").as_str());
+}

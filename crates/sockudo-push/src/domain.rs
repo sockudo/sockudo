@@ -26,6 +26,7 @@ pub const MAX_PUSH_TARGETS: usize = 1024;
 pub const MAX_PUSH_TITLE_BYTES: usize = 256;
 pub const MAX_PUSH_BODY_BYTES: usize = 4096;
 pub const MAX_PUSH_ICON_BYTES: usize = 2048;
+pub const MAX_PUSH_KEY_BYTES: usize = 256;
 pub const MAX_APNS_PAYLOAD_BYTES: usize = 4096;
 pub const MAX_APNS_BROADCAST_PAYLOAD_BYTES: usize = 5120;
 pub const MAX_FCM_PAYLOAD_BYTES: usize = 4096;
@@ -1069,7 +1070,38 @@ impl fmt::Debug for NotificationTemplate {
     }
 }
 
-#[derive(Clone, PartialEq, Serialize, Deserialize)]
+/// Delivery urgency, mapped to `apns-priority`, FCM/HMS Android priority and Web Push `Urgency`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PushPriority {
+    High,
+    Normal,
+}
+
+/// APNs `interruption-level`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum PushInterruptionLevel {
+    Passive,
+    Active,
+    TimeSensitive,
+    Critical,
+}
+
+impl PushInterruptionLevel {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Passive => "passive",
+            Self::Active => "active",
+            Self::TimeSensitive => "time-sensitive",
+            Self::Critical => "critical",
+        }
+    }
+}
+
+/// Provider-neutral notification. Every field below `collapse_key` is optional and is
+/// mapped onto each provider's own field; see `transform.rs` for the exact mapping.
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PushPayload {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1080,23 +1112,85 @@ pub struct PushPayload {
     pub title: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub body: Option<String>,
+    /// Small icon URL. Also used as the large image when `image` is not set.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub icon: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sound: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub collapse_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subtitle: Option<String>,
+    /// Large image URL (FCM/HMS `image`, Web Push `image`, APNs via a service extension).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image: Option<String>,
+    /// Absolute badge count (APNs `badge`, Android `notification_count`, declarative Web Push `app_badge`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub badge: Option<u32>,
+    /// APNs `thread-id`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread_id: Option<String>,
+    /// APNs `category`, Android `click_action`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub category: Option<String>,
+    /// Android notification channel.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub channel_id: Option<String>,
+    /// Replaces a notification already showing with the same tag (Android and Web Push).
+    /// Defaults to `collapseKey`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tag: Option<String>,
+    /// URL opened on tap (Web Push `navigate`, and `url` in Apple/Android custom data).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub priority: Option<PushPriority>,
+    /// Background update. Without title, body, subtitle, sound or badge it becomes a silent
+    /// push (APNs `background`, data-only FCM/HMS).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_available: Option<bool>,
+    /// APNs `mutable-content`; implied by `image`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mutable_content: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interruption_level: Option<PushInterruptionLevel>,
 }
 
 impl PushPayload {
     pub fn validate(&self) -> Result<(), PushDomainError> {
         require_optional_bound("title", &self.title, MAX_PUSH_TITLE_BYTES)?;
+        require_optional_bound("subtitle", &self.subtitle, MAX_PUSH_TITLE_BYTES)?;
         require_optional_bound("body", &self.body, MAX_PUSH_BODY_BYTES)?;
         require_optional_bound("icon", &self.icon, MAX_PUSH_ICON_BYTES)?;
         if let Some(icon) = &self.icon {
             validate_https_url("icon", icon)?;
         }
+        require_optional_bound("image", &self.image, MAX_PUSH_ICON_BYTES)?;
+        if let Some(image) = &self.image {
+            validate_https_url("image", image)?;
+        }
+        require_optional_bound("url", &self.url, MAX_PUSH_ICON_BYTES)?;
+        if let Some(url) = &self.url {
+            Url::parse(url).map_err(|_| PushDomainError::InvalidField {
+                field: "url",
+                reason: "must be an absolute URL",
+            })?;
+        }
+        require_optional_bound("threadId", &self.thread_id, MAX_PUSH_KEY_BYTES)?;
+        require_optional_bound("category", &self.category, MAX_PUSH_KEY_BYTES)?;
+        require_optional_bound("channelId", &self.channel_id, MAX_PUSH_KEY_BYTES)?;
+        require_optional_bound("tag", &self.tag, MAX_PUSH_KEY_BYTES)?;
         require_json_bound("templateData", &self.template_data, MAX_TEMPLATE_DATA_BYTES)
+    }
+
+    /// True when the payload asks for a background update and shows nothing to the user.
+    pub fn is_silent(&self) -> bool {
+        self.content_available == Some(true)
+            && self.title.is_none()
+            && self.subtitle.is_none()
+            && self.body.is_none()
+            && self.sound.is_none()
+            && self.badge.is_none()
     }
 }
 
@@ -1110,6 +1204,18 @@ impl fmt::Debug for PushPayload {
             .field("icon", &self.icon)
             .field("sound", &self.sound)
             .field("collapse_key", &self.collapse_key)
+            .field("subtitle", &self.subtitle.as_ref().map(|_| "[REDACTED]"))
+            .field("image", &self.image)
+            .field("badge", &self.badge)
+            .field("thread_id", &self.thread_id)
+            .field("category", &self.category)
+            .field("channel_id", &self.channel_id)
+            .field("tag", &self.tag)
+            .field("url", &self.url.as_ref().map(|_| "[REDACTED]"))
+            .field("priority", &self.priority)
+            .field("content_available", &self.content_available)
+            .field("mutable_content", &self.mutable_content)
+            .field("interruption_level", &self.interruption_level)
             .finish()
     }
 }
@@ -2617,6 +2723,7 @@ mod tests {
                 icon: None,
                 sound: None,
                 collapse_key: None,
+                ..Default::default()
             },
             provider_overrides: vec![],
             not_before_ms: None,

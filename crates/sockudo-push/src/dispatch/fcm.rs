@@ -265,6 +265,7 @@ impl FcmDispatcher {
         if let Some(token) = recipient_token(&job.recipient) {
             payload["message"]["token"] = Value::from(token);
         }
+        super::outcome::apply_android_ttl(&mut payload, job.expires_at_ms);
         json_request(
             self.endpoint
                 .joined_url(&format!("/v1/projects/{}/messages:send", self.project_id)),

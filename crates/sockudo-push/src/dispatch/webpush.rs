@@ -28,7 +28,7 @@ use super::outcome::{
 use super::{HealthStatus, PushDispatcher};
 use crate::domain::{
     DeliveryBatch, DeliveryJob, DeliveryOutcome, DeliveryResult, ProviderError,
-    ProviderFailureClass, PushProviderKind, PushRecipient, SecretString,
+    ProviderFailureClass, PushProviderKind, PushRecipient, SecretString, stable_hash,
 };
 use crate::pipeline::now_ms;
 
@@ -414,7 +414,12 @@ impl WebPushDispatcher {
             .await
             .map_err(auth_error)?;
         let rendered = render_payload_json(PushProviderKind::WebPush, job)?;
-        let body = sonic_rs::to_vec(&rendered).map_err(|_| ProviderError {
+        // `headers` become HTTP headers; only the rest is the encrypted message.
+        let mut message = rendered.clone();
+        if let Some(object) = message.as_object_mut() {
+            object.remove(&"headers");
+        }
+        let body = sonic_rs::to_vec(&message).map_err(|_| ProviderError {
             class: "invalid_payload".to_owned(),
             failure_class: ProviderFailureClass::CallerPayload,
             reason: Some("web push payload serialization failed".to_owned()),
@@ -425,6 +430,9 @@ impl WebPushDispatcher {
             .prepare_request(&endpoint, p256dh, auth, &body, authorization)
             .await?;
         let mut headers = prepared.headers;
+        if let Some(ttl) = super::outcome::remaining_ttl_secs(job.expires_at_ms) {
+            headers.insert("ttl".to_owned(), ttl.to_string());
+        }
         headers.extend(web_push_headers(&rendered)?);
         Ok(ProviderHttpRequest {
             method: ProviderHttpMethod::Post,
@@ -493,10 +501,29 @@ fn web_push_headers(rendered: &Value) -> Result<BTreeMap<String, String>, Provid
                 reason: Some(format!("web push {name} must be a string")),
                 retry_after_ms: None,
             })?;
-            headers.insert(name.to_owned(), value.to_owned());
+            let value = if name == "topic" {
+                web_push_topic(value)
+            } else {
+                value.to_owned()
+            };
+            headers.insert(name.to_owned(), value);
         }
     }
     Ok(headers)
+}
+
+/// RFC 8030 topics are at most 32 URL-safe base64 characters. Collapse keys such as
+/// `messages:42` are hashed into that alphabet instead of being rejected by the push service.
+fn web_push_topic(value: &str) -> String {
+    let valid = value.len() <= 32
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'));
+    if valid {
+        value.to_owned()
+    } else {
+        stable_hash(value.as_bytes())[..32].to_owned()
+    }
 }
 
 pub(super) fn classify_webpush_response(response: &ProviderHttpResponse) -> ProviderClassification {

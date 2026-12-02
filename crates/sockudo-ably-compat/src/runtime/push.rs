@@ -106,6 +106,7 @@ pub(super) fn ably_push_payload(
                 })
             })
             .transpose()?,
+        ..Default::default()
     };
     payload
         .validate()
