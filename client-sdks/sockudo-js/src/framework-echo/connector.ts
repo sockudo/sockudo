@@ -235,6 +235,8 @@ export class SockudoConnector {
   connect(): void {
     if (this.options.client) {
       this.sockudo = this.options.client;
+      // A reused client already negotiated its protocol; event names must follow it.
+      this.options.protocolVersion = this.sockudo.protocolVersion ?? this.options.protocolVersion;
       return;
     }
 

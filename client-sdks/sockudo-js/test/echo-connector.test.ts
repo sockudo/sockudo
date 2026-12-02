@@ -310,6 +310,22 @@ describe("@sockudo/client/echo", () => {
     expect(channel.name).toBe("private-encrypted-vault");
   });
 
+  it("follows a reused client's protocol version for platform events", () => {
+    const client = new Sockudo("app-key", { wsHost: "127.0.0.1" });
+    const echo = track(makeEcho({ client })) as any;
+    const subscribed = vi.fn();
+    const resumed = vi.fn();
+
+    expect(echo.connector.options.protocolVersion).toBe(7);
+    echo.channel("news").subscribed(subscribed);
+    echo.connector.onResumed(resumed);
+    deliver(echo, "news", { event: "pusher_internal:subscription_succeeded", data: {} });
+    (client as any).global_emitter.emit("pusher:resume_success", {});
+
+    expect(subscribed).toHaveBeenCalledOnce();
+    expect(resumed).toHaveBeenCalled();
+  });
+
   it("reuses an existing client and reports connection status", () => {
     const client = new Sockudo("app-key", {
       wsHost: "127.0.0.1",
