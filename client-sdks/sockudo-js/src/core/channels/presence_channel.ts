@@ -4,7 +4,7 @@ import Members from "./members";
 import Sockudo from "../sockudo";
 import UrlStore from "core/utils/url_store";
 import { SockudoEvent } from "../connection/protocol/message-types";
-import Metadata from "./metadata";
+import Metadata, { envelopeMetadata } from "./metadata";
 import { ChannelAuthorizationData } from "../auth/options";
 import { prefixedEvent, prefixedInternal, isInternalEvent } from "../protocol_prefix";
 import type { PresenceHistoryOptions } from "../options";
@@ -155,12 +155,7 @@ export default class PresenceChannel extends PrivateChannel {
     if (isInternalEvent(eventName)) {
       this.handleInternalEvent(event);
     } else {
-      const data = event.data;
-      const metadata: Metadata = {};
-      if (event.user_id) {
-        metadata.user_id = event.user_id;
-      }
-      this.emit(eventName, data, metadata);
+      this.emit(eventName, event.data, envelopeMetadata(event));
     }
   }
   handleInternalEvent(event: SockudoEvent) {

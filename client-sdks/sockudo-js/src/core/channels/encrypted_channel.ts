@@ -8,6 +8,7 @@ import { SockudoEvent } from "../connection/protocol/message-types";
 import { ChannelAuthorizationData, ChannelAuthorizationCallback } from "../auth/options";
 import * as nacl from "tweetnacl";
 import { isInternalEvent, isPlatformEvent } from "../protocol_prefix";
+import Metadata, { envelopeMetadata } from "./metadata";
 
 /** Extends private channels to provide encrypted channel interface.
  *
@@ -65,10 +66,10 @@ export default class EncryptedChannel extends PrivateChannel {
       super.handleEvent(event);
       return;
     }
-    this.handleEncryptedEvent(eventName, data);
+    this.handleEncryptedEvent(eventName, data, envelopeMetadata(event));
   }
 
-  private handleEncryptedEvent(event: string, data: any): void {
+  private handleEncryptedEvent(event: string, data: any, metadata: Metadata): void {
     if (!this.key) {
       Logger.debug("Received encrypted event before key has been retrieved from the authEndpoint");
       return;
@@ -114,12 +115,12 @@ export default class EncryptedChannel extends PrivateChannel {
           Logger.error(`Failed to decrypt event with new key. Dropping encrypted event`);
           return;
         }
-        this.emit(event, this.getDataToEmit(bytes));
+        this.emit(event, this.getDataToEmit(bytes), metadata);
         return;
       });
       return;
     }
-    this.emit(event, this.getDataToEmit(bytes));
+    this.emit(event, this.getDataToEmit(bytes), metadata);
   }
 
   // Try and parse the decrypted bytes as JSON. If we can't parse it, just
