@@ -1,4 +1,5 @@
 import Lenis from 'lenis';
+import { mountDocScenes } from './three/doc-scenes';
 
 const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
 let lenis: Lenis | undefined;
@@ -307,7 +308,7 @@ onPage(() => {
 
   const stopToc = initToc();
   renderMermaid();
-  const stop3d = mountDocScenes();
+  const stop3d = mountDocScenes(reduceMotion);
 
   return () => {
     removeEventListener('scroll', onScroll);
@@ -315,71 +316,9 @@ onPage(() => {
     document.removeEventListener('pointermove', onMove);
     io.disconnect();
     stopToc?.();
-    stop3d();
+    stop3d?.();
   };
 });
-
-/** Lazily mounts 3D diagrams embedded in MDX pages. */
-function mountDocScenes() {
-  const disposers: (() => void)[] = [];
-  const hasGL = (() => {
-    try {
-      return !!document.createElement('canvas').getContext('webgl2');
-    } catch {
-      return false;
-    }
-  })();
-  if (!hasGL) return () => {};
-  const lazy = (el: Element, run: () => void) => {
-    const io = new IntersectionObserver(
-      ([e]) => {
-        if (!e.isIntersecting) return;
-        io.disconnect();
-        run();
-      },
-      { rootMargin: '300px 0px' },
-    );
-    io.observe(el);
-    disposers.push(() => io.disconnect());
-  };
-
-  document.querySelectorAll<HTMLCanvasElement>('[data-mini-hero]').forEach((canvas) =>
-    lazy(canvas, () => import('./three/hero').then(({ mountHero }) => disposers.push(mountHero(canvas, { scrollLinked: false })))),
-  );
-
-  document.querySelectorAll<HTMLElement>('[data-diagram3d]').forEach((fig) =>
-    lazy(fig, () =>
-      import('./three/fanout').then(({ mountFanout }) => {
-        const canvas = fig.querySelector('canvas')!;
-        const labels = fig.querySelector<HTMLElement>('[data-fanout-labels]')!;
-        const scene = mountFanout(canvas, labels);
-        const btns = [...fig.querySelectorAll<HTMLButtonElement>('[data-d3-step]')];
-        let step = Number(fig.dataset.start) || 0;
-        let pausedUntil = 0;
-        const show = (s: number) => {
-          step = s;
-          scene.setStep(s);
-          btns.forEach((b, i) => b.setAttribute('aria-selected', String(i === s)));
-        };
-        btns.forEach((b, i) =>
-          b.addEventListener('click', () => {
-            pausedUntil = Date.now() + 15000;
-            show(i);
-          }),
-        );
-        show(step);
-        const id = setInterval(() => {
-          if (Date.now() > pausedUntil && !reduceMotion) show((step + 1) % btns.length);
-        }, 5500);
-        disposers.push(() => {
-          clearInterval(id);
-          scene.dispose();
-        });
-      }),
-    ),
-  );
-  return () => disposers.forEach((d) => d());
-}
 
 function initToc() {
   const links = [...document.querySelectorAll<HTMLAnchorElement>('.toc li a')];

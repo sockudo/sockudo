@@ -1,4 +1,5 @@
 import { gsap } from 'gsap';
+import { observeIntersection, onFirstIntersection, onUnmount } from '../lifecycle';
 
 const HERO_INTRO_CUE_SECONDS = { title: 0.1, content: 0.35, cards: 0.7 };
 const FLOATING_CARDS = {
@@ -17,7 +18,7 @@ const CSS_ANIMATION_ROOT_MARGIN = '25% 0px';
 
 export const prefersReducedMotion = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
 
-export function mountHeroMotion(root: HTMLElement) {
+export function mountHeroMotion(root: HTMLElement, signal: AbortSignal) {
   if (prefersReducedMotion()) return;
 
   const intro = gsap.context(() => {
@@ -42,15 +43,12 @@ export function mountHeroMotion(root: HTMLElement) {
     );
   }, root);
 
-  const stopCards = mountFloatingCards(root);
-  return () => {
-    stopCards?.();
-    intro.revert();
-  };
+  mountFloatingCards(root, signal);
+  onUnmount(signal, () => intro.revert());
 }
 
-function mountFloatingCards(root: HTMLElement) {
-  const cards = [...root.querySelectorAll<HTMLElement>('[data-float]')];
+function mountFloatingCards(root: HTMLElement, signal: AbortSignal) {
+  const cards = root.querySelectorAll<HTMLElement>('[data-float]');
   if (!cards.length) return;
   let raf = 0;
   let targetX = 0;
@@ -82,27 +80,21 @@ function mountFloatingCards(root: HTMLElement) {
     raf = 0;
   };
 
-  const observer = new IntersectionObserver(
-    ([entry]) => {
-      if (!entry.isIntersecting) stop();
+  observeIntersection(
+    cards[0].closest('.hero') ?? cards[0],
+    signal,
+    (intersecting) => {
+      if (!intersecting) stop();
       else if (!raf) raf = requestAnimationFrame(animate);
     },
     { rootMargin: FLOATING_CARDS.rootMargin },
   );
-  observer.observe(cards[0].closest('.hero') ?? cards[0]);
-  addEventListener('pointermove', onMove, { passive: true });
-
-  return () => {
-    stop();
-    observer.disconnect();
-    removeEventListener('pointermove', onMove);
-  };
+  addEventListener('pointermove', onMove, { passive: true, signal });
+  onUnmount(signal, stop);
 }
 
-export function mountCardTilt(root: HTMLElement) {
+export function mountCardTilt(root: HTMLElement, signal: AbortSignal) {
   if (prefersReducedMotion() || matchMedia('(hover: none)').matches) return;
-  const controller = new AbortController();
-  const { signal } = controller;
   root.querySelectorAll<HTMLElement>('[data-tilt]').forEach((card) => {
     card.addEventListener(
       'pointermove',
@@ -118,58 +110,53 @@ export function mountCardTilt(root: HTMLElement) {
     );
     card.addEventListener('pointerleave', () => (card.style.transform = ''), { signal });
   });
-  return () => controller.abort();
 }
 
-export function mountAmbientMotion(root: HTMLElement) {
-  const stopStarCount = mountStarCount(root);
-  const stopAnimationVisibility = pauseOffscreenCssAnimations(root);
-  return () => {
-    stopStarCount?.();
-    stopAnimationVisibility?.();
-  };
-}
-
-function mountStarCount(root: HTMLElement) {
+export function mountStarCount(root: HTMLElement, signal: AbortSignal) {
   const count = root.querySelector<HTMLElement>('[data-stars-full]');
   if (!count) return;
-  let tween: gsap.core.Tween | undefined;
-  const observer = new IntersectionObserver(([entry]) => {
-    if (!entry.isIntersecting) return;
-    observer.disconnect();
+  onFirstIntersection(count, signal, () => {
     if (prefersReducedMotion()) return;
     const value = { v: 0 };
-    tween = gsap.to(value, {
+    const tween = gsap.to(value, {
       v: Number(count.dataset.target) || 0,
       duration: 2.2,
       ease: 'expo.out',
       onUpdate: () => (count.textContent = Math.round(value.v).toLocaleString('en-US')),
     });
+    onUnmount(signal, () => tween.kill());
   });
-  observer.observe(count);
-  return () => {
-    observer.disconnect();
-    tween?.kill();
-  };
 }
 
-function pauseOffscreenCssAnimations(root: HTMLElement) {
-  const animated = [...root.querySelectorAll<HTMLElement | SVGElement>('*')].filter(
-    (element) => getComputedStyle(element).animationIterationCount.split(',').some((count) => count.trim() === 'infinite'),
-  );
-  if (!animated.length) return;
+export function pauseOffscreenCssAnimations(root: HTMLElement, signal: AbortSignal) {
+  if (!root.getAnimations || typeof CSSAnimation === 'undefined') return;
+
+  const animated = new Map<Element, { style: CSSStyleDeclaration; playState: string }>();
+  for (const animation of root.getAnimations({ subtree: true })) {
+    const effect = animation.effect;
+    if (!(animation instanceof CSSAnimation) || !(effect instanceof KeyframeEffect)) continue;
+    if (effect.pseudoElement || effect.getTiming().iterations !== Infinity) continue;
+
+    const target = effect.target;
+    if (target instanceof HTMLElement || target instanceof SVGElement) {
+      animated.set(target, { style: target.style, playState: target.style.animationPlayState });
+    }
+  }
+  if (!animated.size) return;
+
   const observer = new IntersectionObserver(
     (entries) => {
-      for (const entry of entries) {
-        const element = entry.target as HTMLElement | SVGElement;
-        element.style.animationPlayState = entry.isIntersecting ? '' : 'paused';
+      if (signal.aborted) return;
+      for (const { target, isIntersecting } of entries) {
+        const animation = animated.get(target);
+        if (animation) animation.style.animationPlayState = isIntersecting ? animation.playState : 'paused';
       }
     },
     { rootMargin: CSS_ANIMATION_ROOT_MARGIN },
   );
-  animated.forEach((element) => observer.observe(element));
-  return () => {
+  for (const element of animated.keys()) observer.observe(element);
+  onUnmount(signal, () => {
     observer.disconnect();
-    animated.forEach((element) => (element.style.animationPlayState = ''));
-  };
+    for (const { style, playState } of animated.values()) style.animationPlayState = playState;
+  });
 }

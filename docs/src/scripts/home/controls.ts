@@ -1,76 +1,71 @@
+import { onUnmount } from '../lifecycle';
+
 const COPY_FEEDBACK_MS = 1600;
+const TAB_SELECTOR = 'button[role="tab"][aria-controls]';
 
-export function mountHomeControls(root: HTMLElement) {
-  const controller = new AbortController();
-  const { signal } = controller;
-  const installBox = root.querySelector<HTMLElement>('[data-install]');
-  if (installBox) mountInstallBox(installBox, signal);
+export function mountHomeControls(root: HTMLElement, signal: AbortSignal) {
   root.querySelectorAll<HTMLElement>('[data-tabs]').forEach((group) => mountTabs(group, signal));
-  return () => controller.abort();
-}
-
-function mountInstallBox(box: HTMLElement, signal: AbortSignal) {
-  const tabs = [...box.querySelectorAll<HTMLButtonElement>('[data-install-tab]')];
-  const commands = [...box.querySelectorAll<HTMLElement>('[data-install-cmd]')];
-  for (const tab of tabs) {
-    tab.addEventListener(
-      'click',
-      () => {
-        tabs.forEach((item) => item.setAttribute('aria-selected', String(item === tab)));
-        commands.forEach((command) => (command.hidden = command.dataset.installCmd !== tab.dataset.installTab));
-      },
-      { signal },
-    );
-  }
-
-  const copy = box.querySelector<HTMLButtonElement>('[data-install-copy]');
-  if (!copy) return;
-  let feedbackTimer = 0;
-  signal.addEventListener('abort', () => clearTimeout(feedbackTimer), { once: true });
-  copy.addEventListener(
-    'click',
-    async () => {
-      const command = commands.find((item) => !item.hidden)?.textContent?.trim() ?? '';
-      try {
-        await navigator.clipboard.writeText(command);
-        if (signal.aborted) return;
-        copy.setAttribute('data-copied', '');
-        clearTimeout(feedbackTimer);
-        feedbackTimer = window.setTimeout(() => copy.removeAttribute('data-copied'), COPY_FEEDBACK_MS);
-      } catch {
-        // Keep the command selectable if the browser blocks clipboard access.
-      }
-    },
-    { signal },
-  );
 }
 
 function mountTabs(group: HTMLElement, signal: AbortSignal) {
-  const tabs = [...group.querySelectorAll<HTMLButtonElement>('[data-tab]')];
-  const panels = [...group.querySelectorAll<HTMLElement>('[data-panel]')];
-  const ink = group.querySelector<HTMLElement>('.tab-ink');
-  const placeInk = (tab: HTMLElement) => {
-    if (!ink) return;
-    ink.style.width = `${tab.offsetWidth}px`;
-    ink.style.transform = `translateX(${tab.offsetLeft}px)`;
+  const panelFor = (tab: HTMLButtonElement) => {
+    const panel = document.getElementById(tab.getAttribute('aria-controls') ?? '');
+    return panel && group.contains(panel) ? panel : null;
   };
+  let selectedTab = group.querySelector<HTMLButtonElement>(`${TAB_SELECTOR}[aria-selected="true"]`);
+  let selectedPanel = selectedTab && panelFor(selectedTab);
 
-  const selectedTab = tabs.find((tab) => tab.getAttribute('aria-selected') === 'true') ?? tabs[0];
-  if (selectedTab) {
-    requestAnimationFrame(() => {
-      if (!signal.aborted) placeInk(selectedTab);
-    });
+  const ink = group.querySelector<HTMLElement>('.tab-ink');
+  const placeInk = () => {
+    if (!ink || !selectedTab) return;
+    ink.style.width = `${selectedTab.offsetWidth}px`;
+    ink.style.transform = `translateX(${selectedTab.offsetLeft}px)`;
+  };
+  if (ink) {
+    const frame = requestAnimationFrame(placeInk);
+    onUnmount(signal, () => cancelAnimationFrame(frame));
   }
 
-  for (const tab of tabs) {
-    tab.addEventListener(
-      'click',
-      () => {
-        tabs.forEach((item) => item.setAttribute('aria-selected', String(item === tab)));
-        panels.forEach((panel) => (panel.hidden = panel.dataset.panel !== tab.dataset.tab));
-        placeInk(tab);
-      },
-      { signal },
-    );
-  }
+  group.addEventListener(
+    'click',
+    (event) => {
+      if (!(event.target instanceof Element)) return;
+      const tab = event.target.closest<HTMLButtonElement>(TAB_SELECTOR);
+      if (!tab || tab === selectedTab || tab.closest('[data-tabs]') !== group) return;
+      const panel = panelFor(tab);
+      if (!panel) return;
+
+      selectedTab?.setAttribute('aria-selected', 'false');
+      if (selectedPanel) selectedPanel.hidden = true;
+      tab.setAttribute('aria-selected', 'true');
+      panel.hidden = false;
+      selectedTab = tab;
+      selectedPanel = panel;
+      placeInk();
+    },
+    { signal },
+  );
+
+  const copy = group.querySelector<HTMLButtonElement>('[data-install-copy]');
+  if (copy) mountCopyButton(copy, () => selectedPanel?.textContent?.trim() ?? '', signal);
+}
+
+function mountCopyButton(button: HTMLButtonElement, getText: () => string, signal: AbortSignal) {
+  let feedbackTimer = 0;
+  onUnmount(signal, () => clearTimeout(feedbackTimer));
+  button.addEventListener(
+    'click',
+    async () => {
+      try {
+        await navigator.clipboard.writeText(getText());
+      } catch {
+        return;
+      }
+      if (signal.aborted) return;
+      button.setAttribute('data-copied', '');
+      clearTimeout(feedbackTimer);
+      feedbackTimer = window.setTimeout(() => button.removeAttribute('data-copied'), COPY_FEEDBACK_MS);
+    },
+    { signal },
+  );
 }

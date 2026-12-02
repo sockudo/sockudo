@@ -7,7 +7,7 @@ import { PALETTE, createStage, fresnelMaterial, glowPoints, isSmall, reduceMotio
  */
 export function mountHero(canvas: HTMLCanvasElement, { scrollLinked = true } = {}) {
   const small = isSmall();
-  const stage = createStage({ canvas, fov: 42, bloom: { strength: small ? 0.55 : 0.7, radius: 0.55, threshold: 0.12 } });
+  const stage = createStage(canvas, { fov: 42, bloomStrength: small ? 0.55 : 0.7, bloomRadius: 0.55 });
   const { scene, camera } = stage;
   camera.position.set(0, 0, small ? 15 : 12.5);
 
@@ -34,7 +34,7 @@ export function mountHero(canvas: HTMLCanvasElement, { scrollLinked = true } = {
   core.add(heart.points);
 
   /* Orbit rings with satellites */
-  const rings: { mesh: THREE.Mesh; speed: number; sat: THREE.Object3D }[] = [];
+  const rings: { speed: number; sat: THREE.Object3D }[] = [];
   const ringDefs = [
     { r: 2.0, tilt: [1.2, 0.2, 0], speed: 0.5, color: PALETTE.violetLight },
     { r: 2.45, tilt: [0.4, 0.9, 0.3], speed: -0.35, color: PALETTE.fuchsia },
@@ -55,7 +55,7 @@ export function mountHero(canvas: HTMLCanvasElement, { scrollLinked = true } = {
     satPivot.add(sat.points);
     pivot.add(satPivot);
     rig.add(pivot);
-    rings.push({ mesh, speed: d.speed, sat: satPivot });
+    rings.push({ speed: d.speed, sat: satPivot });
   }
 
   /* Client sockets on a fibonacci shell */
@@ -154,7 +154,8 @@ export function mountHero(canvas: HTMLCanvasElement, { scrollLinked = true } = {
     pointer.tx = (e.clientX / innerWidth) * 2 - 1;
     pointer.ty = (e.clientY / innerHeight) * 2 - 1;
   };
-  addEventListener('pointermove', onPointer, { passive: true });
+  const listenerOptions = { passive: true, signal: stage.signal };
+  addEventListener('pointermove', onPointer, listenerOptions);
 
   const layout = (w: number) => {
     world.position.x = w > 1100 ? 3.4 : w > 760 ? 1.8 : 0;
@@ -166,7 +167,7 @@ export function mountHero(canvas: HTMLCanvasElement, { scrollLinked = true } = {
 
   let scrollP = 0;
   const onScroll = () => (scrollP = Math.min(1, scrollY / (canvas.parentElement!.clientHeight || 1)));
-  if (scrollLinked) addEventListener('scroll', onScroll, { passive: true });
+  if (scrollLinked) addEventListener('scroll', onScroll, listenerOptions);
 
   stage.onFrame((t, dt) => {
     pointer.x += (pointer.tx - pointer.x) * 0.04;
@@ -218,9 +219,5 @@ export function mountHero(canvas: HTMLCanvasElement, { scrollLinked = true } = {
 
   if (reduceMotion()) stage.renderOnce();
 
-  return () => {
-    removeEventListener('pointermove', onPointer);
-    removeEventListener('scroll', onScroll);
-    stage.dispose();
-  };
+  return stage.dispose;
 }

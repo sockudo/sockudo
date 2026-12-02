@@ -129,7 +129,13 @@ sockudo
               </div>
               <div class="tabs" role="tablist" aria-label={group.title}>
                 {group.items.map((it, i) => (
-                  <button type="button" role="tab" aria-selected={i === 0 ? 'true' : 'false'} data-tab={`${group.key}-${it.id}`}>
+                  <button
+                    type="button"
+                    role="tab"
+                    id={`sdk-tab-${group.key}-${it.id}`}
+                    aria-controls={`sdk-${group.key}-${it.id}`}
+                    aria-selected={i === 0 ? 'true' : 'false'}
+                  >
                     {it.label}
                   </button>
                 ))}
@@ -137,7 +143,13 @@ sockudo
               </div>
             </div>
             {group.items.map((it, i) => (
-              <div class="sdk-code" role="tabpanel" data-panel={`${group.key}-${it.id}`} hidden={i !== 0}>
+              <div
+                class="sdk-code"
+                role="tabpanel"
+                id={`sdk-${group.key}-${it.id}`}
+                aria-labelledby={`sdk-tab-${group.key}-${it.id}`}
+                hidden={i !== 0}
+              >
                 <Code code={it.code} lang={it.lang} />
                 <a class="link-arrow small" href={it.href}>
                   {it.label} guide <ArrowRight size={14} />

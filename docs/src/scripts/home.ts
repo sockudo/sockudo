@@ -1,8 +1,8 @@
 import { gsap } from 'gsap';
 import { ScrollTrigger } from 'gsap/ScrollTrigger';
 import { mountHomeControls } from './home/controls';
-import { mountHomeDemos } from './home/demos';
-import { mountAmbientMotion, mountCardTilt, mountHeroMotion } from './home/motion';
+import { mountChatDemo, mountTickers } from './home/demos';
+import { mountCardTilt, mountHeroMotion, mountStarCount, pauseOffscreenCssAnimations } from './home/motion';
 import { mountHomeScenes } from './home/scenes';
 
 gsap.registerPlugin(ScrollTrigger);
@@ -11,20 +11,16 @@ export function initHome() {
   const root = document.querySelector<HTMLElement>('main.home');
   if (!root) return;
 
-  const cleanups = [
-    mountHeroMotion(root),
-    mountHomeControls(root),
-    mountCardTilt(root),
-    mountHomeDemos(root),
-    mountAmbientMotion(root),
-    mountHomeScenes(root),
-  ];
+  const lifecycle = new AbortController();
+  const { signal } = lifecycle;
+  document.addEventListener('astro:before-swap', () => lifecycle.abort(), { once: true, signal });
 
-  document.addEventListener(
-    'astro:before-swap',
-    () => {
-      cleanups.forEach((cleanup) => cleanup?.());
-    },
-    { once: true },
-  );
+  mountHeroMotion(root, signal);
+  mountHomeControls(root, signal);
+  mountCardTilt(root, signal);
+  mountChatDemo(root, signal);
+  mountTickers(root, signal);
+  mountStarCount(root, signal);
+  pauseOffscreenCssAnimations(root, signal);
+  mountHomeScenes(root, signal);
 }

@@ -1,3 +1,4 @@
+import { onFirstIntersection, onUnmount } from '../lifecycle';
 import { prefersReducedMotion } from './motion';
 
 const ANSWER =
@@ -16,23 +17,14 @@ const CHAT_TIMING = {
 const TICKER_INTERVAL_MS = 1400;
 const TICKER_FLASH_MS = 600;
 
-export function mountHomeDemos(root: HTMLElement) {
+export function mountChatDemo(root: HTMLElement, signal: AbortSignal) {
   const chat = root.querySelector<HTMLElement>('[data-chat]');
-  const stopChat = chat ? mountChatDemo(chat) : undefined;
-  const stopTickers = mountTickers(root);
-  return () => {
-    stopChat?.();
-    stopTickers?.();
-  };
-}
+  if (!chat) return;
 
-function mountChatDemo(chat: HTMLElement) {
-  const text = chat.querySelector<HTMLElement>('[data-chat-text]')!;
-  const state = chat.querySelector<HTMLElement>('[data-chat-state]')!;
-  const drop = chat.querySelector<HTMLElement>('[data-chat-drop]')!;
-  const version = chat.querySelector<HTMLElement>('[data-chat-version]')!;
-  const appendCount = chat.querySelector<HTMLElement>('[data-chat-appends]')!;
-  const ratio = chat.querySelector<HTMLElement>('[data-chat-ratio]')!;
+  const { text, state, drop, version, appends, ratio }: Partial<Record<string, HTMLElement>> = Object.fromEntries(
+    Array.from(chat.querySelectorAll<HTMLElement>('[data-chat-part]'), (part) => [part.dataset.chatPart, part]),
+  );
+  if (!text || !state || !drop || !version || !appends || !ratio) return;
   let tokenIndex = 0;
   let timer = 0;
 
@@ -60,7 +52,7 @@ function mountChatDemo(chat: HTMLElement) {
     const burst = 1 + Math.floor(Math.random() * CHAT_TIMING.maxTokensPerAppend);
     text.textContent += TOKENS.slice(tokenIndex, tokenIndex + burst).join('');
     tokenIndex += burst;
-    appendCount.textContent = String(tokenIndex);
+    appends.textContent = String(tokenIndex);
     const rollups = Math.max(1, Math.ceil(tokenIndex / CHAT_TIMING.averageTokensPerRollup));
     ratio.textContent = (tokenIndex / rollups).toFixed(1);
     version.textContent = `v${tokenIndex + 1}`;
@@ -75,27 +67,22 @@ function mountChatDemo(chat: HTMLElement) {
     tick();
   };
 
-  const observer = new IntersectionObserver(([entry]) => {
-    if (!entry.isIntersecting) return;
-    observer.disconnect();
+  onFirstIntersection(chat, signal, () => {
     if (prefersReducedMotion()) text.textContent = ANSWER;
     else reset();
   });
-  observer.observe(chat);
-  return () => {
-    observer.disconnect();
-    clearTimeout(timer);
-  };
+  onUnmount(signal, () => clearTimeout(timer));
 }
 
-function mountTickers(root: HTMLElement) {
-  const tickers = [...root.querySelectorAll<HTMLElement>('[data-ticker]')];
-  if (!tickers.length || prefersReducedMotion()) return;
+export function mountTickers(root: HTMLElement, signal: AbortSignal) {
+  if (prefersReducedMotion()) return;
+  const tickers = root.querySelectorAll<HTMLElement>('[data-ticker]');
+  if (!tickers.length) return;
   const interval = setInterval(() => {
     for (const ticker of tickers) {
       ticker.textContent = String(Number(ticker.textContent) + 1);
       ticker.animate([{ color: '#fff', textShadow: '0 0 8px #fbbf24' }, {}], { duration: TICKER_FLASH_MS });
     }
   }, TICKER_INTERVAL_MS);
-  return () => clearInterval(interval);
+  onUnmount(signal, () => clearInterval(interval));
 }
