@@ -33,6 +33,7 @@ class InstallCommand extends Command
             $this->components->warn('Laravel broadcasting routes are not installed. Run php artisan install:broadcasting before using private or presence channels.');
         }
 
+        $this->line('For Laravel Echo with Protocol V2, install @sockudo/client and laravel-echo, then use broadcaster: SockudoConnector from @sockudo/client/echo.');
         $this->line('Run php artisan sockudo:check after configuration.');
 
         return self::SUCCESS;

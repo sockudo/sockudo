@@ -18,6 +18,17 @@ class SockudoBroadcaster extends Broadcaster
 {
     use UsePusherChannelConventions;
 
+    /**
+     * Reserved payload key carrying Protocol V2 publish parameters, set by
+     * {@see Broadcasting\InteractsWithSockudo}. It is never delivered.
+     */
+    public const PAYLOAD_KEY = '_sockudo';
+
+    /**
+     * Publish parameters an event may set through the reserved payload key.
+     */
+    private const PUBLISH_PARAMETERS = ['tags', 'extras', 'idempotency_key', 'message_id'];
+
     public function __construct(
         private SockudoInterface $sockudo,
         private readonly bool $allowJsonp = false,
@@ -84,18 +95,77 @@ class SockudoBroadcaster extends Broadcaster
     public function broadcast(array $channels, $event, array $payload = []): void
     {
         $socket = Arr::pull($payload, 'socket');
-        $parameters = $socket !== null ? ['socket_id' => $socket] : [];
-        $channels = $this->formatChannels($channels);
+        $parameters = $this->publishParameters(Arr::pull($payload, self::PAYLOAD_KEY));
+
+        if ($socket !== null) {
+            $parameters['socket_id'] = $socket;
+        }
+
+        $chunks = array_chunk($this->formatChannels($channels), 100);
 
         try {
-            foreach (array_chunk($channels, 100) as $chunk) {
-                $this->sockudo->trigger($chunk, $event, $payload, $parameters);
+            foreach ($chunks as $index => $chunk) {
+                $chunkParameters = $parameters;
+
+                // One idempotency key per request: a shared key would make
+                // Sockudo drop every chunk after the first as a duplicate.
+                if (isset($chunkParameters['idempotency_key']) && count($chunks) > 1) {
+                    $chunkParameters['idempotency_key'] .= ':' . $index;
+                }
+
+                $this->sockudo->trigger($chunk, $event, $payload, $chunkParameters);
             }
         } catch (Throwable) {
             // Transport errors may contain signed URLs or response bodies. Do
             // not copy or chain them into Laravel's rendered exception.
             throw new BroadcastException('Sockudo publish failed.');
         }
+    }
+
+    /**
+     * Validate the V2 publish parameters an event attached to its payload.
+     *
+     * @return array<string, mixed>
+     */
+    private function publishParameters(mixed $options): array
+    {
+        if ($options === null || $options === []) {
+            return [];
+        }
+
+        if (!is_array($options)) {
+            throw new BroadcastException('Sockudo publish options must be an array.');
+        }
+
+        $unknown = array_diff(array_keys($options), self::PUBLISH_PARAMETERS);
+
+        if ($unknown !== []) {
+            throw new BroadcastException('Unknown Sockudo publish options: ' . implode(', ', $unknown) . '.');
+        }
+
+        if (isset($options['tags'])) {
+            if (!is_array($options['tags'])) {
+                throw new BroadcastException('Sockudo tags must be an array of strings.');
+            }
+
+            foreach ($options['tags'] as $name => $value) {
+                if (!is_string($name) || !is_string($value)) {
+                    throw new BroadcastException('Sockudo tags must map string names to string values.');
+                }
+            }
+        }
+
+        if (isset($options['extras']) && !is_array($options['extras'])) {
+            throw new BroadcastException('Sockudo extras must be an array.');
+        }
+
+        foreach (['idempotency_key', 'message_id'] as $key) {
+            if (isset($options[$key]) && (!is_string($options[$key]) || $options[$key] === '')) {
+                throw new BroadcastException("Sockudo {$key} must be a non-empty string.");
+            }
+        }
+
+        return array_filter($options, static fn($value): bool => $value !== null && $value !== []);
     }
 
     public function getSockudo(): SockudoInterface

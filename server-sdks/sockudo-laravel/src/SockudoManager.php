@@ -4,8 +4,10 @@ declare(strict_types=1);
 
 namespace Sockudo\Laravel;
 
+use Closure;
 use GuzzleHttp\Client;
 use Illuminate\Contracts\Container\Container;
+use Illuminate\Http\Request;
 use InvalidArgumentException;
 use Sockudo\Sockudo;
 use Sockudo\SockudoInterface;
@@ -17,7 +19,62 @@ class SockudoManager
      */
     private array $connections = [];
 
+    /**
+     * Resolves the capability granted to the user behind a token request.
+     *
+     * @var (Closure(mixed, Request): (array<string, list<string>>|null))|null
+     */
+    private ?Closure $capabilityResolver = null;
+
     public function __construct(private readonly Container $app) {}
+
+    /**
+     * Issue a Protocol V2 capability token signed with a connection's app secret.
+     *
+     * @param array<string, list<string>> $capability Channel pattern => operations
+     *
+     * @return array{token: string, expires_at: int, jti: string}
+     */
+    public function capabilityToken(
+        array $capability,
+        ?string $clientId = null,
+        ?int $ttl = null,
+        ?string $connection = null,
+    ): array {
+        $name = $connection ?? (string) $this->app['config']->get('sockudo.connection', 'sockudo');
+        $config = $this->app['config']->get("broadcasting.connections.{$name}");
+
+        if (!is_array($config) || ($config['driver'] ?? null) !== 'sockudo') {
+            throw new InvalidArgumentException("Sockudo broadcasting connection [{$name}] is not defined.");
+        }
+
+        return CapabilityToken::issue(
+            $this->requiredString($config, 'key'),
+            $this->requiredString($config, 'secret'),
+            $capability,
+            $clientId,
+            $ttl ?? (int) $this->app['config']->get('sockudo.tokens.ttl', 3600),
+        );
+    }
+
+    /**
+     * Decide which channels and operations a signed-in user's token grants.
+     * Return null or an empty array to refuse the token.
+     *
+     * @param Closure(mixed, Request): (array<string, list<string>>|null) $resolver
+     */
+    public function capabilitiesUsing(Closure $resolver): void
+    {
+        $this->capabilityResolver = $resolver;
+    }
+
+    /**
+     * @return array<string, list<string>>|null
+     */
+    public function capabilitiesFor(mixed $user, Request $request): ?array
+    {
+        return $this->capabilityResolver === null ? null : ($this->capabilityResolver)($user, $request);
+    }
 
     public function connection(?string $name = null): SockudoInterface
     {

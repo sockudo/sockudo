@@ -24,6 +24,19 @@ return [
 
     /*
     |--------------------------------------------------------------------------
+    | Protocol V2 capability tokens
+    |--------------------------------------------------------------------------
+    |
+    | Lifetime in seconds of tokens issued by Sockudo::capabilityToken() and
+    | CapabilityTokenController. Sockudo accepts at most 86400 (24 hours).
+    |
+    */
+    'tokens' => [
+        'ttl' => (int) env('SOCKUDO_TOKEN_TTL', 3600),
+    ],
+
+    /*
+    |--------------------------------------------------------------------------
     | Default Sockudo broadcasting connection
     |--------------------------------------------------------------------------
     |

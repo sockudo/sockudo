@@ -10,6 +10,12 @@ use Sockudo\Laravel\SockudoManager;
 /**
  * @method static \Sockudo\SockudoInterface connection(?string $name = null)
  * @method static void purge(?string $name = null)
+ * @method static array{token: string, expires_at: int, jti: string} capabilityToken(array $capability, ?string $clientId = null, ?int $ttl = null, ?string $connection = null)
+ * @method static void capabilitiesUsing(\Closure $resolver)
+ * @method static object getMessageVersions(string $channel, string $messageSerial, array $params = [])
+ * @method static object deleteAnnotation(string $channel, string $messageSerial, string $annotationSerial, array $params = [])
+ * @method static object listAnnotations(string $channel, string $messageSerial, array $params = [])
+ * @method static object getPresenceSnapshot(string $channel, array $params = [])
  * @method static object trigger(array|string $channels, string $event, mixed $data, array $params = [], bool $already_encoded = false)
  * @method static object terminateChannelConnections(string $channel)
  * @method static \GuzzleHttp\Promise\PromiseInterface terminateChannelConnectionsAsync(string $channel)
