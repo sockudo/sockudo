@@ -88,6 +88,9 @@ pub trait MetricsInterface: Send + Sync {
     /// Initialize the metrics driver
     async fn init(&self) -> crate::error::Result<()>;
 
+    /// Initialize the connected gauge at zero for an app
+    fn init_connected_gauge(&self, _app_id: &str) {}
+
     /// Handle a new connection
     fn mark_new_connection(&self, app_id: &str, socket_id: &SocketId);
 
