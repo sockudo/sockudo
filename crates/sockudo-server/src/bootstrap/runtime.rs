@@ -416,25 +416,29 @@ impl SockudoServer {
             }
 
             info!(listen_addr = %http_addr, "https server listening");
-            let server = axum_server::bind(http_addr)
-                .acceptor(
-                    RustlsAcceptor::new(tls_config)
-                        .acceptor(axum_server::accept::NoDelayAcceptor::new()),
-                )
-                .serve(
-                    router_with_middleware_ssl.into_make_service_with_connect_info::<SocketAddr>(),
-                );
+            let mut server = axum_server::bind(http_addr).acceptor(
+                RustlsAcceptor::new(tls_config)
+                    .acceptor(axum_server::accept::NoDelayAcceptor::new()),
+            );
+            set_keep_alive_timeout(&mut server, self.config.http_api.keep_alive_timeout_seconds);
+            let server = server.serve(
+                router_with_middleware_ssl.into_make_service_with_connect_info::<SocketAddr>(),
+            );
 
             self.serve_until_shutdown(server, "https").await;
         } else {
             info!("SSL is not enabled, starting HTTP server");
             info!(listen_addr = %http_addr, "http server listening");
 
-            let http_server = axum_server::bind(http_addr)
-                .acceptor(axum_server::accept::NoDelayAcceptor::new())
-                .serve(
-                    router_with_middleware_http.into_make_service_with_connect_info::<SocketAddr>(),
-                );
+            let mut http_server =
+                axum_server::bind(http_addr).acceptor(axum_server::accept::NoDelayAcceptor::new());
+            set_keep_alive_timeout(
+                &mut http_server,
+                self.config.http_api.keep_alive_timeout_seconds,
+            );
+            let http_server = http_server.serve(
+                router_with_middleware_http.into_make_service_with_connect_info::<SocketAddr>(),
+            );
 
             self.serve_until_shutdown(http_server, "http").await;
         }
@@ -961,6 +965,21 @@ fn make_https(host: &str, uri: Uri, https_port: u16) -> core::result::Result<Uri
     Uri::from_parts(parts).map_err(Into::into)
 }
 
+/// Bounds how long an HTTP/1.1 connection waits for its next request head. hyper runs this
+/// timer while a keep-alive connection is idle between requests, so it is also the keep-alive
+/// idle timeout. `0` leaves the wait unbounded.
+fn set_keep_alive_timeout<A: axum_server::Address, Acc>(
+    server: &mut axum_server::Server<A, Acc>,
+    timeout_seconds: u64,
+) {
+    if timeout_seconds > 0 {
+        server
+            .http_builder()
+            .http1()
+            .header_read_timeout(Duration::from_secs(timeout_seconds));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -972,6 +991,47 @@ mod tests {
     use std::time::Instant;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpStream;
+
+    async fn read_ok_response(stream: &mut TcpStream) -> String {
+        let mut response = Vec::new();
+        let mut buf = [0u8; 1024];
+        while !response.ends_with(b"\r\n\r\nok") {
+            let n = stream.read(&mut buf).await.unwrap();
+            assert!(n > 0, "connection closed before the response ended");
+            response.extend_from_slice(&buf[..n]);
+        }
+        String::from_utf8(response).unwrap().to_ascii_lowercase()
+    }
+
+    #[tokio::test]
+    async fn keep_alive_timeout_closes_idle_http1_connections() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let mut server = axum_server::from_tcp(listener).unwrap();
+        set_keep_alive_timeout(&mut server, 1);
+        let app = Router::new().route("/", get(|| async { "ok" }));
+        let server = tokio::spawn(server.serve(app.into_make_service()));
+
+        let mut stream = TcpStream::connect(addr).await.unwrap();
+        for _ in 0..2 {
+            stream
+                .write_all(b"GET / HTTP/1.1\r\nhost: localhost\r\n\r\n")
+                .await
+                .unwrap();
+            let response = read_ok_response(&mut stream).await;
+            assert!(response.starts_with("http/1.1 200"), "{response}");
+            assert!(!response.contains("connection: close"), "{response}");
+        }
+
+        let idle_since = Instant::now();
+        let mut buf = [0u8; 64];
+        let read = tokio::time::timeout(Duration::from_secs(5), stream.read(&mut buf))
+            .await
+            .expect("server must close the idle connection");
+        assert_eq!(read.unwrap(), 0);
+        assert!(idle_since.elapsed() >= Duration::from_millis(900));
+        server.abort();
+    }
 
     async fn assert_worker_failure_still_drains_webhooks(cancel_worker: bool) {
         let delivered = Arc::new(std::sync::Mutex::new(Vec::<serde_json::Value>::new()));

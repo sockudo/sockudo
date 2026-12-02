@@ -541,6 +541,10 @@ request_limit_in_mb = 10
 # Pusher-signed request and only report the signing app. /up/{appId} answers
 # like /up and does not reveal whether an app id exists.
 usage_enabled = true
+# Closes HTTP/1.1 connections that send no request for this long. Keep it above
+# the idle timeout of any load balancer in front. 0 sends connection: close on
+# every API response instead.
+keep_alive_timeout_seconds = 75
 
 # /ready load-balancer capacity thresholds, as fractions of max_connections.
 # /up continues to report dependency health independently of capacity.

@@ -45,6 +45,9 @@ pub struct HttpApiConfig {
     pub accept_traffic: AcceptTraffic,
     pub readiness: Readiness,
     pub usage_enabled: bool,
+    /// Seconds an HTTP/1.1 connection may wait for its next request head before it is
+    /// closed. `0` disables the timeout and API responses send `connection: close`.
+    pub keep_alive_timeout_seconds: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -554,6 +557,7 @@ impl Default for HttpApiConfig {
             accept_traffic: AcceptTraffic::default(),
             readiness: Readiness::default(),
             usage_enabled: true,
+            keep_alive_timeout_seconds: 75,
         }
     }
 }

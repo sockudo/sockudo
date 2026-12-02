@@ -187,6 +187,10 @@ pub(super) fn apply(options: &mut ServerOptions) -> Result<(), Box<dyn std::erro
     );
     options.http_api.usage_enabled =
         parse_bool_env("HTTP_API_USAGE_ENABLED", options.http_api.usage_enabled);
+    options.http_api.keep_alive_timeout_seconds = parse_env::<u64>(
+        "HTTP_API_KEEP_ALIVE_TIMEOUT_SECONDS",
+        options.http_api.keep_alive_timeout_seconds,
+    );
     options.http_api.accept_traffic.enabled = parse_bool_env(
         "HTTP_API_ACCEPT_TRAFFIC_ENABLED",
         options.http_api.accept_traffic.enabled,
