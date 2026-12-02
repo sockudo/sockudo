@@ -10,6 +10,7 @@
     "baseUrl": "src",
     "rootDir": ".",
     "paths": {
+      "@sockudo/client": ["index.ts"],
       "runtime": ["runtimes/web/runtime.ts"],
       "core/*": ["core/*"],
       "isomorphic/*": ["runtimes/isomorphic/*"],

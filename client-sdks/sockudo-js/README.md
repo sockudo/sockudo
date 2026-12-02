@@ -53,6 +53,9 @@ import { SockudoProvider, useChannel } from "@sockudo/client/react";
 // Vue composables
 import { createSockudoPlugin, useChannel as useSockudoChannel } from "@sockudo/client/vue";
 
+// Laravel Echo connector (Protocol V2)
+import { SockudoConnector } from "@sockudo/client/echo";
+
 // React Native
 import ReactNativeSockudo from "@sockudo/client/react-native";
 
@@ -389,6 +392,39 @@ Available Vue exports:
 - `useSockudoEvent`
 - `useChannel`
 - `usePresenceChannel`
+
+## Laravel Echo
+
+`@sockudo/client/echo` is a Laravel Echo connector that speaks Protocol V2. Echo's API and
+Laravel's `/broadcasting/auth` route stay the same; listeners also receive V2 envelope metadata.
+
+```bash
+npm install @sockudo/client laravel-echo
+```
+
+```ts
+import Echo from "laravel-echo";
+import { SockudoConnector } from "@sockudo/client/echo";
+
+const echo = new Echo({
+  broadcaster: SockudoConnector,
+  key: "app-key",
+  wsHost: "127.0.0.1",
+  wsPort: 6001,
+  forceTLS: false,
+  connectionRecovery: true,
+});
+
+echo
+  .private("orders.1")
+  .listen("OrderUpdated", (event, meta) => console.log(event, meta.serial))
+  .listenForVersions((state) => console.log(state.messageSerial, state.data));
+```
+
+Every non-Echo option goes to the Sockudo client. Per-channel rewind, filters, delta, and
+annotation subscriptions come from the `subscriptionOptions` option or
+`echo.connector.channel(name, options)`. See the
+[Laravel guide](https://sockudo.io/docs/server-sdks/laravel#connect-laravel-echo).
 
 ## Push Proxy and Apple Live Activities
 

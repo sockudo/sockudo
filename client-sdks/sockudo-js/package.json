@@ -52,6 +52,10 @@
       "types": "./vue/index.d.ts",
       "default": "./vue/index.js"
     },
+    "./echo": {
+      "types": "./echo/index.d.ts",
+      "default": "./echo/index.js"
+    },
     "./nativescript": {
       "types": "./nativescript/index.d.ts",
       "default": "./nativescript/index.js"
@@ -66,6 +70,7 @@
     "with-encryption",
     "react",
     "vue",
+    "echo",
     "react-native",
     "nativescript"
   ],
@@ -73,15 +78,15 @@
     "clean": "rm -rf dist",
     "build": "bun run clean && bun run build:web",
     "build:all": "bun run clean && bun run build:web && bun run build:node",
-    "build:web": "vite build && vite build --config vite.config.react.ts && vite build --config vite.config.vue.ts && vite build --config vite.config.filter.ts && vite build --config vite.config.with-encryption.ts",
+    "build:web": "vite build && vite build --config vite.config.react.ts && vite build --config vite.config.vue.ts && vite build --config vite.config.echo.ts && vite build --config vite.config.filter.ts && vite build --config vite.config.with-encryption.ts",
     "build:node": "vite build --config vite.config.node.ts && vite build --config vite.config.filter.node.ts && vite build --config vite.config.worker.ts && vite build --config vite.config.worker.with-encryption.ts && vite build --config vite.config.react-native.ts && vite build --config vite.config.nativescript.ts",
     "build:watch": "vite build --watch",
     "check": "bun run typecheck && bun run lint && bun run test",
     "typecheck": "tsc --noEmit",
-    "lint": "oxlint --config .oxlintrc.json src test vite.config.ts vite.config.react.ts vite.config.vue.ts vite.config.filter.ts vite.config.node.ts vite.config.filter.node.ts vite.config.with-encryption.ts vite.config.worker.ts vite.config.worker.with-encryption.ts vite.config.react-native.ts vite.config.nativescript.ts vitest.config.ts",
-    "lint:fix": "oxlint --config .oxlintrc.json --fix src test vite.config.ts vite.config.react.ts vite.config.vue.ts vite.config.filter.ts vite.config.node.ts vite.config.filter.node.ts vite.config.with-encryption.ts vite.config.worker.ts vite.config.worker.with-encryption.ts vite.config.react-native.ts vite.config.nativescript.ts vitest.config.ts",
-    "format": "oxfmt src test vite.config.ts vite.config.react.ts vite.config.vue.ts vite.config.filter.ts vite.config.node.ts vite.config.filter.node.ts vite.config.with-encryption.ts vite.config.worker.ts vite.config.worker.with-encryption.ts vite.config.react-native.ts vite.config.nativescript.ts vitest.config.ts",
-    "format:check": "oxfmt --check src test vite.config.ts vite.config.react.ts vite.config.vue.ts vite.config.filter.ts vite.config.node.ts vite.config.filter.node.ts vite.config.with-encryption.ts vite.config.worker.ts vite.config.worker.with-encryption.ts vite.config.react-native.ts vite.config.nativescript.ts vitest.config.ts",
+    "lint": "oxlint --config .oxlintrc.json src test vite.config.ts vite.config.react.ts vite.config.vue.ts vite.config.echo.ts vite.config.filter.ts vite.config.node.ts vite.config.filter.node.ts vite.config.with-encryption.ts vite.config.worker.ts vite.config.worker.with-encryption.ts vite.config.react-native.ts vite.config.nativescript.ts vitest.config.ts",
+    "lint:fix": "oxlint --config .oxlintrc.json --fix src test vite.config.ts vite.config.react.ts vite.config.vue.ts vite.config.echo.ts vite.config.filter.ts vite.config.node.ts vite.config.filter.node.ts vite.config.with-encryption.ts vite.config.worker.ts vite.config.worker.with-encryption.ts vite.config.react-native.ts vite.config.nativescript.ts vitest.config.ts",
+    "format": "oxfmt src test vite.config.ts vite.config.react.ts vite.config.vue.ts vite.config.echo.ts vite.config.filter.ts vite.config.node.ts vite.config.filter.node.ts vite.config.with-encryption.ts vite.config.worker.ts vite.config.worker.with-encryption.ts vite.config.react-native.ts vite.config.nativescript.ts vitest.config.ts",
+    "format:check": "oxfmt --check src test vite.config.ts vite.config.react.ts vite.config.vue.ts vite.config.echo.ts vite.config.filter.ts vite.config.node.ts vite.config.filter.node.ts vite.config.with-encryption.ts vite.config.worker.ts vite.config.worker.with-encryption.ts vite.config.react-native.ts vite.config.nativescript.ts vitest.config.ts",
     "test": "vitest run",
     "test:watch": "vitest"
   },
@@ -119,6 +124,7 @@
   "peerDependencies": {
     "@react-native-community/netinfo": "*",
     "@valor/nativescript-websockets": "*",
+    "laravel-echo": ">=2.0.0",
     "react": ">=18",
     "react-dom": ">=18",
     "vue": ">=3.4"
@@ -128,6 +134,9 @@
       "optional": true
     },
     "@valor/nativescript-websockets": {
+      "optional": true
+    },
+    "laravel-echo": {
       "optional": true
     },
     "react": {
@@ -147,6 +156,7 @@
     "@types/react-dom": "^19.3.0",
     "@valor/nativescript-websockets": "^2.0.4",
     "jsdom": "^31.0.1",
+    "laravel-echo": "^2.6.3",
     "oxfmt": "^0.80.0",
     "oxlint": "^1.95.0",
     "react": "^19.3.1",
