@@ -1248,6 +1248,9 @@ impl SockudoServer {
             Ok(apps) => {
                 info!(apps_count = apps.len(), "registered apps summary");
                 for app in apps {
+                    if let Some(metrics) = &self.state.metrics {
+                        metrics.init_connected_gauge(&app.id);
+                    }
                     info!(app_id = %app.id, enabled = app.enabled, "registered app");
                 }
             }

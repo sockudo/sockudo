@@ -15,6 +15,12 @@ impl MetricsInterface for PrometheusMetricsDriver {
         Ok(())
     }
 
+    fn init_connected_gauge(&self, app_id: &str) {
+        self.connected_sockets
+            .with_label_values(&self.get_tags(app_id))
+            .set(0.0);
+    }
+
     fn mark_new_connection(&self, app_id: &str, socket_id: &SocketId) {
         let tags = self.get_tags(app_id);
         self.connected_sockets.with_label_values(&tags).inc();
@@ -915,6 +921,16 @@ mod tests {
                 "missing sample: {sample}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn connected_gauge_initializes_at_zero() {
+        let metrics = PrometheusMetricsDriver::new(0, Some("connected_test_")).await;
+
+        metrics.init_connected_gauge("test-app");
+        let output = metrics.get_metrics_as_plaintext().await;
+
+        assert!(output.contains("connected_test_connected{app_id=\"test-app\",port=\"0\"} 0"));
     }
 
     #[tokio::test]
