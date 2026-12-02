@@ -262,8 +262,9 @@ public function broadcastWith(): array
 Sockudo strips tags and extras before delivering to Protocol V1 subscribers, so the same event works
 for `pusher-js` clients. Unknown keys or values of the wrong type fail with a `BroadcastException`
 before anything is sent. When `broadcastOn()` returns more than 100 channels, the driver sends one
-request per 100 channels and appends `:0`, `:1`, … to the idempotency key, so a retry of a chunk is
-deduplicated without suppressing the other chunks.
+request per 100 channels and gives each request its own key, the SHA-256 hex digest of the
+idempotency key and the chunk index. A retry of a chunk is deduplicated without suppressing the
+other chunks, and the 64-character key stays within Sockudo's key length limit.
 
 ## Publish to many channels or in a batch
 

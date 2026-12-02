@@ -108,9 +108,11 @@ class SockudoBroadcaster extends Broadcaster
                 $chunkParameters = $parameters;
 
                 // One idempotency key per request: a shared key would make
-                // Sockudo drop every chunk after the first as a duplicate.
+                // Sockudo drop every chunk after the first as a duplicate. A
+                // hash keeps each key stable across retries and within
+                // Sockudo's key length limit (128 bytes by default).
                 if (isset($chunkParameters['idempotency_key']) && count($chunks) > 1) {
-                    $chunkParameters['idempotency_key'] .= ':' . $index;
+                    $chunkParameters['idempotency_key'] = hash('sha256', $chunkParameters['idempotency_key'] . ':' . $index);
                 }
 
                 $this->sockudo->trigger($chunk, $event, $payload, $chunkParameters);
@@ -155,8 +157,15 @@ class SockudoBroadcaster extends Broadcaster
             }
         }
 
-        if (isset($options['extras']) && !is_array($options['extras'])) {
-            throw new BroadcastException('Sockudo extras must be an array.');
+        if (isset($options['extras'])) {
+            if (!is_array($options['extras'])) {
+                throw new BroadcastException('Sockudo extras must be an array.');
+            }
+
+            // Sockudo reads headers as a map; an empty PHP array would encode as a JSON list.
+            if (($options['extras']['headers'] ?? null) === []) {
+                unset($options['extras']['headers']);
+            }
         }
 
         foreach (['idempotency_key', 'message_id'] as $key) {

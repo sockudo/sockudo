@@ -88,7 +88,34 @@ class SockudoV2BroadcastTest extends TestCase
             SockudoBroadcaster::PAYLOAD_KEY => ['idempotency_key' => 'tick:1'],
         ]);
 
-        self::assertSame(['tick:1:0', 'tick:1:1'], array_column(array_column($this->published, 'params'), 'idempotency_key'));
+        self::assertSame(
+            [hash('sha256', 'tick:1:0'), hash('sha256', 'tick:1:1')],
+            array_column(array_column($this->published, 'params'), 'idempotency_key'),
+        );
+    }
+
+    public function testChunkKeysStayWithinTheKeyLengthLimit(): void
+    {
+        $channels = array_map(static fn(int $i): Channel => new Channel("feed-{$i}"), range(1, 101));
+
+        $this->app->make(BroadcastManager::class)->connection('sockudo')->broadcast($channels, 'tick', [
+            SockudoBroadcaster::PAYLOAD_KEY => ['idempotency_key' => str_repeat('k', 128)],
+        ]);
+
+        foreach (array_column(array_column($this->published, 'params'), 'idempotency_key') as $key) {
+            self::assertLessThanOrEqual(128, strlen($key));
+        }
+    }
+
+    public function testEmptyHeadersAreNotSentAsAList(): void
+    {
+        $this->dispatchBroadcast((new OrderShipped('ord-3'))->withSockudoHeaders([]));
+        $this->app->make(BroadcastManager::class)->connection('sockudo')->broadcast(['orders'], 'test', [
+            SockudoBroadcaster::PAYLOAD_KEY => ['extras' => ['headers' => [], 'ephemeral' => true]],
+        ]);
+
+        self::assertSame([], $this->published[0]['params']);
+        self::assertSame(['extras' => ['ephemeral' => true]], $this->published[1]['params']);
     }
 
     public function testUnknownOrMalformedMetadataFailsBeforePublishing(): void

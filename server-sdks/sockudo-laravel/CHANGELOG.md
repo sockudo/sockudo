@@ -3,8 +3,8 @@
 ## 1.1.0 - 2026-12-02
 
 - Add `InteractsWithSockudo` so broadcast events send Protocol V2 tags, headers,
-  ephemeral delivery, idempotency keys, and message IDs; chunked publishes get one
-  idempotency key per request.
+  ephemeral delivery, idempotency keys, and message IDs; publishes split into chunks
+  of 100 channels get one SHA-256 derived idempotency key per request.
 - Add `Sockudo::capabilityToken()`, `Sockudo::capabilitiesUsing()`, and
   `CapabilityTokenController` for Protocol V2 capability tokens, with
   `SOCKUDO_TOKEN_TTL`.

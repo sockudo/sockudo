@@ -60,6 +60,10 @@ trait InteractsWithSockudo
      */
     public function withSockudoHeaders(array $headers): static
     {
+        if ($headers === []) {
+            return $this;
+        }
+
         return $this->withSockudoExtras(['headers' => $headers]);
     }
 
