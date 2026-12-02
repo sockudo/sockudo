@@ -1165,20 +1165,26 @@ impl PushPayload {
         if let Some(icon) = &self.icon {
             validate_https_url("icon", icon)?;
         }
-        self.validate_templated_fields()?;
+        self.check_templated_fields(true)?;
         require_optional_bound("category", &self.category, MAX_PUSH_KEY_BYTES)?;
         require_optional_bound("channelId", &self.channel_id, MAX_PUSH_KEY_BYTES)?;
         require_json_bound("templateData", &self.template_data, MAX_TEMPLATE_DATA_BYTES)
     }
 
-    /// Checks for the fields that may contain `{{ data.* }}` placeholders. Run at admission
-    /// and again after placeholders are expanded, since expansion can change both length
-    /// and shape.
+    /// Checks the fields that may contain `{{ data.* }}` placeholders once the placeholders
+    /// are expanded, since expansion can change both length and shape.
     pub fn validate_templated_fields(&self) -> Result<(), PushDomainError> {
+        self.check_templated_fields(false)
+    }
+
+    /// At admission (`placeholders` true) the text inside `{{ ... }}` is not checked for
+    /// whitespace, so `https://example.com/chat/{{ data.id }}` is accepted; after expansion
+    /// nothing is exempt.
+    fn check_templated_fields(&self, placeholders: bool) -> Result<(), PushDomainError> {
         require_optional_bound("image", &self.image, MAX_PUSH_ICON_BYTES)?;
         if let Some(image) = &self.image {
             validate_https_url("image", image)?;
-            require_url_characters("image", image)?;
+            require_url_characters("image", image, placeholders)?;
         }
         require_optional_bound("url", &self.url, MAX_PUSH_ICON_BYTES)?;
         if let Some(url) = &self.url {
@@ -1186,7 +1192,7 @@ impl PushPayload {
                 field: "url",
                 reason: "must be an absolute URL",
             })?;
-            require_url_characters("url", url)?;
+            require_url_characters("url", url, placeholders)?;
         }
         require_optional_bound("threadId", &self.thread_id, MAX_PUSH_KEY_BYTES)?;
         require_optional_bound("tag", &self.tag, MAX_PUSH_KEY_BYTES)
@@ -2144,9 +2150,24 @@ fn require_optional_bound(
 }
 
 /// `Url::parse` silently percent-encodes spaces and drops some control characters; reject them
-/// so the URL a provider receives is the one the caller sent.
-fn require_url_characters(field: &'static str, value: &str) -> Result<(), PushDomainError> {
-    if value
+/// so the URL a provider receives is the one the caller sent. With `placeholders`, text inside
+/// `{{ ... }}` is skipped because expansion replaces it and the result is checked again.
+fn require_url_characters(
+    field: &'static str,
+    value: &str,
+    placeholders: bool,
+) -> Result<(), PushDomainError> {
+    let mut outside = String::with_capacity(value.len());
+    let mut rest = value;
+    while placeholders && let Some(start) = rest.find("{{") {
+        let Some(end) = rest[start..].find("}}") else {
+            break;
+        };
+        outside.push_str(&rest[..start]);
+        rest = &rest[start + end + 2..];
+    }
+    outside.push_str(rest);
+    if outside
         .chars()
         .any(|character| character.is_whitespace() || character.is_control())
     {
@@ -2876,5 +2897,52 @@ mod tests {
     fn deleting_missing_device_is_successful() {
         assert!(DeleteDeviceOutcome::Deleted.is_success());
         assert!(DeleteDeviceOutcome::NotFound.is_success());
+    }
+
+    #[test]
+    fn publish_admission_accepts_url_placeholders_and_rejects_literal_whitespace() {
+        let admitted: PublishIntent = sonic_rs::from_str(
+            r#"{
+                "appId": "app-1",
+                "publishId": "publish-1",
+                "targets": [{"type": "channel", "channel": "room"}],
+                "payload": {
+                    "title": "Hello",
+                    "url": "https://example.com/chat/{{ data.id }}",
+                    "image": "https://cdn.example.com/{{ data.avatar }}.png",
+                    "templateData": {"id": 42, "avatar": "ada"}
+                }
+            }"#,
+        )
+        .unwrap();
+        admitted.validate().unwrap();
+
+        let rendered = crate::transform::render_provider_payload(
+            PushProviderKind::WebPush,
+            &admitted.payload,
+            &[],
+        )
+        .unwrap();
+        assert_eq!(
+            rendered.payload["notification"]["navigate"],
+            "https://example.com/chat/42"
+        );
+
+        let mut literal_space = admitted.clone();
+        literal_space.payload.url = Some("https://example.com/chat room/{{ data.id }}".to_owned());
+        assert!(literal_space.validate().is_err());
+
+        let mut expands_to_space = admitted;
+        expands_to_space.payload.template_data = json!({"id": "4 2", "avatar": "ada"});
+        expands_to_space.validate().unwrap();
+        assert!(
+            crate::transform::render_provider_payload(
+                PushProviderKind::WebPush,
+                &expands_to_space.payload,
+                &[],
+            )
+            .is_err(),
+            "the expanded URL is checked strictly"
+        );
     }
 }
