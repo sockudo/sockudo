@@ -9,6 +9,7 @@ export default defineConfig({
   },
   resolve: {
     alias: {
+      "@sockudo/client": path.resolve(import.meta.dirname, "src/index.ts"),
       runtime: path.resolve(import.meta.dirname, "src/runtimes/node/runtime.ts"),
       core: path.resolve(import.meta.dirname, "src/core"),
       isomorphic: path.resolve(import.meta.dirname, "src/runtimes/isomorphic"),

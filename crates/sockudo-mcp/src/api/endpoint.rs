@@ -39,6 +39,13 @@ pub enum Endpoint {
         app_id: String,
         user_id: String,
     },
+    TerminateChannelConnections {
+        app_id: String,
+        channel: String,
+    },
+    Connections {
+        app_id: String,
+    },
     ForceReconnectUser {
         app_id: String,
         user_id: String,
@@ -186,6 +193,7 @@ impl Endpoint {
             | BatchEvents { .. }
             | Revocations { .. }
             | TerminateUserConnections { .. }
+            | TerminateChannelConnections { .. }
             | ForceReconnectUser { .. }
             | HistoryReset { .. }
             | HistoryPurge { .. }
@@ -213,6 +221,8 @@ impl Endpoint {
             | Channel { app_id, .. }
             | ChannelUsers { app_id, .. }
             | TerminateUserConnections { app_id, .. }
+            | TerminateChannelConnections { app_id, .. }
+            | Connections { app_id }
             | ForceReconnectUser { app_id, .. }
             | History { app_id, .. }
             | HistoryState { app_id, .. }
@@ -275,6 +285,10 @@ impl Endpoint {
             Channels { app_id } => app(&mut out, app_id, "/channels"),
             Channel { app_id, channel } => channel_path(&mut out, app_id, channel, ""),
             ChannelUsers { app_id, channel } => channel_path(&mut out, app_id, channel, "/users"),
+            TerminateChannelConnections { app_id, channel } => {
+                channel_path(&mut out, app_id, channel, "/terminate_connections")
+            }
+            Connections { app_id } => app(&mut out, app_id, "/connections"),
             TerminateUserConnections { app_id, user_id } => {
                 app(&mut out, app_id, "/users/");
                 push_segment(&mut out, user_id);

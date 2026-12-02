@@ -367,6 +367,63 @@ pub async fn terminate_user_connections(
     Ok((StatusCode::OK, Json(response_payload)))
 }
 
+/// POST /apps/{app_id}/channels/{channel_name}/terminate_connections
+///
+/// Closes every connection subscribed to the channel, on every node, with 4009 so
+/// Pusher clients do not reconnect on their own. Use it to cut off a revoked
+/// session's socket when its channel is the only thing tying it to the session.
+#[instrument(skip(handler), fields(app_id = %app_id, channel = %channel_name))]
+pub async fn terminate_channel_connections(
+    Path((app_id, channel_name)): Path<(String, String)>,
+    Query(_auth_q_params_struct): Query<EventQuery>,
+    Extension(app): Extension<App>,
+    State(handler): State<Arc<ConnectionHandler>>,
+    _uri: Uri,
+    RawQuery(_raw_query_str_option): RawQuery,
+) -> Result<impl IntoResponse, AppError> {
+    validate_channel_name(&app, &channel_name).await?;
+
+    let closed_connections = handler
+        .connection_manager()
+        .terminate_channel_connections(&app.id, &channel_name)
+        .await?;
+
+    info!(
+        channel = %channel_name,
+        closed_count = closed_connections,
+        "terminate channel connections completed"
+    );
+
+    let response_payload = json!({ "ok": true, "closed_connections": closed_connections });
+    let response_size = sonic_rs::to_vec(&response_payload)?.len();
+    record_api_metrics(&handler, &app.id, 0, response_size).await;
+
+    Ok((StatusCode::OK, Json(response_payload)))
+}
+
+/// GET /apps/{app_id}/connections
+///
+/// Laravel Reverb's connection count, so Reverb publishers and dashboards that call
+/// `$pusher->get('/connections')` keep working against Sockudo.
+#[instrument(skip(handler), fields(app_id = %app_id))]
+pub async fn app_connections(
+    Path(app_id): Path<String>,
+    Query(_auth_q_params_struct): Query<EventQuery>,
+    Extension(app): Extension<App>,
+    State(handler): State<Arc<ConnectionHandler>>,
+) -> Result<impl IntoResponse, AppError> {
+    let connections = handler
+        .connection_manager()
+        .get_sockets_count(&app.id)
+        .await?;
+
+    let response_payload = json!({ "connections": connections });
+    let response_size = sonic_rs::to_vec(&response_payload)?.len();
+    record_api_metrics(&handler, &app.id, 0, response_size).await;
+
+    Ok((StatusCode::OK, Json(response_payload)))
+}
+
 /// POST /apps/{app_id}/users/{user_id}/force_reconnect
 #[instrument(skip(handler), fields(app_id = %app_id, user_id = %user_id))]
 pub async fn force_reconnect_user(
@@ -459,5 +516,74 @@ mod tests {
             json["channels"]["private-your-channel"]["subscription_count"].as_u64(),
             Some(1)
         );
+    }
+
+    #[tokio::test]
+    async fn connection_count_and_channel_termination_cover_subscribed_sockets() {
+        let (handler, app_manager) = test_realtime_handler_harness();
+        let app = test_app();
+        app_manager.create_app(app.clone()).await.unwrap();
+
+        for (socket, channel) in [
+            ("41.41", "private-session.a"),
+            ("42.42", "private-session.b"),
+        ] {
+            let socket_id = SocketId::from_string(socket).unwrap();
+            handler
+                .connection_manager()
+                .add_socket(
+                    socket_id,
+                    test_websocket_writer().await,
+                    &app.id,
+                    app_manager.clone() as Arc<dyn AppManager + Send + Sync>,
+                    WebSocketBufferConfig::default(),
+                    ProtocolVersion::V1,
+                    WireFormat::Json,
+                    true,
+                    sockudo_protocol::AppendMode::Delta,
+                )
+                .await
+                .unwrap();
+            handler
+                .connection_manager()
+                .add_to_channel(&app.id, channel, &socket_id)
+                .await
+                .unwrap();
+        }
+
+        let response = app_connections(
+            Path(app.id.clone()),
+            Query(empty_event_query()),
+            Extension(app.clone()),
+            State(handler.clone()),
+        )
+        .await
+        .unwrap()
+        .into_response();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let json: Value = sonic_rs::from_slice(&body).unwrap();
+        assert_eq!(json["connections"].as_u64(), Some(2));
+
+        let response = terminate_channel_connections(
+            Path((app.id.clone(), "private-session.a".to_string())),
+            Query(empty_event_query()),
+            Extension(app),
+            State(handler),
+            Uri::from_static("/apps/app-1/channels/private-session.a/terminate_connections"),
+            RawQuery(None),
+        )
+        .await
+        .unwrap()
+        .into_response();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let json: Value = sonic_rs::from_slice(&body).unwrap();
+        assert_eq!(json["ok"].as_bool(), Some(true));
+        assert_eq!(json["closed_connections"].as_u64(), Some(1));
     }
 }

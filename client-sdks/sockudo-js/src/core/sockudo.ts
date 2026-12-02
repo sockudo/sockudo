@@ -122,10 +122,13 @@ export default class Sockudo {
   private authTokenRequest?: Promise<void>;
   private authRefreshTimer?: OneOffTimer;
   private initialAuthTokenUsed = false;
+  /** The protocol version this client negotiates: 2 for Sockudo-native, 7 for Pusher-compatible. */
+  readonly protocolVersion: number;
   constructor(app_key: string, options: Options) {
     checkAppKey(app_key);
     validateOptions(options);
-    setProtocolVersion(options.protocolVersion ?? 7);
+    this.protocolVersion = options.protocolVersion ?? 7;
+    setProtocolVersion(this.protocolVersion);
     setWireFormat(options.wireFormat);
     this.key = app_key;
     this.authOptions = {

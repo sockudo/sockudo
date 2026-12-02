@@ -429,57 +429,61 @@ impl Namespace {
     }
 
     pub async fn terminate_user_connections(&self, user_id: &str) -> Result<()> {
-        let socket_ids: Vec<SocketId> = match self.users.get(user_id) {
-            Some(user_sockets_ref) => user_sockets_ref.iter().map(|r| *r.key()).collect(),
-            None => return Ok(()),
-        };
-
-        let cleanup_tasks: Vec<_> = socket_ids
-            .into_iter()
-            .filter_map(|sid| self.get_connection(&sid))
-            .map(|ws_ref| async move {
-                if let Err(e) = ws_ref
-                    .close_with_cause(
-                        4009,
-                        "You got disconnected by the app.".to_string(),
-                        DisconnectCause::AdministrativeClose,
-                    )
-                    .await
-                {
-                    warn!(error = %e, "failed to close connection");
-                }
-            })
-            .collect();
-
-        join_all(cleanup_tasks).await;
+        let socket_ids = self.user_socket_ids(user_id);
+        self.close_sockets(socket_ids, 4009, "You got disconnected by the app.")
+            .await;
         Ok(())
     }
 
     pub async fn force_reconnect_user_connections(&self, user_id: &str) -> Result<()> {
-        let socket_ids: Vec<SocketId> = match self.users.get(user_id) {
-            Some(user_sockets_ref) => user_sockets_ref.iter().map(|r| *r.key()).collect(),
-            None => return Ok(()),
-        };
+        let socket_ids = self.user_socket_ids(user_id);
+        self.close_sockets(socket_ids, 4200, "Force reconnect requested by the app.")
+            .await;
+        Ok(())
+    }
 
+    /// Closes every local connection subscribed to `channel` with 4009, so Pusher
+    /// clients do not reconnect on their own. Returns how many connections were closed.
+    pub async fn terminate_channel_connections(&self, channel: &str) -> usize {
+        let socket_ids = self.get_channel_sockets(channel);
+        self.close_sockets(socket_ids, 4009, "You got disconnected by the app.")
+            .await
+    }
+
+    fn user_socket_ids(&self, user_id: &str) -> Vec<SocketId> {
+        self.users
+            .get(user_id)
+            .map(|sockets| sockets.iter().map(|r| *r.key()).collect())
+            .unwrap_or_default()
+    }
+
+    async fn close_sockets(&self, socket_ids: Vec<SocketId>, code: u16, reason: &str) -> usize {
         let cleanup_tasks: Vec<_> = socket_ids
             .into_iter()
             .filter_map(|sid| self.get_connection(&sid))
             .map(|ws_ref| async move {
-                if let Err(e) = ws_ref
+                match ws_ref
                     .close_with_cause(
-                        4200,
-                        "Force reconnect requested by the app.".to_string(),
+                        code,
+                        reason.to_string(),
                         DisconnectCause::AdministrativeClose,
                     )
                     .await
                 {
-                    warn!(error = %e, "failed to close connection");
+                    Ok(()) => true,
+                    Err(e) => {
+                        warn!(error = %e, "failed to close connection");
+                        false
+                    }
                 }
             })
             .collect();
 
-        join_all(cleanup_tasks).await;
-        Ok(())
+        join_all(cleanup_tasks)
+            .await
+            .into_iter()
+            .filter(|closed| *closed)
+            .count()
     }
 
     /// `activated` reports the first socket joining the channel, computed under

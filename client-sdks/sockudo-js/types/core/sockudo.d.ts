@@ -34,6 +34,7 @@ export default class Sockudo {
     private static getClientFeatures;
     key: string;
     config: Config;
+    readonly protocolVersion: number;
     channels: Channels;
     global_emitter: EventsDispatcher;
     sessionID: number;

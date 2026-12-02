@@ -130,7 +130,28 @@ export interface PushPayload {
   icon?: string;
   sound?: string;
   collapseKey?: string;
+  subtitle?: string;
+  /** HTTPS image URL. */
+  image?: string;
+  /** Absolute badge count (>= 0). */
+  badge?: number;
+  threadId?: string;
+  category?: string;
+  /** Android notification channel. */
+  channelId?: string;
+  /** Replaces a showing notification with the same tag; defaults to `collapseKey`. */
+  tag?: string;
+  /** URL opened when the notification is tapped. */
+  url?: string;
+  priority?: PushPriority;
+  /** Background/silent update. */
+  contentAvailable?: boolean;
+  mutableContent?: boolean;
+  interruptionLevel?: PushInterruptionLevel;
 }
+
+export type PushPriority = "high" | "normal";
+export type PushInterruptionLevel = "passive" | "active" | "time-sensitive" | "critical";
 
 export type PushPublishTarget =
   | { type: "device"; device_id?: string; deviceId?: string }
@@ -509,6 +530,10 @@ export interface WebHookData {
 export interface TokenShape {
   key: string;
   secret: string;
+}
+
+export interface ConnectionCountResponse {
+  connections: number;
 }
 
 export type ResponseWithIdempotency = Response & {

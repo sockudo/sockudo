@@ -604,3 +604,53 @@ jobs:
           cargo clippy --all-targets --all-features -- -D warnings
           cargo test --all-features
           cargo package --allow-dirty --no-verify
+
+  laravel-rust-server-sdk:
+    name: Laravel Rust Integration
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        shell: bash
+        working-directory: server-sdks/sockudo-laravel-rust
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up Rust
+        uses: ./.github/actions/rust-toolchain
+
+      - name: Cache cargo registry
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            server-sdks/sockudo-laravel-rust/target
+          key: ${{ runner.os }}-cargo-laravel-rust-${{ hashFiles('server-sdks/sockudo-laravel-rust/Cargo.toml', 'server-sdks/sockudo-http-rust/Cargo.toml') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-laravel-rust-
+
+      # laravel-rust launched on 2026-12-01, so until its releases pass the repository's
+      # three-day registry.global-min-publish-age the dependencies cannot resolve. Skip with
+      # a warning in that case only; every other resolution error still fails the job.
+      # Remove this gate once it resolves (expected 2026-12-05).
+      - name: Resolve dependencies
+        id: resolve
+        run: |
+          if cargo generate-lockfile 2> resolve.log; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          elif grep -q "minimum age" resolve.log; then
+            cat resolve.log
+            echo "::warning::laravel-rust is newer than the minimum publish age; skipping the Laravel Rust checks."
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+          else
+            cat resolve.log
+            exit 1
+          fi
+
+      - name: Verify Rust package
+        if: steps.resolve.outputs.ready == 'true'
+        run: |
+          cargo fmt --all -- --check
+          cargo clippy --all-targets --all-features -- -D warnings
+          cargo test --all-features

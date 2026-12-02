@@ -181,6 +181,16 @@ Close all active connections for a user with code `4200`, prompting clients to r
 sockudo.force_reconnect_user("user-123")
 ```
 
+### Terminate Channel Connections
+
+Close every connection subscribed to a channel, across all nodes. Connections are closed with code
+`4009`, so Pusher-compatible clients do not reconnect automatically:
+
+```ruby
+result = sockudo.terminate_channel_connections("private-room")
+closed = result[:closed_connections]
+```
+
 ## Webhooks
 
 Create a webhook object from a `Rack::Request` (available as `request` in Rails controllers and Sinatra handlers):
@@ -242,6 +252,9 @@ snapshot = sockudo.channel_presence_snapshot(
 
 # Users in a presence channel
 result = sockudo.channel_users('presence-my-channel')
+
+# The app's current connection count across the cluster
+connections = sockudo.connection_count[:connections]
 ```
 
 ## Async Requests

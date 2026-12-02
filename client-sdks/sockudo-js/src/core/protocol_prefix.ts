@@ -23,6 +23,15 @@ export function setProtocolVersion(version: number): void {
   }
 }
 
+/**
+ * The platform event prefix for a protocol version, without reading module
+ * state. Framework bundles carry their own copy of this module, so they must
+ * derive the prefix from the client they were given instead of the globals.
+ */
+export function eventPrefixFor(version: number | undefined): string {
+  return version === 2 ? "sockudo:" : "pusher:";
+}
+
 export function protocolVersion(): number {
   return _version;
 }

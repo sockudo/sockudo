@@ -185,6 +185,25 @@ Close all active connections for a user with code `4200`, prompting clients to r
 await sockudo.forceReconnectUser("user-123");
 ```
 
+## Terminating Channel Connections
+
+Close every connection subscribed to a channel, across all nodes. Clients are closed with code
+`4009`, so Pusher-compatible clients do not reconnect automatically:
+
+```javascript
+const response = await sockudo.terminateChannelConnections("private-room");
+const { closed_connections } = await response.json();
+```
+
+## Connection Count
+
+Get the app's current connection count across the cluster (`GET /apps/{appId}/connections`,
+compatible with Laravel Reverb):
+
+```javascript
+const { connections } = await sockudo.getConnectionCount();
+```
+
 ## Webhooks
 
 Verify and parse incoming Sockudo webhooks:

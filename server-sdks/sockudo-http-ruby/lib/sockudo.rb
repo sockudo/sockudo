@@ -45,7 +45,7 @@ module Sockudo
                    :keep_alive_timeout=
 
     def_delegators :default_client, :get, :get_async, :post, :post_async
-    def_delegators :default_client, :channels, :channel_info, :channel_history, :channel_users
+    def_delegators :default_client, :channels, :channel_info, :channel_history, :channel_users, :connection_count
     def_delegators :default_client, :get_message, :get_message_versions, :update_message,
                    :delete_message, :append_message
     def_delegators :default_client, :activate_device, :create_device_activation, :update_device_registration,

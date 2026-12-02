@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { ApnsLiveActivityPublishRequest } from "../types/core/push";
+import type { ApnsLiveActivityPublishRequest, PushPayload } from "../types/core/push";
 
 import { SockudoPushRegistration } from "../src/core/push";
 
@@ -150,6 +150,39 @@ describe("SockudoPushRegistration", () => {
       ],
       liveActivity: { event: "update", priority: "lowPower" },
     });
+  });
+
+  it("sends rich notification fields under their wire names", async () => {
+    const bodies: Array<Record<string, unknown>> = [];
+    const client = new SockudoPushRegistration({
+      endpoint: "https://api.example.test/push",
+      fetch: (async (_url: string, init: RequestInit) => {
+        bodies.push(JSON.parse(init.body as string));
+        return new Response(JSON.stringify({ publish_id: "pub_rich" }), {
+          status: 202,
+          headers: { "Content-Type": "application/json" },
+        });
+      }) as typeof fetch,
+    });
+
+    const payload: PushPayload = {
+      title: "Order",
+      subtitle: "Shipped",
+      image: "https://cdn.example.test/order.png",
+      badge: 3,
+      threadId: "orders",
+      category: "ORDER_UPDATE",
+      channelId: "orders",
+      tag: "order-42",
+      url: "https://example.test/orders/42",
+      priority: "high",
+      contentAvailable: true,
+      mutableContent: true,
+      interruptionLevel: "time-sensitive",
+    };
+    await client.publish({ recipients: [{ type: "client", clientId: "u1" }], payload });
+
+    expect(bodies[0].payload).toEqual(payload);
   });
 
   it("uses cursor pagination params on list calls", async () => {

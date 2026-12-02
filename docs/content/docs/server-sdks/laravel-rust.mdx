@@ -1,0 +1,215 @@
+---
+title: Laravel Rust
+description: Broadcast Laravel Rust events through Sockudo, publish with Protocol V2 metadata, and issue capability tokens for Laravel Echo.
+icon: RadioTower
+---
+
+`sockudo-laravel-rust` connects a [Laravel Rust](https://github.com/laravel/rust-framework)
+application to Sockudo. Register its service provider and the application gets:
+
+- A `sockudo` broadcast connection. `#[event(broadcast(..))]` events, `broadcast::private(..)`,
+  `to_others()`, the queued delivery job, and the `/broadcasting/auth` route all work unchanged.
+- A `Sockudo` service for Protocol V2 publishes with tags, headers, ephemeral delivery, and
+  idempotency keys, and for the full [Rust server SDK](/docs/server-sdks/rust): history, versioned
+  messages, annotations, presence history, push, and connection management.
+- Protocol V2 capability tokens for the browser.
+
+<Callout type="note" title="Beta framework">
+Laravel Rust is in beta (`laravel-rust` 0.1). The crate requires Rust 1.99 or newer, the same as the
+framework.
+</Callout>
+
+## Install
+
+```bash title="Terminal"
+cargo add sockudo-laravel-rust
+```
+
+Register the provider in `src/app.rs`:
+
+```rust title="src/app.rs"
+use laravel::Application;
+
+Application::configure()
+    .with_providers(|providers| {
+        providers.add(sockudo_laravel::SockudoServiceProvider);
+    })
+```
+
+## Configure
+
+```bash title=".env"
+BROADCAST_CONNECTION=sockudo
+
+SOCKUDO_APP_ID=app-id
+SOCKUDO_APP_KEY=app-key
+SOCKUDO_APP_SECRET=app-secret
+SOCKUDO_HOST=127.0.0.1
+SOCKUDO_PORT=6001
+SOCKUDO_SCHEME=http
+
+VITE_SOCKUDO_APP_KEY="${SOCKUDO_APP_KEY}"
+VITE_SOCKUDO_HOST="${SOCKUDO_HOST}"
+VITE_SOCKUDO_PORT="${SOCKUDO_PORT}"
+VITE_SOCKUDO_SCHEME="${SOCKUDO_SCHEME}"
+```
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `SOCKUDO_APP_ID`, `SOCKUDO_APP_KEY`, `SOCKUDO_APP_SECRET` | — | Required. Keep the secret server-side. |
+| `SOCKUDO_HOST` | `127.0.0.1` | HTTP API host. An IPv6 address may be written without brackets. |
+| `SOCKUDO_PORT` | `6001`, or `443` for `https` | HTTP API port. |
+| `SOCKUDO_SCHEME` | `http` | `http` or `https`. |
+| `SOCKUDO_TIMEOUT` | `10` | Seconds each API request may take. |
+| `SOCKUDO_TOKEN_TTL` | `3600` | Capability token lifetime in seconds; at most `86400`. |
+
+The provider reads these into the `SockudoConfig` section and adds a `sockudo` connection to
+`config.broadcasting`. Change either in `with_config`:
+
+```rust title="src/app.rs"
+use sockudo_laravel::SockudoConfig;
+
+Application::configure().with_config(|config, _env| {
+    config.section_mut::<SockudoConfig>().token_ttl_seconds = 900;
+})
+```
+
+Laravel Rust's broadcast transport requires the endpoint to be a bare origin, so Sockudo must serve
+its HTTP API at the root of `SOCKUDO_HOST:SOCKUDO_PORT`, not under a path prefix.
+
+## Broadcast events
+
+With `BROADCAST_CONNECTION=sockudo`, broadcasting works exactly as the
+[Laravel Rust broadcasting guide](https://github.com/laravel/rust-framework/blob/0.x/docs/broadcasting.md)
+describes:
+
+```rust title="src/events/order_shipped.rs"
+use laravel::event::Event;
+
+#[derive(Event)]
+#[event(broadcast(name = "order.shipped", private = "orders.{order_id}"))]
+pub struct OrderShipped {
+    pub order_id: i64,
+}
+```
+
+The `sockudo` connection uses the framework's Pusher-compatible HTTP transport, so events are
+queued, retried, and wait for database commits as usual. Protocol V2 subscribers still receive
+`message_id`, `stream_id`, and `serial` on every delivery, because Sockudo adds them.
+
+Channel authorization keeps using `src/routes/channels.rs` and `POST /broadcasting/auth`. Laravel
+Rust doesn't serve `/broadcasting/user-auth` or authorize `private-encrypted-` channels yet.
+
+## Publish with Protocol V2 metadata
+
+Inject `Sockudo` for publishes that need tags, headers, ephemeral delivery, or an idempotency key:
+
+```rust title="src/http/controllers/orders.rs"
+use laravel::container::Inject;
+use sockudo_laravel::Sockudo;
+
+pub async fn ship(sockudo: Inject<Sockudo>) -> laravel::Result<()> {
+    sockudo
+        .publish("order.shipped", serde_json::json!({ "id": 42 }))
+        .private("orders.42")
+        .tag("region", "eu")
+        .header("trace_id", "abc")
+        .idempotency_key("order.shipped:42:v1")
+        .send()
+        .await?;
+
+    Ok(())
+}
+```
+
+| Method | Publish field |
+| --- | --- |
+| `channel(name)`, `private(name)`, `presence(name)` | `channels`; `private` and `presence` add the prefix like Laravel Rust's `Channel` |
+| `except_socket(id)` | `socket_id` |
+| `tag(name, value)` | `tags` |
+| `header(name, value)` | `extras.headers` |
+| `ephemeral()` | `extras.ephemeral` |
+| `echo(bool)` | `extras.echo` |
+| `idempotency_key(key)` | `idempotency_key` |
+
+The payload must be a JSON object and a publish may target at most 100 channels. `send()` returns
+`sockudo_laravel::Error`, which converts into `laravel::Error` with `?`. Sockudo strips tags and
+extras before delivering to Protocol V1 clients.
+
+For everything else, `sockudo.client()` returns the underlying `sockudo_http::Sockudo`: channel
+history, versioned-message reads and mutations, annotations, presence history, push, and
+connection termination. See the [Rust server SDK](/docs/server-sdks/rust).
+
+## Issue capability tokens
+
+Protocol V2 clients can authenticate the connection with one capability token. Write a route that
+authenticates the user and signs a token:
+
+```rust title="src/http/controllers/sockudo.rs"
+use std::collections::BTreeMap;
+
+use laravel::container::Inject;
+use laravel::prelude::*;
+use sockudo_laravel::{IssuedToken, Sockudo};
+
+use crate::models::User;
+
+pub async fn token(
+    Authenticated(user): Authenticated<User>,
+    sockudo: Inject<Sockudo>,
+) -> laravel::Result<Json<IssuedToken>> {
+    let capability = BTreeMap::from([(
+        format!("private-App.Models.User.{}", user.id),
+        vec!["subscribe".to_owned()],
+    )]);
+
+    Ok(Json(sockudo.capability_token(capability, &user.id.to_string())?))
+}
+```
+
+`IssuedToken` serializes as `{ "token": "…", "expiresAt": … }`. Point the client's `authUrl` at the
+route. To build a token without the service, use `CapabilityToken::new(key, secret)` with
+`allow(pattern, operations)`, `client_id` (required: Sockudo rejects tokens without
+`x-sockudo-client-id`), and `ttl`. Patterns and operations follow the
+[capability token rules](/docs/getting-started/authentication#protocol-v2-capability-tokens).
+
+## Connect Laravel Echo
+
+Laravel Rust's frontend uses Laravel Echo. Use the Protocol V2 connector from `@sockudo/client`:
+
+```bash title="Terminal"
+npm install laravel-echo @sockudo/client
+```
+
+```ts title="resources/js/echo.ts"
+import Echo from "laravel-echo";
+import { SockudoConnector } from "@sockudo/client/echo";
+
+export const echo = new Echo({
+  broadcaster: SockudoConnector,
+  namespace: false,
+  key: import.meta.env.VITE_SOCKUDO_APP_KEY,
+  wsHost: import.meta.env.VITE_SOCKUDO_HOST,
+  wsPort: Number(import.meta.env.VITE_SOCKUDO_PORT ?? 6001),
+  wssPort: Number(import.meta.env.VITE_SOCKUDO_PORT ?? 443),
+  forceTLS: (import.meta.env.VITE_SOCKUDO_SCHEME ?? "https") === "https",
+  connectionRecovery: true,
+});
+
+echo.private("orders.42").listen(".order.shipped", (event, meta) => {
+  console.log(event.order_id, meta.serial);
+});
+```
+
+Laravel Rust events have no `App.Events` namespace, so set `namespace: false` and prefix dotted
+event names with `.` when listening. With `@laravel/echo-react`, pass the same options to
+`configureEcho`. The [Laravel guide](/docs/server-sdks/laravel#connect-laravel-echo) lists the V2
+features the connector adds.
+
+## Next steps
+
+<Cards>
+  <Card title="Rust server SDK" href="/docs/server-sdks/rust" description="Every method of the client returned by sockudo.client()." />
+  <Card title="Laravel" href="/docs/server-sdks/laravel" description="The PHP Laravel package and the Echo connector's V2 features." />
+  <Card title="Protocol V2" href="/docs/clients/protocol-v2" description="Recovery, rewind, filters, deltas, and versioned messages." />
+</Cards>

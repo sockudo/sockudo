@@ -170,6 +170,37 @@ public class Sockudo {
     }
   }
 
+  /// Closes every connection subscribed to a channel on every node.
+  ///
+  /// Sockudo closes the connections with code 4009, so Pusher clients do not reconnect automatically.
+  /// - Parameters:
+  ///   - channel: The channel whose subscribers should be disconnected.
+  ///   - callback: A closure that returns a `Result` containing a `TerminateChannelConnectionsResponse`
+  ///               with the number of closed connections, or a `SockudoError` if the operation fails.
+  public func terminateChannelConnections(
+    for channel: Channel,
+    callback: @escaping (Result<TerminateChannelConnectionsResponse, SockudoError>) -> Void
+  ) {
+    apiClient.sendRequest(
+      for: TerminateChannelConnectionsEndpoint(channel: channel, options: options)
+    ) { result in
+      callback(result.mapError({ SockudoError(from: $0) }))
+    }
+  }
+
+  /// Fetches the app's current connection count across the cluster.
+  /// - Parameter callback: A closure that returns a `Result` containing a `ConnectionCountResponse`,
+  ///                       or a `SockudoError` if the operation fails for some reason.
+  public func connectionCount(
+    callback: @escaping (Result<ConnectionCountResponse, SockudoError>) -> Void
+  ) {
+    apiClient.sendRequest(
+      for: GetConnectionCountEndpoint(options: options)
+    ) { result in
+      callback(result.mapError({ SockudoError(from: $0) }))
+    }
+  }
+
   public func history(
     for channel: Channel,
     options fetchOptions: ChannelHistoryFetchOptions = .init(),

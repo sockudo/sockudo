@@ -202,5 +202,19 @@ namespace PusherServer
         /// <param name="userId">The ID of the user whose connections should be forced to reconnect.</param>
         /// <returns>The result of the call to the REST API</returns>
         Task<IGetResult<object>> ForceReconnectUserAsync(string userId);
+
+        /// <summary>
+        /// Closes every connection subscribed to the specified channel on every node, using close code 4009
+        /// so Pusher clients do not reconnect automatically.
+        /// </summary>
+        /// <param name="channelName">The channel whose subscribers should be disconnected.</param>
+        /// <returns>The result of the call to the REST API, including the number of closed connections</returns>
+        Task<IGetResult<TerminateChannelConnectionsResult>> TerminateChannelConnectionsAsync(string channelName);
+
+        /// <summary>
+        /// Gets the app's current connection count across the cluster.
+        /// </summary>
+        /// <returns>The result of the call to the REST API, including the connection count</returns>
+        Task<IGetResult<ConnectionCountResult>> GetConnectionCountAsync();
     }
 }

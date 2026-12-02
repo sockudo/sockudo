@@ -232,3 +232,34 @@ pub(super) fn json_field(body: &[u8], path: &[&str]) -> Option<String> {
     }
     current.as_str().map(str::to_owned)
 }
+
+/// FCM and Web Push push services keep messages for at most 28 days.
+pub(super) const MAX_FCM_TTL_SECS: u64 = 28 * 24 * 60 * 60;
+/// HMS keeps messages for at most 15 days.
+pub(super) const MAX_HMS_TTL_SECS: u64 = 15 * 24 * 60 * 60;
+
+/// Seconds left before a publish's `expiresAt`, capped at what the provider accepts. The
+/// publish keeps its own expiry; only the provider's storage time is capped.
+pub(super) fn remaining_ttl_secs(expires_at_ms: Option<u64>, max_secs: u64) -> Option<u64> {
+    expires_at_ms.map(|expires_at_ms| {
+        (expires_at_ms.saturating_sub(crate::pipeline::now_ms()) / 1_000).min(max_secs)
+    })
+}
+
+/// Sends a publish's `expiresAt` as the Android TTL unless the payload already sets one.
+/// Used by FCM and HMS, whose `android.ttl` is a duration string such as `"3600s"`.
+pub(super) fn apply_android_ttl(
+    payload: &mut sonic_rs::Value,
+    expires_at_ms: Option<u64>,
+    max_secs: u64,
+) {
+    use sonic_rs::JsonValueTrait;
+    let Some(ttl) = remaining_ttl_secs(expires_at_ms, max_secs) else {
+        return;
+    };
+    let message = &mut payload["message"];
+    if message.get("android_v2").is_some() || message["android"].get("ttl").is_some() {
+        return;
+    }
+    message["android"]["ttl"] = sonic_rs::Value::from(format!("{ttl}s").as_str());
+}

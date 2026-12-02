@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+* [ADDED] Add `TerminateChannelConnectionsAsync` to the Sockudo and Pusher-compatible clients. It closes every connection subscribed to a channel (close code `4009`) and returns a typed `TerminateChannelConnectionsResult`.
+* [ADDED] Add `GetConnectionCountAsync` to the Sockudo and Pusher-compatible clients. It returns the app's current connection count across the cluster as a typed `ConnectionCountResult`.
+
 ## 2.2.0 - 2026-08-17
 
 * [ADDED] Add `TerminateUserConnections` and `ForceReconnectUser` to the Sockudo and Pusher-compatible clients.

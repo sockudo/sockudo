@@ -25,8 +25,10 @@ with V2-only fields stripped, and V2 subscribers receive the full envelope.
 | Mutable messages, annotations | Not exposed | Explicit `sockudo:message.*` and annotation events |
 | Wire formats | JSON | JSON, MessagePack, Protobuf |
 
-Use Protocol V1 when migrating existing Pusher or Laravel Echo clients unchanged. Use Protocol V2
-for new applications, and for any client that must not silently lose messages across reconnects.
+Use Protocol V1 when migrating existing Pusher clients unchanged. Use Protocol V2 for new
+applications, and for any client that must not silently lose messages across reconnects. Laravel
+Echo applications get Protocol V2 by switching to the `SockudoConnector` from
+`@sockudo/client/echo`; see the [Laravel guide](/docs/server-sdks/laravel#connect-laravel-echo).
 
 ## Enable V2
 
@@ -36,6 +38,7 @@ only the value `2` selects V2. Each SDK sets it from one option, and the default
 | SDK | Option | Default |
 | --- | --- | --- |
 | JavaScript | `protocolVersion: 2` | V1 |
+| Laravel Echo (`@sockudo/client/echo`) | `protocolVersion: 2` | V2 |
 | Swift | `protocolVersion: 2` | V1 |
 | Flutter / Dart | `protocolVersion: 2` | V1 |
 | Kotlin | `protocolVersion = 2` | V2 |

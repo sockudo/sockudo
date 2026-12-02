@@ -4,7 +4,7 @@ import type { ChannelDeltaSettings } from "../core/channels/channel";
 import type PresenceChannel from "../core/channels/presence_channel";
 import type Members from "../core/channels/members";
 import type { FilterNode } from "../core/channels/filter";
-import { prefixedEvent } from "../core/protocol_prefix";
+import { eventPrefixFor, protocolVersion } from "../core/protocol_prefix";
 
 export interface ChannelHookOptions {
   client?: Sockudo;
@@ -119,10 +119,24 @@ export function subscribeToChannel<TChannel extends Channel = Channel>(
   return client.subscribe(channelName, subscribeOptions) as TChannel;
 }
 
+/**
+ * The platform event name for the channel's client. Read the version from the
+ * client, not from module state: this module is bundled separately into the
+ * React and Vue entrypoints, whose copy of the prefix state never changes.
+ */
+function platformEvent(channel: Channel, name: string): string {
+  const version = (channel.sockudo as { protocolVersion?: number } | undefined)?.protocolVersion;
+  return eventPrefixFor(version ?? protocolVersion()) + name;
+}
+
 export function bindChannelState<TChannel extends Channel = Channel>(
   channel: TChannel,
   callbacks: BoundChannelCallbacks<TChannel>,
 ): () => void {
+  const succeededEvent = platformEvent(channel, "subscription_succeeded");
+  const errorEvent = platformEvent(channel, "subscription_error");
+  const memberAddedEvent = platformEvent(channel, "member_added");
+  const memberRemovedEvent = platformEvent(channel, "member_removed");
   const globalHandler = (eventName: string, data: any) => {
     callbacks.onEvent?.(eventName, data);
     callbacks.onStateChange(createChannelSnapshot(channel, eventName, data));
@@ -141,24 +155,24 @@ export function bindChannelState<TChannel extends Channel = Channel>(
   };
 
   channel.bind_global(globalHandler);
-  channel.bind(prefixedEvent("subscription_succeeded"), subscriptionSucceededHandler);
-  channel.bind(prefixedEvent("subscription_error"), subscriptionErrorHandler);
+  channel.bind(succeededEvent, subscriptionSucceededHandler);
+  channel.bind(errorEvent, subscriptionErrorHandler);
 
   if (isPresenceChannel(channel)) {
-    channel.bind(prefixedEvent("member_added"), memberAddedHandler);
-    channel.bind(prefixedEvent("member_removed"), memberRemovedHandler);
+    channel.bind(memberAddedEvent, memberAddedHandler);
+    channel.bind(memberRemovedEvent, memberRemovedHandler);
   }
 
   callbacks.onStateChange(createChannelSnapshot(channel));
 
   return () => {
     channel.unbind_global(globalHandler);
-    channel.unbind(prefixedEvent("subscription_succeeded"), subscriptionSucceededHandler);
-    channel.unbind(prefixedEvent("subscription_error"), subscriptionErrorHandler);
+    channel.unbind(succeededEvent, subscriptionSucceededHandler);
+    channel.unbind(errorEvent, subscriptionErrorHandler);
 
     if (isPresenceChannel(channel)) {
-      channel.unbind(prefixedEvent("member_added"), memberAddedHandler);
-      channel.unbind(prefixedEvent("member_removed"), memberRemovedHandler);
+      channel.unbind(memberAddedEvent, memberAddedHandler);
+      channel.unbind(memberRemovedEvent, memberRemovedHandler);
     }
   };
 }

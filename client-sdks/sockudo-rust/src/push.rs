@@ -267,6 +267,66 @@ pub struct PushPayload {
     /// Collapse key.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub collapse_key: Option<String>,
+    /// Subtitle.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub subtitle: Option<String>,
+    /// Large image URL (https).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub image: Option<String>,
+    /// Absolute badge count.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub badge: Option<u32>,
+    /// APNs `thread-id`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub thread_id: Option<String>,
+    /// APNs category, Android `click_action`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub category: Option<String>,
+    /// Android notification channel.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub channel_id: Option<String>,
+    /// Replaces a notification already showing with the same tag. Defaults to `collapse_key`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tag: Option<String>,
+    /// URL opened on tap.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    /// Delivery priority.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub priority: Option<PushPriority>,
+    /// Background update; a silent push when nothing is shown.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub content_available: Option<bool>,
+    /// APNs `mutable-content`; implied by `image`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mutable_content: Option<bool>,
+    /// APNs interruption level.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub interruption_level: Option<PushInterruptionLevel>,
+}
+
+/// Delivery priority of a notification.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PushPriority {
+    /// Deliver immediately.
+    High,
+    /// Deliver when convenient for the device.
+    Normal,
+}
+
+/// APNs `interruption-level`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum PushInterruptionLevel {
+    /// `passive`.
+    Passive,
+    /// `active`.
+    Active,
+    /// `time-sensitive`.
+    TimeSensitive,
+    /// `critical`.
+    Critical,
 }
 
 impl PushPayload {
@@ -804,6 +864,43 @@ mod tests {
                 "payload": {"title": "Hi", "body": "There"},
                 "sync": false
             })
+        );
+    }
+
+    #[test]
+    fn serializes_rich_payload_fields() {
+        let mut payload = PushPayload::notification("Hi", "There");
+        payload.subtitle = Some("Sub".into());
+        payload.image = Some("https://cdn.example.com/a.png".into());
+        payload.badge = Some(3);
+        payload.thread_id = Some("t1".into());
+        payload.category = Some("REPLY".into());
+        payload.channel_id = Some("orders".into());
+        payload.tag = Some("order-1".into());
+        payload.url = Some("https://example.com/o/1".into());
+        payload.priority = Some(PushPriority::High);
+        payload.content_available = Some(true);
+        payload.mutable_content = Some(false);
+        payload.interruption_level = Some(PushInterruptionLevel::TimeSensitive);
+        assert_eq!(
+            sonic_rs::to_value(&payload).unwrap(),
+            sonic_rs::json!({
+                "title": "Hi", "body": "There", "subtitle": "Sub",
+                "image": "https://cdn.example.com/a.png", "badge": 3, "threadId": "t1",
+                "category": "REPLY", "channelId": "orders", "tag": "order-1",
+                "url": "https://example.com/o/1", "priority": "high",
+                "contentAvailable": true, "mutableContent": false,
+                "interruptionLevel": "time-sensitive"
+            })
+        );
+        let normal = PushPayload {
+            priority: Some(PushPriority::Normal),
+            interruption_level: Some(PushInterruptionLevel::Passive),
+            ..PushPayload::default()
+        };
+        assert_eq!(
+            sonic_rs::to_value(&normal).unwrap(),
+            sonic_rs::json!({"priority": "normal", "interruptionLevel": "passive"})
         );
     }
 

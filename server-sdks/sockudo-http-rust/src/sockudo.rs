@@ -15,6 +15,19 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
+/// Response from [`Sockudo::terminate_channel_connections`].
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+pub struct TerminateChannelConnectionsResponse {
+    pub ok: bool,
+    pub closed_connections: u64,
+}
+
+/// Response from [`Sockudo::connection_count`].
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+pub struct ConnectionCountResponse {
+    pub connections: u64,
+}
+
 /// Main Sockudo client
 #[derive(Clone)]
 pub struct Sockudo {
@@ -221,6 +234,26 @@ impl Sockudo {
         util::validate_user_id(user_id)?;
         let path = format!("/users/{}/force_reconnect", user_id);
         self.post(&path, &json!({})).await
+    }
+
+    /// Closes every connection subscribed to a channel on every node, using close code 4009 so
+    /// Pusher clients do not reconnect automatically.
+    pub async fn terminate_channel_connections(
+        &self,
+        channel_name: &str,
+    ) -> Result<TerminateChannelConnectionsResponse> {
+        util::validate_channel(channel_name)?;
+        let path = format!("/channels/{}/terminate_connections", channel_name);
+        let response = self.post(&path, &json!({})).await?;
+        let body = response.text().await?;
+        sonic_rs::from_str::<TerminateChannelConnectionsResponse>(&body).map_err(SockudoError::Json)
+    }
+
+    /// Fetches the app's current connection count across the cluster.
+    pub async fn connection_count(&self) -> Result<ConnectionCountResponse> {
+        let response = self.get("/connections", None).await?;
+        let body = response.text().await?;
+        sonic_rs::from_str::<ConnectionCountResponse>(&body).map_err(SockudoError::Json)
     }
 
     /// Fetches durable history for a channel.
@@ -1037,6 +1070,103 @@ mod tests {
         let sockudo = Sockudo::new(config).unwrap();
         let result = sockudo.force_reconnect_user("user-charlie").await;
         assert!(result.is_ok());
+        server.join().unwrap();
+    }
+
+    #[tokio::test]
+    async fn test_terminate_channel_connections_requests_expected_path_and_decodes_response() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buffer = [0u8; 4096];
+            let mut received = Vec::new();
+            // Headers and the two-byte body can arrive in separate reads.
+            while !received.ends_with(b"\r\n\r\n{}") {
+                let read = stream.read(&mut buffer).unwrap();
+                assert!(
+                    read > 0,
+                    "connection closed before the request body arrived"
+                );
+                received.extend_from_slice(&buffer[..read]);
+            }
+            let request = String::from_utf8_lossy(&received);
+            assert!(request.contains("POST /apps/123/channels/private-room/terminate_connections"));
+            let body = r#"{"ok":true,"closed_connections":3}"#;
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            stream.write_all(response.as_bytes()).unwrap();
+        });
+
+        let config = Config::builder()
+            .app_id("123")
+            .key("key")
+            .secret("secret")
+            .host("127.0.0.1")
+            .port(addr.port())
+            .use_tls(false)
+            .build()
+            .unwrap();
+        let sockudo = Sockudo::new(config).unwrap();
+        let result = sockudo
+            .terminate_channel_connections("private-room")
+            .await
+            .unwrap();
+        assert_eq!(
+            result,
+            TerminateChannelConnectionsResponse {
+                ok: true,
+                closed_connections: 3
+            }
+        );
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn test_terminate_channel_connections_rejects_invalid_channel() {
+        let config = Config::new("123", "key", "secret");
+        let sockudo = Sockudo::new(config).unwrap();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let result = rt.block_on(sockudo.terminate_channel_connections("bad channel"));
+        assert!(result.is_err());
+    }
+
+    #[tokio::test]
+    async fn test_connection_count_requests_expected_path_and_decodes_response() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buffer = [0u8; 4096];
+            let read = stream.read(&mut buffer).unwrap();
+            let request = String::from_utf8_lossy(&buffer[..read]);
+            assert!(request.contains("GET /apps/123/connections?"));
+            let body = r#"{"connections":42}"#;
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            stream.write_all(response.as_bytes()).unwrap();
+        });
+
+        let config = Config::builder()
+            .app_id("123")
+            .key("key")
+            .secret("secret")
+            .host("127.0.0.1")
+            .port(addr.port())
+            .use_tls(false)
+            .build()
+            .unwrap();
+        let sockudo = Sockudo::new(config).unwrap();
+        let result = sockudo.connection_count().await.unwrap();
+        assert_eq!(result, ConnectionCountResponse { connections: 42 });
         server.join().unwrap();
     }
 

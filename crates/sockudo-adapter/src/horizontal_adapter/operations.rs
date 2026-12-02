@@ -158,6 +158,15 @@ impl HorizontalAdapter {
                     response.exists = true;
                 }
             }
+            RequestType::TerminateChannelConnections => {
+                if let Some(channel) = &request.channel {
+                    response.sockets_count = self
+                        .local_adapter
+                        .terminate_channel_connections(&request.app_id, channel)
+                        .await?;
+                    response.exists = true;
+                }
+            }
             RequestType::ChannelsWithSocketsCount => {
                 // Get channels with socket count from local adapter (returns HashMap now)
                 let channels = self
@@ -850,6 +859,11 @@ impl HorizontalAdapter {
 
                 RequestType::ForceReconnect => {
                     combined_response.exists = combined_response.exists || response.exists;
+                }
+
+                RequestType::TerminateChannelConnections => {
+                    combined_response.exists = combined_response.exists || response.exists;
+                    combined_response.sockets_count += response.sockets_count;
                 }
 
                 RequestType::ChannelsWithSocketsCount => {

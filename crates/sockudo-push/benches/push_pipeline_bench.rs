@@ -618,6 +618,7 @@ fn sample_payload() -> PushPayload {
         icon: None,
         sound: None,
         collapse_key: None,
+        ..Default::default()
     }
 }
 

@@ -1249,6 +1249,7 @@ fn batch(provider: PushProviderKind) -> DeliveryBatch {
                 icon: None,
                 sound: None,
                 collapse_key: Some("collapse".to_owned()),
+                ..Default::default()
             }),
             rendered_payload: None,
             attempt: 1,
@@ -1268,6 +1269,7 @@ fn parity_payload() -> PushPayload {
         icon: None,
         sound: None,
         collapse_key: Some("generic-collapse".to_owned()),
+        ..Default::default()
     }
 }
 
@@ -1387,4 +1389,157 @@ fn response(status: u16, body: Value) -> ProviderHttpResponse {
         headers: BTreeMap::new(),
         body: sonic_rs::to_vec(&body).unwrap(),
     }
+}
+
+fn apns_device_request_for(override_payload: Value, expires_at_ms: Option<u64>) -> DeliveryJob {
+    let mut job = batch(PushProviderKind::Apns).jobs.remove(0);
+    job.expires_at_ms = expires_at_ms;
+    job.rendered_payload = Some(Arc::new(
+        render_provider_payload(
+            PushProviderKind::Apns,
+            &job.payload,
+            &[ProviderOverridePayload {
+                provider: PushProviderKind::Apns,
+                payload: override_payload,
+            }],
+        )
+        .unwrap(),
+    ));
+    job
+}
+
+#[tokio::test]
+async fn apns_device_requests_use_push_type_topics_ids_and_expiry() {
+    let dispatcher = ApnsDispatcher::new(
+        "com.example.app",
+        cached_static_token("access-token", now_ms() + 600_000),
+        MockHttpClient::with_responses(vec![]),
+    );
+
+    let generic = batch(PushProviderKind::Apns).jobs.remove(0);
+    let request = dispatcher.build_request(&generic).await.unwrap();
+    assert_eq!(request.headers["apns-topic"], "com.example.app");
+    assert_eq!(request.headers["apns-push-type"], "alert");
+    assert_eq!(
+        request.headers["apns-id"].len(),
+        36,
+        "retries reuse a stable apns-id"
+    );
+
+    let voip = apns_device_request_for(
+        json!({"headers": {"apns-push-type": "voip"}, "aps": {}, "callId": "c-1"}),
+        Some(1_900_000_000_000),
+    );
+    let request = dispatcher.build_request(&voip).await.unwrap();
+    assert_eq!(request.headers["apns-topic"], "com.example.app.voip");
+    assert_eq!(request.headers["apns-expiration"], "1900000000");
+    let body: Value = sonic_rs::from_slice(&request.body).unwrap();
+    assert_eq!(body["callId"], "c-1", "custom keys stay next to aps");
+    assert!(body.get("headers").is_none());
+
+    for (push_type, topic) in [
+        ("location", "com.example.app.location-query"),
+        ("pushtotalk", "com.example.app.voip-ptt"),
+        ("widgets", "com.example.app.push-type.widgets"),
+        ("controls", "com.example.app.push-type.controls"),
+        ("accessory", "com.example.app.push-type.accessory"),
+        ("complication", "com.example.app.complication"),
+        ("fileprovider", "com.example.app.pushkit.fileprovider"),
+    ] {
+        let job = apns_device_request_for(
+            json!({"headers": {"apns-push-type": push_type, "apns-priority": "5"}, "aps": {}}),
+            None,
+        );
+        let request = dispatcher.build_request(&job).await.unwrap();
+        assert_eq!(request.headers["apns-topic"], topic, "{push_type}");
+    }
+
+    let low_power = apns_device_request_for(
+        json!({
+            "headers": {
+                "apns-push-type": "background",
+                "apns-priority": "1",
+                "apns-id": "123e4567-e89b-12d3-a456-426614174000"
+            },
+            "aps": {"content-available": 1}
+        }),
+        None,
+    );
+    let request = dispatcher.build_request(&low_power).await.unwrap();
+    assert_eq!(request.headers["apns-priority"], "1");
+    assert_eq!(
+        request.headers["apns-id"],
+        "123e4567-e89b-12d3-a456-426614174000"
+    );
+
+    let urgent_background = apns_device_request_for(
+        json!({"headers": {"apns-push-type": "background", "apns-priority": "10"}, "aps": {}}),
+        None,
+    );
+    assert!(dispatcher.build_request(&urgent_background).await.is_err());
+
+    let foreign_topic = apns_device_request_for(
+        json!({"headers": {"apns-topic": "com.other.app"}, "aps": {}}),
+        None,
+    );
+    assert!(dispatcher.build_request(&foreign_topic).await.is_err());
+
+    let mdm_without_topic = apns_device_request_for(
+        json!({"headers": {"apns-push-type": "mdm"}, "aps": {}}),
+        None,
+    );
+    assert!(dispatcher.build_request(&mdm_without_topic).await.is_err());
+}
+
+#[tokio::test]
+async fn web_push_requests_keep_headers_out_of_the_message_and_hash_long_topics() {
+    let dispatcher = WebPushDispatcher::new(
+        "https://updates.push.services.mozilla.com",
+        cached_static_token("access-token", now_ms() + 600_000),
+        Arc::new(PassthroughWebPushCrypto),
+        MockHttpClient::with_responses(vec![]),
+    );
+    let mut job = batch(PushProviderKind::WebPush).jobs.remove(0);
+    let mut payload = (*job.payload).clone();
+    payload.collapse_key = Some("messages:conversation-42".to_owned());
+    job.payload = Arc::new(payload);
+    job.expires_at_ms = Some(now_ms() + 3_600_000);
+
+    let request = dispatcher.build_request(&job).await.unwrap();
+    let topic = &request.headers["topic"];
+    assert_eq!(topic.len(), 32);
+    assert!(topic.bytes().all(|byte| byte.is_ascii_alphanumeric()));
+    let ttl: u64 = request.headers["ttl"].parse().unwrap();
+    assert!((3_590..=3_600).contains(&ttl), "ttl follows expiresAt");
+    let body: Value = sonic_rs::from_slice(&request.body).unwrap();
+    assert!(body.get("headers").is_none());
+    assert_eq!(body["notification"]["tag"], "messages:conversation-42");
+}
+
+#[tokio::test]
+async fn fcm_requests_carry_expiry_as_android_ttl() {
+    let dispatcher = FcmDispatcher::new(
+        "project-1",
+        cached_static_token("access-token", now_ms() + 600_000),
+        MockHttpClient::with_responses(vec![]),
+    );
+    let mut job = batch(PushProviderKind::Fcm).jobs.remove(0);
+    job.expires_at_ms = Some(now_ms() + 86_400_000);
+    let request = dispatcher.build_request(&job).await.unwrap();
+    let body: Value = sonic_rs::from_slice(&request.body).unwrap();
+    let ttl = body["message"]["android"]["ttl"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(ttl.ends_with('s'));
+    let seconds: u64 = ttl.trim_end_matches('s').parse().unwrap();
+    assert!((86_390..=86_400).contains(&seconds));
+
+    job.expires_at_ms = Some(now_ms() + 30 * 86_400_000);
+    let request = dispatcher.build_request(&job).await.unwrap();
+    let body: Value = sonic_rs::from_slice(&request.body).unwrap();
+    assert_eq!(
+        body["message"]["android"]["ttl"], "2419200s",
+        "FCM rejects a ttl above 28 days, so it is capped"
+    );
 }

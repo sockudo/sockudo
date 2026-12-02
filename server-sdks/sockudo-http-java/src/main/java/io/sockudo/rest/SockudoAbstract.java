@@ -737,6 +737,32 @@ public abstract class SockudoAbstract<T> {
         return post(path, "{}");
     }
 
+    /**
+     * Terminate every connection subscribed to a channel, on every node.
+     * <p>
+     * Sockudo closes the connections with code {@code 4009}, so Pusher clients do not reconnect
+     * automatically. The response body is {@code {"ok": true, "closed_connections": <int>}}.
+     *
+     * @param channelName the channel whose subscribers should be disconnected
+     * @return a {@link Result} object encapsulating the success state and response to the request
+     */
+    public T terminateChannelConnections(final String channelName) {
+        Prerequisites.nonEmpty("channelName", channelName);
+        Prerequisites.isValidChannel(channelName);
+        return post("/channels/" + channelName + "/terminate_connections", "{}");
+    }
+
+    /**
+     * Fetch the app's current connection count across the cluster.
+     * <p>
+     * The response body is {@code {"connections": <int>}}.
+     *
+     * @return a {@link Result} object encapsulating the success state and response to the request
+     */
+    public T getConnectionCount() {
+        return get("/connections");
+    }
+
     protected abstract T doGet(final URI uri);
 
     protected T doGet(final URI uri, final Map<String, String> headers) {

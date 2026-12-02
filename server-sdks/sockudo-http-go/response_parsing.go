@@ -144,6 +144,33 @@ func unmarshalledChannel(response []byte, name string) (*Channel, error) {
 	return channel, nil
 }
 
+// TerminateChannelConnectionsResponse is returned by TerminateChannelConnections.
+type TerminateChannelConnectionsResponse struct {
+	Ok                bool `json:"ok"`
+	ClosedConnections int  `json:"closed_connections"`
+}
+
+// ConnectionCountResponse is returned by ConnectionCount.
+type ConnectionCountResponse struct {
+	Connections int `json:"connections"`
+}
+
+func unmarshalledTerminateChannelConnections(response []byte) (*TerminateChannelConnectionsResponse, error) {
+	result := &TerminateChannelConnectionsResponse{}
+	if err := json.Unmarshal(response, result); err != nil {
+		return nil, err
+	}
+	return result, nil
+}
+
+func unmarshalledConnectionCount(response []byte) (*ConnectionCountResponse, error) {
+	result := &ConnectionCountResponse{}
+	if err := json.Unmarshal(response, result); err != nil {
+		return nil, err
+	}
+	return result, nil
+}
+
 func unmarshalledChannelUsers(response []byte) (*Users, error) {
 	users := &Users{}
 	err := json.Unmarshal(response, users)

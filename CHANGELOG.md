@@ -2,6 +2,48 @@
 
 ## Unreleased
 
+Protocol V1 Pusher compatibility is unchanged. Upgrade note: the new cluster request type
+`TerminateChannelConnections` is unknown to 5.3.0 nodes, so call channel termination only after
+every node runs this release.
+
+### Added
+
+- `POST /apps/{appId}/channels/{channelName}/terminate_connections` closes every connection
+  subscribed to a channel, on every node, with `4009`, and returns `closed_connections`. It cuts off
+  a revoked session whose socket is tied to a per-session channel rather than a signed-in user.
+- `GET /apps/{appId}/connections` returns `{"connections": n}` for the app across the cluster, the
+  same route and shape as Laravel Reverb.
+- Push payloads take `subtitle`, `image`, `badge`, `threadId`, `category`, `channelId`, `tag`,
+  `url`, `priority`, `contentAvailable`, `mutableContent` and `interruptionLevel`, mapped to each
+  provider without an override. `contentAvailable` with nothing to show sends a silent push (APNs
+  `background` at priority 5, data-only FCM/HMS). A `url` with a title adds Declarative Web Push
+  (`web_push: 8030`, `navigate`).
+- A publish's `expiresAtMs` is sent as each provider's time to live: `apns-expiration`,
+  FCM/HMS `android.ttl` and the Web Push `TTL` header, capped at 28 days for FCM and Web Push and
+  15 days for HMS.
+- APNs overrides accept the `location`, `pushtotalk`, `widgets`, `controls` and `accessory` push
+  types, and `apns-priority: 1`.
+
+### Fixed
+
+- APNs device pushes derive `apns-topic` from the push type (`.voip`, `.complication`,
+  `.pushkit.fileprovider`, `.push-type.widgets`, ...). `voip`, `complication` and `fileprovider`
+  overrides previously went out with the bare bundle ID and were rejected by Apple. An
+  `apns-topic` header is honored when it belongs to the configured bundle ID.
+- APNs device pushes send an `apns-id` that stays the same across retries of one publish to one
+  device (or the caller's canonical UUID), so Apple can drop duplicates.
+- APNs requests keep custom top-level keys next to `aps` instead of dropping everything but `aps`
+  and `data`.
+- Android notifications with a `collapseKey` set `android.notification.tag`, so a newer
+  notification replaces the one showing instead of stacking. `android.collapse_key` alone only
+  collapses messages queued while the device is offline.
+- FCM `data` values that are not strings are sent as JSON text; FCM rejected them before. HMS `data`
+  is sent as the JSON string HMS expects.
+- The generic `icon` URL is no longer sent as Android's `notification.icon`, which takes a drawable
+  resource name.
+- Web Push collapse keys longer than 32 characters or outside the URL-safe alphabet are hashed into
+  a valid `Topic` header, and the `headers` object is no longer included in the encrypted message.
+
 ## [5.3.0] - 2026-12-01
 
 Protocol V1 Pusher compatibility is unchanged. This release fixes four security advisories

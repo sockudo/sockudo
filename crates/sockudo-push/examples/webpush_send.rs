@@ -78,6 +78,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 icon: None,
                 sound: None,
                 collapse_key: Some(collapse_key),
+                ..Default::default()
             }),
             rendered_payload: None,
             attempt: 1,

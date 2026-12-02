@@ -39,7 +39,7 @@ extern crate zeroize;
 pub use channel::{Channel, ChannelName, ChannelType};
 pub use config::{Config, ConfigBuilder};
 pub use errors::{RequestError, SockudoError, WebhookError};
-pub use sockudo::Sockudo;
+pub use sockudo::{ConnectionCountResponse, Sockudo, TerminateChannelConnectionsResponse};
 pub use token::Token;
 pub use webhook::{Webhook, WebhookEvent};
 

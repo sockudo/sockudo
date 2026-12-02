@@ -1,12 +1,13 @@
 use super::SockudoServer;
 use crate::http_handler::{
-    accept_traffic, app_health, append_message, batch_events, channel, channel_history,
-    channel_history_purge, channel_history_reset, channel_history_state, channel_message,
-    channel_message_annotations, channel_message_versions, channel_presence_history,
-    channel_presence_history_reset, channel_presence_history_snapshot,
+    accept_traffic, app_connections, app_health, append_message, batch_events, channel,
+    channel_history, channel_history_purge, channel_history_reset, channel_history_state,
+    channel_message, channel_message_annotations, channel_message_versions,
+    channel_presence_history, channel_presence_history_reset, channel_presence_history_snapshot,
     channel_presence_history_state, channel_users, channels, delete_annotation, delete_message,
     events, fallback_404, force_reconnect_user, live, metrics, operator_stats, publish_annotation,
-    ready, revoke_capability_tokens, stats, terminate_user_connections, up, update_message, usage,
+    ready, revoke_capability_tokens, stats, terminate_channel_connections,
+    terminate_user_connections, up, update_message, usage,
 };
 use crate::middleware::{AppApiRateLimiter, pusher_api_auth_middleware};
 #[cfg(feature = "push")]
@@ -412,6 +413,22 @@ impl SockudoServer {
                 .route(
                     "/apps/{appId}/channels/{channelName}/users",
                     get(channel_users).route_layer(axum_middleware::from_fn_with_state(
+                        self.handler.clone(),
+                        pusher_api_auth_middleware,
+                    )),
+                )
+                .route(
+                    "/apps/{appId}/channels/{channelName}/terminate_connections",
+                    post(terminate_channel_connections).route_layer(
+                        axum_middleware::from_fn_with_state(
+                            self.handler.clone(),
+                            pusher_api_auth_middleware,
+                        ),
+                    ),
+                )
+                .route(
+                    "/apps/{appId}/connections",
+                    get(app_connections).route_layer(axum_middleware::from_fn_with_state(
                         self.handler.clone(),
                         pusher_api_auth_middleware,
                     )),

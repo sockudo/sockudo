@@ -166,6 +166,7 @@ impl PushRulePayloadMapping {
             icon: None,
             sound: None,
             collapse_key: None,
+            ..Default::default()
         };
         payload
             .validate()

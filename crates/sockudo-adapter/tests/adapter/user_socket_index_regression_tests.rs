@@ -243,3 +243,35 @@ async fn force_reconnect_closes_live_socket() {
         "force_reconnect_user_connections must preserve its exact close payload"
     );
 }
+
+#[tokio::test]
+async fn terminate_channel_connections_closes_only_subscribed_sockets() {
+    let namespace = Namespace::new("test-app".to_string());
+
+    let (subscribed_writer, mut subscribed_client) = create_ws_pair().await;
+    let subscribed_id = SocketId::new();
+    insert_live_socket(&namespace, subscribed_id, subscribed_writer, "alice");
+    namespace.add_channel_to_socket("private-session.revoked", &subscribed_id);
+
+    let (other_writer, _other_client) = create_ws_pair().await;
+    let other_id = SocketId::new();
+    insert_live_socket(&namespace, other_id, other_writer, "alice");
+    namespace.add_channel_to_socket("private-session.current", &other_id);
+
+    let closed = namespace
+        .terminate_channel_connections("private-session.revoked")
+        .await;
+
+    assert_eq!(closed, 1, "only the subscribed socket is closed");
+    assert_eq!(
+        wait_for_close_frame(&mut subscribed_client).await,
+        Some((4009, "You got disconnected by the app.".to_string())),
+        "channel termination uses the same close payload as user termination"
+    );
+    assert_eq!(
+        namespace
+            .terminate_channel_connections("private-session.missing")
+            .await,
+        0
+    );
+}

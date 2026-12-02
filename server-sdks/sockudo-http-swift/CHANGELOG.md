@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- Add typed `terminateChannelConnections(for:)`, which closes every connection subscribed to a channel (close code `4009`) and returns a `TerminateChannelConnectionsResponse`.
+- Add typed `connectionCount`, which returns the app's current connection count across the cluster as a `ConnectionCountResponse`.
+
 ## 2.2.0 - 2026-08-17
 
 ### Added

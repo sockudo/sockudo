@@ -1062,6 +1062,12 @@ class Sockudo(_BaseSockudo):
             self._path(f"/users/{quote(user_id, safe='')}/force_reconnect"), {}
         )
 
+    def terminate_channel_connections(self, channel: str) -> Result:
+        return self._post(self._channel_path(channel, "/terminate_connections"), {})
+
+    def get_connection_count(self) -> Result:
+        return self.get("/connections")
+
     def activate_device(
         self, device: Mapping[str, Any], rotate_device_identity_token: bool = False
     ) -> Result:
@@ -1582,6 +1588,14 @@ class AsyncSockudo(_BaseSockudo):
         return await self._post(
             self._path(f"/users/{quote(user_id, safe='')}/force_reconnect"), {}
         )
+
+    async def terminate_channel_connections(self, channel: str) -> Result:
+        return await self._post(
+            self._channel_path(channel, "/terminate_connections"), {}
+        )
+
+    async def get_connection_count(self) -> Result:
+        return await self.get("/connections")
 
     async def activate_device(
         self, device: Mapping[str, Any], rotate_device_identity_token: bool = False

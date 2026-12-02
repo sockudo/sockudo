@@ -51,7 +51,7 @@ export default class Dispatcher {
 
   emit(eventName: string, data?: any, metadata?: Metadata): Dispatcher {
     for (let i = 0; i < this.global_callbacks.length; i++) {
-      this.global_callbacks[i](eventName, data);
+      this.global_callbacks[i](eventName, data, metadata);
     }
 
     const callbacks = this.callbacks.get(eventName);

@@ -163,6 +163,7 @@ impl RealPushHarness {
                     icon: None,
                     sound: None,
                     collapse_key: None,
+                    ..Default::default()
                 },
                 provider_overrides: vec![],
                 not_before_ms: None,

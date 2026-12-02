@@ -1,5 +1,29 @@
 # Changelog
 
+## [2.4.0] - 2026-12-02
+
+### Added
+
+* `@sockudo/client/echo`: `SockudoConnector`, a Laravel Echo connector that speaks Protocol V2 by
+  default, with versioned-message projections (`listenForVersions`), annotations, history,
+  recovery callbacks, per-channel subscription options, and capability-token requests that carry
+  Echo's CSRF and bearer headers. `laravel-echo` is an optional peer dependency.
+* channel listeners receive Protocol V2 envelope metadata (`message_id`, `stream_id`, `serial`,
+  `extras`, `tags`) as their second argument, including on encrypted channels, and `bind_global`
+  callbacks receive it as a third argument
+* `Sockudo#protocolVersion`, the protocol version the client negotiates
+* typed push notification fields: `subtitle`, `image`, `badge`, `threadId`, `category`,
+  `channelId`, `tag`, `url`, `priority`, `contentAvailable`, `mutableContent`, and
+  `interruptionLevel`
+
+### Fixed
+
+* React hooks and Vue composables now fire `onSubscriptionSucceeded`, `onSubscriptionError`,
+  `onMemberAdded`, and `onMemberRemoved` for Protocol V2 clients. The `@sockudo/client/react` and
+  `@sockudo/client/vue` bundles carried their own copy of the event-prefix state, which stayed on
+  `pusher:`, so they bound `pusher:` events while V2 clients emit `sockudo:` events. They now read
+  the protocol version from the client.
+
 ## [2.3.0] - 2026-11-27
 
 ### Added

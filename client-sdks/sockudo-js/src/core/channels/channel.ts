@@ -3,7 +3,7 @@ import * as Errors from "../errors";
 import Logger from "../logger";
 import Sockudo from "../sockudo";
 import { SockudoEvent } from "../connection/protocol/message-types";
-import Metadata from "./metadata";
+import Metadata, { envelopeMetadata } from "./metadata";
 import UrlStore from "../utils/url_store";
 import { ChannelAuthorizationData, ChannelAuthorizationCallback } from "../auth/options";
 import { HTTPAuthError } from "../errors";
@@ -398,9 +398,8 @@ export default class Channel extends EventsDispatcher {
       Logger.debug(`Ignoring unknown internal event '${eventName}' on channel '${this.name}'`);
       const metadata: Metadata = {};
       this.emit(eventName, data, metadata);
-    } else if (!isInternalEvent(eventName)) {
-      const metadata: Metadata = {};
-      this.emit(eventName, data, metadata);
+    } else {
+      this.emit(eventName, data, envelopeMetadata(event));
     }
   }
 

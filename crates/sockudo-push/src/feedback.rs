@@ -1138,6 +1138,7 @@ mod tests {
                     icon: None,
                     sound: None,
                     collapse_key: None,
+                    ..Default::default()
                 }),
                 rendered_payload: None,
                 attempt: 1,

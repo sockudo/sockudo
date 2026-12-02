@@ -140,6 +140,29 @@ describe("Sockudo", function () {
     });
   });
 
+  describe("#getConnectionCount", function () {
+    it("should call the connections endpoint and decode the count", function (done) {
+      nock("http://localhost")
+        .filteringPath(function (path) {
+          return path
+            .replace(/auth_timestamp=[0-9]+/, "auth_timestamp=X")
+            .replace(/auth_signature=[0-9a-f]{64}/, "auth_signature=Y");
+        })
+        .get(
+          "/apps/999/connections?auth_key=111111&auth_timestamp=X&auth_version=1.0&auth_signature=Y",
+        )
+        .reply(200, { connections: 42 });
+
+      sockudo
+        .getConnectionCount()
+        .then((body) => {
+          expect(body).to.eql({ connections: 42 });
+          done();
+        })
+        .catch(done);
+    });
+  });
+
   describe("#channelHistory", function () {
     it("should call the channel history endpoint with expected query params", function (done) {
       nock("http://localhost")

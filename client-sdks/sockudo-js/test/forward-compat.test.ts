@@ -94,10 +94,14 @@ describe("forward-compatible realtime fixture replay", () => {
       undefined,
       "ai-output",
     ]);
-    expect(global).toHaveBeenCalledWith("sockudo:future_event", {
-      known: true,
-      futureObject: { nested: "ignored" },
-    });
+    expect(global).toHaveBeenCalledWith(
+      "sockudo:future_event",
+      {
+        known: true,
+        futureObject: { nested: "ignored" },
+      },
+      expect.any(Object),
+    );
   });
 
   it("preserves extras.ai and safe serials across decode boundaries", () => {
@@ -197,10 +201,14 @@ describe("forward-compatible realtime fixture replay", () => {
       data: { user_info: { malformed: true } },
     } as any);
 
-    expect(internal).toHaveBeenCalledWith("sockudo_internal:presence_update", {
-      user_id: "user-1",
-      user_info: { role: "writer" },
-    });
+    expect(internal).toHaveBeenCalledWith(
+      "sockudo_internal:presence_update",
+      {
+        user_id: "user-1",
+        user_info: { role: "writer" },
+      },
+      {},
+    );
     expect(channel.members.count).toBe(1);
     expect(channel.members.get("user-1")).toEqual({
       id: "user-1",

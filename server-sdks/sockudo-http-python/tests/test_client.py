@@ -708,6 +708,76 @@ async def test_async_operator_controls_match_sync_surface():
     await sockudo.close()
 
 
+def test_terminate_channel_connections_posts_empty_body_to_channel_path():
+    seen = {}
+
+    def handler(request):
+        seen["method"] = request.method
+        seen["raw_path"] = request.url.raw_path.decode().split("?")[0]
+        seen["body"] = json.loads(request.content.decode())
+        return httpx.Response(200, json={"ok": True, "closed_connections": 3})
+
+    sockudo = make_client(handler)
+    result = sockudo.terminate_channel_connections("private-room:1")
+
+    assert result.ok
+    assert json.loads(result.message) == {"ok": True, "closed_connections": 3}
+    assert seen["method"] == "POST"
+    assert (
+        seen["raw_path"]
+        == "/apps/app-id/channels/private-room%3A1/terminate_connections"
+    )
+    assert seen["body"] == {}
+    sockudo.close()
+
+
+def test_get_connection_count_gets_connections_path():
+    seen = {}
+
+    def handler(request):
+        seen["method"] = request.method
+        seen["path"] = request.url.path
+        return httpx.Response(200, json={"connections": 42})
+
+    sockudo = make_client(handler)
+    result = sockudo.get_connection_count()
+
+    assert result.ok
+    assert json.loads(result.message) == {"connections": 42}
+    assert seen["method"] == "GET"
+    assert seen["path"] == "/apps/app-id/connections"
+    sockudo.close()
+
+
+@pytest.mark.asyncio
+async def test_async_channel_connection_helpers():
+    seen = []
+
+    async def handler(request):
+        seen.append((request.method, request.url.path))
+        if request.url.path.endswith("/connections"):
+            return httpx.Response(200, json={"connections": 42})
+        return httpx.Response(200, json={"ok": True, "closed_connections": 3})
+
+    transport = httpx.MockTransport(handler)
+    http_client = httpx.AsyncClient(transport=transport)
+    sockudo = AsyncSockudo(
+        "app-id",
+        "key",
+        "secret",
+        options=SockudoOptions(max_retries=1),
+        client=http_client,
+    )
+
+    assert (await sockudo.terminate_channel_connections("private-room")).ok
+    assert (await sockudo.get_connection_count()).ok
+    assert seen == [
+        ("POST", "/apps/app-id/channels/private-room/terminate_connections"),
+        ("GET", "/apps/app-id/connections"),
+    ]
+    await sockudo.close()
+
+
 def test_force_reconnect_user_posts_to_correct_path():
     seen = {}
 

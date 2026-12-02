@@ -4320,6 +4320,7 @@ fn realtime_delivery_id_is_retry_stable_and_wire_bounded() {
             icon: None,
             sound: None,
             collapse_key: None,
+            ..Default::default()
         }),
         rendered_payload: None,
         attempt: 1,

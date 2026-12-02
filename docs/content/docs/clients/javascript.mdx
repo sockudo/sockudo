@@ -168,6 +168,17 @@ channel.bind("order.created", onOrder);
 channel.bind_global((eventName, data) => console.log(eventName, data));
 ```
 
+On Protocol V2, each callback also receives the delivery's envelope metadata: the second argument
+of `bind` callbacks and the third of `bind_global` callbacks. It carries `message_id`, `stream_id`,
+`serial`, `extras`, and `tags` when the server sent them, plus `user_id` for client events on
+presence channels. Protocol V1 deliveries carry only `user_id`.
+
+```ts title="orders.ts"
+channel.bind("order.created", (order, meta) => {
+  console.log(meta.serial, meta.message_id, meta.extras?.headers);
+});
+```
+
 ### Subscription state
 
 A connected socket can still have a pending or unauthorized channel. Gate channel-dependent UI on
@@ -672,6 +683,45 @@ createApp(Orders).use(createSockudoPlugin(client)).mount("#app");
 
 Vue exports: `createSockudoPlugin`, `provideSockudo`, `useSockudo`, `useSockudoEvent`,
 `useChannel`, and `usePresenceChannel`.
+
+### Laravel Echo
+
+`@sockudo/client/echo` exports `SockudoConnector`, a Laravel Echo connector that speaks Protocol V2
+by default. Pass the class as Echo's `broadcaster`; `laravel-echo` 2.x is an optional peer
+dependency.
+
+```ts title="resources/js/echo.ts"
+import Echo from "laravel-echo";
+import { SockudoConnector } from "@sockudo/client/echo";
+
+const echo = new Echo({
+  broadcaster: SockudoConnector,
+  key: "app-key",
+  wsHost: "127.0.0.1",
+  wsPort: 6001,
+  forceTLS: false,
+  connectionRecovery: true,
+  subscriptionOptions: { "private-orders.1": { rewind: 20 } },
+});
+
+echo
+  .private("orders.1")
+  .listen("OrderUpdated", (event, meta) => console.log(event, meta.serial))
+  .listenForVersions((state) => console.log(state.messageSerial, state.data));
+
+echo.connector.onResumed((data) => console.log("recovered", data.recovered));
+```
+
+The connector maps Echo's `authEndpoint`, `auth.headers`, `userAuthentication`, `csrfToken`, and
+`bearerToken` onto the client's `channelAuthorization` and `userAuthentication`, passes every other
+option to the Sockudo client, and sends `authUrl` capability-token requests with the same headers.
+Channels add `listenForVersions`, `listenForAnnotations`, `listenForSummaries`, `history`,
+`getMessage`, `getMessageVersions`, `publishAnnotation`, `deleteAnnotation`, `listAnnotations`,
+`subscriptionCount`, and `recoveryPosition`; presence channels add `presenceHistory` and
+`presenceSnapshot`. The connector adds `onResumed`, `onResumeFailed`, `onRewindComplete`,
+`getRecoveryPositions`, and `setRecoveryPositions`. For encrypted channels pass
+`Sockudo` from `@sockudo/client/with-encryption` and call
+`echo.connector.encryptedPrivateChannel(name)`. See the [Laravel guide](/docs/server-sdks/laravel#connect-laravel-echo).
 
 ## Connection lifecycle and reconnection
 

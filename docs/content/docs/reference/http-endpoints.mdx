@@ -77,6 +77,8 @@ Trusted backends publish events and manage connections through these routes. All
 | `POST` | `/apps/{appId}/revocations` | Signed app API | Revoke Protocol V2 capability tokens by `jti`, `client_id`, or both. Matching local sockets receive `sockudo:token_expired` and close. |
 | `POST` | `/apps/{appId}/users/{userId}/terminate_connections` | Signed app API | Disconnect every active socket for the supplied user ID. |
 | `POST` | `/apps/{appId}/users/{userId}/force_reconnect` | Signed app API | Close every active socket for the supplied user ID with code `4200`, prompting clients to reconnect. |
+| `POST` | `/apps/{appId}/channels/{channelName}/terminate_connections` | Signed app API | Close every connection subscribed to the channel, on every node, with code `4009`. Returns `closed_connections`. |
+| `GET` | `/apps/{appId}/connections` | Signed app API | The app's connection count across the cluster, as `{"connections": n}` (Laravel Reverb-compatible). |
 
 A single-event publish body:
 

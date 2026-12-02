@@ -146,6 +146,9 @@ pub trait NoopConnectionManager: Send + Sync {
     async fn force_reconnect_user(&self, _app_id: &str, _user_id: &str) -> Result<()> {
         Ok(())
     }
+    async fn terminate_channel_connections(&self, _app_id: &str, _channel: &str) -> Result<usize> {
+        Ok(0)
+    }
     async fn add_user(&self, _ws: WebSocketRef) -> Result<()> {
         Ok(())
     }
@@ -430,6 +433,16 @@ macro_rules! delegate_connection_manager {
             ) -> sockudo_core::error::Result<()> {
                 $crate::test_support::NoopConnectionManager::force_reconnect_user(
                     self, app_id, user_id,
+                )
+                .await
+            }
+            async fn terminate_channel_connections(
+                &self,
+                app_id: &str,
+                channel: &str,
+            ) -> sockudo_core::error::Result<usize> {
+                $crate::test_support::NoopConnectionManager::terminate_channel_connections(
+                    self, app_id, channel,
                 )
                 .await
             }

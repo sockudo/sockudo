@@ -280,6 +280,9 @@ pub trait ConnectionManager: Send + Sync {
     }
     async fn terminate_user_connections(&self, app_id: &str, user_id: &str) -> Result<()>;
     async fn force_reconnect_user(&self, app_id: &str, user_id: &str) -> Result<()>;
+    /// Closes every connection subscribed to `channel` across the cluster and returns how
+    /// many were closed. Nodes that do not answer in time are not counted.
+    async fn terminate_channel_connections(&self, app_id: &str, channel: &str) -> Result<usize>;
     async fn add_user(&self, ws: WebSocketRef) -> Result<()>;
     async fn remove_user(&self, ws: WebSocketRef) -> Result<()>;
     async fn remove_user_socket(

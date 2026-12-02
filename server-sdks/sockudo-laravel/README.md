@@ -83,27 +83,62 @@ Broadcast::channel('orders.{order}', function ($user, $order) {
 
 ## Configure Laravel Echo
 
-Protocol V1 remains compatible with Laravel Echo's Pusher connector:
+Use the Protocol V2 connector from `@sockudo/client`:
+
+```bash
+npm install laravel-echo @sockudo/client
+```
 
 ```js
 import Echo from 'laravel-echo';
-import Pusher from 'pusher-js';
-
-window.Pusher = Pusher;
+import { SockudoConnector } from '@sockudo/client/echo';
 
 window.Echo = new Echo({
-    broadcaster: 'pusher',
+    broadcaster: SockudoConnector,
     key: import.meta.env.VITE_SOCKUDO_APP_KEY,
     wsHost: import.meta.env.VITE_SOCKUDO_HOST,
     wsPort: Number(import.meta.env.VITE_SOCKUDO_PORT ?? 6001),
     wssPort: Number(import.meta.env.VITE_SOCKUDO_PORT ?? 443),
     forceTLS: (import.meta.env.VITE_SOCKUDO_SCHEME ?? 'https') === 'https',
-    enabledTransports: ['ws', 'wss'],
+    connectionRecovery: true,
 });
 ```
 
 Private and presence subscriptions still authorize through Laravel's
-`/broadcasting/auth` route. Do not expose the app secret to JavaScript.
+`/broadcasting/auth` route. Do not expose the app secret to JavaScript. Echo's
+Pusher connector with `pusher-js` keeps working for Protocol V1.
+
+## Protocol V2 publish metadata
+
+```php
+use Sockudo\Laravel\Broadcasting\InteractsWithSockudo;
+
+final class OrderUpdated implements ShouldBroadcast
+{
+    use InteractsWithSockets, InteractsWithSockudo;
+
+    public function __construct(public string $orderId, int $version)
+    {
+        $this->withSockudoTags(['region' => 'eu'])
+            ->withSockudoIdempotencyKey("order.updated:{$orderId}:v{$version}");
+    }
+}
+```
+
+Events that define `broadcastWith()` return `$this->sockudoPayload([...])`.
+
+## Capability tokens
+
+```php
+Sockudo::capabilitiesUsing(fn ($user, $request) => [
+    "private-App.Models.User.{$user->id}" => ['subscribe'],
+]);
+
+Route::post('/sockudo/token', \Sockudo\Laravel\Http\CapabilityTokenController::class)
+    ->middleware('auth');
+```
+
+Point Echo's `authUrl` option at the route.
 
 ## Use native Sockudo APIs
 
@@ -128,7 +163,16 @@ $publish = Sockudo::publishPush([
     'payload' => ['title' => 'Order updated'],
     'publishId' => 'order-updated:ord-123:v4',
 ]);
+
+// Close every connection subscribed to a channel, on every node (close code 4009).
+$closed = Sockudo::terminateChannelConnections('private-orders')->closed_connections;
+
+// The app's current connection count across the cluster.
+$connections = Sockudo::getConnectionCount()->connections;
 ```
+
+`terminateChannelConnections` and `getConnectionCount` require a `sockudo/sockudo-php-server`
+release that includes them.
 
 Apple Live Activity broadcast channels are available through
 `createApnsLiveActivityChannel`, `getApnsLiveActivityChannel`,

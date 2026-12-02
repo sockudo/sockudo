@@ -365,6 +365,26 @@ Close all active connections for a user with code `4200`, prompting clients to r
 var result = await sockudo.ForceReconnectUserAsync("user-123");
 ```
 
+## Channel connection management
+
+### Terminate Channel Connections
+
+Close every connection subscribed to a channel on every node. Sockudo uses close code `4009`, so Pusher clients do not reconnect automatically:
+
+```csharp
+var result = await sockudo.TerminateChannelConnectionsAsync("private-room");
+Console.WriteLine(result.Data.ClosedConnections);
+```
+
+### Connection Count
+
+Get the app's current connection count across the cluster (Laravel Reverb-compatible `GET /apps/{appId}/connections`):
+
+```csharp
+var result = await sockudo.GetConnectionCountAsync();
+Console.WriteLine(result.Data.Connections);
+```
+
 ## Apple Live Activities
 
 Use `PublishPushAsync<T>` with anonymous objects or records for direct-token and broadcast

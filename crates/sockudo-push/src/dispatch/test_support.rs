@@ -83,6 +83,7 @@ pub(crate) fn batch(provider: PushProviderKind) -> DeliveryBatch {
                 icon: None,
                 sound: None,
                 collapse_key: Some("collapse".to_owned()),
+                ..Default::default()
             }),
             rendered_payload: None,
             attempt: 1,

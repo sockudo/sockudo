@@ -610,6 +610,13 @@ impl ConnectionManager for LocalAdapter {
         Ok(())
     }
 
+    async fn terminate_channel_connections(&self, app_id: &str, channel: &str) -> Result<usize> {
+        Ok(match self.existing_namespace(app_id) {
+            Some(namespace) => namespace.terminate_channel_connections(channel).await,
+            None => 0,
+        })
+    }
+
     async fn force_reconnect_user(&self, app_id: &str, user_id: &str) -> Result<()> {
         let namespace = self.get_or_create_namespace(app_id).await;
         if let Err(e) = namespace.force_reconnect_user_connections(user_id).await {
