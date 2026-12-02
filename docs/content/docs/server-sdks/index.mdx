@@ -37,10 +37,14 @@ manifest at the repository root.
 | Framework | Package | Install | Guide |
 | --- | --- | --- | --- |
 | Laravel 12–13 | `sockudo/laravel` | `composer require sockudo/laravel` (PHP 8.2+) | [Laravel](/docs/server-sdks/laravel) |
+| Laravel Rust 0.1 (beta) | `sockudo-laravel-rust` | `cargo add sockudo-laravel-rust` (Rust 1.99+) | [Laravel Rust](/docs/server-sdks/laravel-rust) |
 
-The Laravel package registers a native `sockudo` broadcasting connection and exposes the PHP server
-SDK through Laravel's container and a facade. Laravel Echo continues to use Sockudo's
-Pusher-compatible Protocol V1 connection.
+The Laravel package registers a native `sockudo` broadcasting connection, sends Protocol V2 publish
+metadata from broadcast events, issues capability tokens, and exposes the PHP server SDK through
+Laravel's container and a facade. The Laravel Rust crate adds a `sockudo` broadcast connection, a
+Protocol V2 publish builder, and capability tokens on top of the Rust server SDK. On the frontend,
+Laravel Echo speaks Protocol V2 through `SockudoConnector` from `@sockudo/client/echo`, or stays on
+Protocol V1 with its Pusher connector.
 
 ## Capability comparison
 
@@ -55,7 +59,7 @@ has no helper for it.
 | Node.js | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes, with key rotation |
 | Python | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes |
 | PHP | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes |
-| Laravel | Yes | Yes | Partial | Yes | Yes | Yes | Yes | Partial |
+| Laravel | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Partial |
 | Ruby | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes, with key rotation |
 | Go | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes |
 | Rust | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes, with key rotation |
@@ -81,9 +85,9 @@ has no helper for it.
 Notes:
 
 - **Idempotency keys.** Every SDK sends per-event keys. Only Rust and Swift can also send a
-  batch-level `X-Idempotency-Key`. In Laravel, keys can be passed through the facade's `trigger`,
-  but broadcast events dispatched through `ShouldBroadcast` get an automatic key that changes when the
-  queue retries the job.
+  batch-level `X-Idempotency-Key`. In Laravel, pass keys through the facade's `trigger`, or give a
+  `ShouldBroadcast` event a stable key with `InteractsWithSockudo::withSockudoIdempotencyKey()`;
+  without one, the automatic key changes when the queue retries the job.
 - **Webhook validation in Laravel.** The package provides no webhook route or middleware; validate
   through the `Sockudo` facade, which exposes the PHP SDK.
 - **Versioned messages in PHP and Laravel.** `getMessage` and `getMessageVersions` work, but

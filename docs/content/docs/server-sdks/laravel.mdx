@@ -1,6 +1,6 @@
 ---
 title: Laravel
-description: Use Sockudo as a native Laravel broadcasting driver with Echo-compatible channel auth, plus facade access to history, versioned messages, annotations, and push.
+description: Use Sockudo as a native Laravel broadcasting driver with Protocol V2 publish metadata, capability tokens, and a Protocol V2 Laravel Echo connector, plus facade access to history, versioned messages, annotations, and push.
 icon: RadioTower
 ---
 
@@ -8,14 +8,19 @@ icon: RadioTower
 broadcasting driver backed by the [PHP server SDK](/docs/server-sdks/php), binds that SDK in the
 service container, and exposes it through a facade. Existing Laravel broadcast events, channel
 authorization callbacks, and Laravel Echo keep working unchanged; trusted backend code can reach
-Sockudo-native APIs when it needs them.
+Sockudo-native APIs when it needs them, and Echo can switch to Protocol V2 with one connector.
 
 In Laravel, the package gives you:
 
 - A `sockudo` broadcasting connection for `ShouldBroadcast`, `ShouldBroadcastNow`, queued
   broadcasts, and `toOthers()`.
+- Protocol V2 publish metadata on broadcast events: tags, headers, ephemeral delivery,
+  idempotency keys, and message IDs.
 - Private, presence, and encrypted private channel authorization through Laravel's
   `routes/channels.php`, plus user authentication.
+- Protocol V2 capability tokens through `Sockudo::capabilityToken()` and a ready-made controller.
+- A Protocol V2 Laravel Echo connector, `@sockudo/client/echo`, with recovery, rewind, filters,
+  delta compression, versioned messages, annotations, and history.
 - The `Sockudo` facade and `Sockudo\SockudoInterface` binding, which proxy every PHP SDK method:
   publishing with idempotency keys, batches, webhook validation, channel state, history, presence
   history, versioned-message reads, annotations, and push.
@@ -74,6 +79,9 @@ $scheme = env('SOCKUDO_SCHEME', 'http');
 return [
     'default' => env('BROADCAST_CONNECTION', 'null'),
     'connection' => env('SOCKUDO_CONNECTION', 'sockudo'),
+    'tokens' => [
+        'ttl' => (int) env('SOCKUDO_TOKEN_TTL', 3600),
+    ],
 
     'broadcasting' => [
         'driver' => 'sockudo',
@@ -110,6 +118,7 @@ return [
 | `SOCKUDO_TIMEOUT` | `options.timeout` | `30` | Per-request timeout in seconds; also applied to the Guzzle client. |
 | `SOCKUDO_CONNECT_TIMEOUT` | `client_options.connect_timeout` | `5` | Guzzle connect timeout in seconds. |
 | `SOCKUDO_ENCRYPTION_MASTER_KEY_BASE64` | `options.encryption_master_key_base64` | `''` | Base64 of a 32-byte key for `private-encrypted-` channels. |
+| `SOCKUDO_TOKEN_TTL` | `sockudo.tokens.ttl` | `3600` | Lifetime of issued capability tokens in seconds; at most `86400`. |
 | — | `jsonp` | `false` | Allow JSONP `callback` responses from the auth endpoints. |
 
 Config keys other than `sockudo.*` live under `broadcasting.connections.sockudo`. Everything under
@@ -200,6 +209,61 @@ The facade uses Sockudo channel names directly, so add the `private-` or `presen
 Laravel's channel classes add for you. `trigger` returns the decoded API response as an object. To
 exclude the originating connection, add `'socket_id' => $socketId` with the value Echo sent in the
 `X-Socket-ID` header.
+
+### Protocol V2 publish metadata
+
+Add `Sockudo\Laravel\Broadcasting\InteractsWithSockudo` to an event to send tags, V2 headers,
+ephemeral delivery, an idempotency key, or a message ID with it:
+
+```php title="app/Events/OrderUpdated.php"
+use Illuminate\Broadcasting\InteractsWithSockets;
+use Illuminate\Broadcasting\PrivateChannel;
+use Illuminate\Contracts\Broadcasting\ShouldBroadcast;
+use Sockudo\Laravel\Broadcasting\InteractsWithSockudo;
+
+final class OrderUpdated implements ShouldBroadcast
+{
+    use InteractsWithSockets, InteractsWithSockudo;
+
+    public function __construct(public string $orderId, public string $status, int $version)
+    {
+        $this->withSockudoTags(['status' => $status])
+            ->withSockudoHeaders(['order_version' => $version])
+            ->withSockudoIdempotencyKey("order.updated:{$orderId}:v{$version}");
+    }
+
+    public function broadcastOn(): PrivateChannel
+    {
+        return new PrivateChannel("orders.{$this->orderId}");
+    }
+}
+```
+
+| Method | Publish field | Effect |
+| --- | --- | --- |
+| `withSockudoTags(array)` | `tags` | Tags that subscriber [tag filters](/docs/clients/filters-delta) match. Values are cast to strings. |
+| `withSockudoHeaders(array)` | `extras.headers` | Message headers delivered to V2 subscribers. |
+| `sockudoEphemeral()` | `extras.ephemeral` | Deliver to connected subscribers only; skip history, recovery, and rewind. |
+| `withSockudoExtras(array)` | `extras` | Merge any other entry into the V2 extras envelope. |
+| `withSockudoIdempotencyKey(string)` | `idempotency_key` | Deduplicate retries of a queued broadcast. |
+| `withSockudoMessageId(string)` | `message_id` | Stable identity for idempotent V2 creates. |
+
+The metadata travels in the reserved `_sockudo` payload key, which the `sockudo` driver removes
+before publishing, so subscribers never see it. Other broadcasters, such as `log` or `pusher` in
+`broadcastConnections()`, deliver the key as part of the payload. Events that define `broadcastWith()` must merge it in:
+
+```php
+public function broadcastWith(): array
+{
+    return $this->sockudoPayload(['id' => $this->orderId, 'status' => $this->status]);
+}
+```
+
+Sockudo strips tags and extras before delivering to Protocol V1 subscribers, so the same event works
+for `pusher-js` clients. Unknown keys or values of the wrong type fail with a `BroadcastException`
+before anything is sent. When `broadcastOn()` returns more than 100 channels, the driver sends one
+request per 100 channels and appends `:0`, `:1`, … to the idempotency key, so a retry of a chunk is
+deduplicated without suppressing the other chunks.
 
 ## Publish to many channels or in a batch
 
@@ -334,7 +398,68 @@ ownership in each callback.
 
 ### Connect Laravel Echo
 
-Laravel Echo uses its Pusher connector for Sockudo's Protocol V1 connection:
+`@sockudo/client/echo` is a Laravel Echo connector that speaks Protocol V2. Echo's API stays the
+same (`channel`, `private`, `join`, `listen`, `whisper`, `notification`, `leave`), and private and
+presence channels still authorize through `/broadcasting/auth`. Install it next to Echo:
+
+```bash title="Terminal"
+npm install laravel-echo @sockudo/client
+```
+
+```js title="resources/js/echo.js"
+import Echo from 'laravel-echo';
+import { SockudoConnector } from '@sockudo/client/echo';
+
+window.Echo = new Echo({
+  broadcaster: SockudoConnector,
+  key: import.meta.env.VITE_SOCKUDO_APP_KEY,
+  wsHost: import.meta.env.VITE_SOCKUDO_HOST,
+  wsPort: Number(import.meta.env.VITE_SOCKUDO_PORT ?? 6001),
+  wssPort: Number(import.meta.env.VITE_SOCKUDO_PORT ?? 443),
+  forceTLS: (import.meta.env.VITE_SOCKUDO_SCHEME ?? 'https') === 'https',
+  connectionRecovery: true,
+});
+
+window.Echo.private(`orders.${orderId}`)
+  .listen('OrderUpdated', (event, meta) => {
+    // meta: message_id, stream_id, serial, extras, tags (Protocol V2 only)
+  });
+```
+
+The connector defaults to `protocolVersion: 2`. Every option other than Echo's own (`authEndpoint`,
+`auth`, `userAuthentication`, `csrfToken`, `bearerToken`, `namespace`) goes to the Sockudo client,
+so `connectionRecovery`, `wireFormat`, `deltaCompression`, `versionedMessages`, and
+`presenceHistory` work as documented in the [JavaScript client](/docs/clients/javascript). Echo's
+CSRF token and bearer token are sent with channel authorization, user authentication, and
+capability-token requests.
+
+| Feature | How to use it with Echo |
+| --- | --- |
+| Envelope metadata | The second argument of every `listen` callback, and the third of `listenToAll`. |
+| Recovery | `connectionRecovery: true`; observe it with `Echo.connector.onResumed(cb)` and `onResumeFailed(cb)`. |
+| Rewind, filters, delta, annotations | Per channel through `subscriptionOptions`, or `Echo.connector.channel(name, options)`. |
+| Versioned messages | `channel.listenForVersions((state, info) => …)` folds create, update, delete, and append into the latest state per message. |
+| Annotations | `channel.listenForAnnotations(cb)` and `channel.listenForSummaries(cb)`. |
+| History | `channel.history(params)`, `getMessage`, `getMessageVersions`, and presence `presenceHistory` / `presenceSnapshot`, through your `versionedMessages` and `presenceHistory` proxy endpoints. |
+| Encrypted channels | Pass `Sockudo` from `@sockudo/client/with-encryption`, then call `Echo.connector.encryptedPrivateChannel(name)`. |
+
+```js title="resources/js/echo.js"
+new Echo({
+  broadcaster: SockudoConnector,
+  key: import.meta.env.VITE_SOCKUDO_APP_KEY,
+  wsHost: import.meta.env.VITE_SOCKUDO_HOST,
+  subscriptionOptions: (channel) =>
+    channel.startsWith('private-orders.') ? { rewind: 50, annotationSubscribe: true } : undefined,
+});
+```
+
+<Callout type="note" title="Encrypted channels and Echo">
+Laravel Echo 2.x only allows `Echo.encryptedPrivate()` for its built-in connectors, so use
+`Echo.connector.encryptedPrivateChannel()` with a custom connector.
+</Callout>
+
+To stay on Protocol V1, set `protocolVersion: 1` on the connector, or keep Echo's own Pusher
+connector with `pusher-js`:
 
 ```js title="resources/js/echo.js"
 import Echo from 'laravel-echo';
@@ -353,9 +478,49 @@ window.Echo = new Echo({
 });
 ```
 
-Protocol V2 features such as recovery, rewind, tag filters, delta compression, and
-versioned-message projections need a Sockudo-native realtime client rather than Laravel Echo. See
-[Client SDKs](/docs/clients).
+### Capability tokens
+
+Protocol V2 clients can authenticate the whole connection with one short-lived capability token
+instead of one `/broadcasting/auth` request per channel. Decide what each user may do, and expose
+the package's token controller behind your authentication middleware:
+
+```php title="app/Providers/AppServiceProvider.php"
+use Illuminate\Http\Request;
+use Sockudo\Laravel\Facades\Sockudo;
+
+public function boot(): void
+{
+    Sockudo::capabilitiesUsing(fn ($user, Request $request) => [
+        "private-App.Models.User.{$user->id}" => ['subscribe'],
+        'presence-lobby' => ['subscribe', 'presence'],
+    ]);
+}
+```
+
+```php title="routes/web.php"
+use Sockudo\Laravel\Http\CapabilityTokenController;
+
+Route::post('/sockudo/token', CapabilityTokenController::class)->middleware('auth');
+```
+
+```js title="resources/js/echo.js"
+new Echo({
+  broadcaster: SockudoConnector,
+  key: import.meta.env.VITE_SOCKUDO_APP_KEY,
+  wsHost: import.meta.env.VITE_SOCKUDO_HOST,
+  authUrl: '/sockudo/token',
+});
+```
+
+The controller returns `403` for guests and for users whose callback returns `null` or `[]`. It
+signs an HS256 JWT with the connection's app secret, uses the user's
+`getAuthIdentifierForBroadcasting()` (or `getAuthIdentifier()`) as `x-sockudo-client-id`, and
+sets `Cache-Control: no-store`. Tokens live `SOCKUDO_TOKEN_TTL` seconds (default `3600`, at most
+`86400`); the client refreshes them before they expire. Channel patterns are exact Sockudo channel
+names, namespace prefixes such as `orders:*`, or `*`; see
+[capability tokens](/docs/getting-started/authentication#protocol-v2-capability-tokens) for the
+operations and limits. To sign a token yourself, call
+`Sockudo::capabilityToken($capability, $clientId, $ttl)`.
 
 ### User authentication
 
