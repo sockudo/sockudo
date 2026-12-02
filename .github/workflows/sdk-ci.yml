@@ -608,10 +608,6 @@ jobs:
   laravel-rust-server-sdk:
     name: Laravel Rust Integration
     runs-on: ubuntu-24.04
-    # laravel-rust launched on 2026-12-01, so no release has passed the repository's
-    # three-day registry.global-min-publish-age yet. Make this job blocking once
-    # `cargo test` resolves (expected 2026-12-05).
-    continue-on-error: true
     defaults:
       run:
         shell: bash
@@ -634,7 +630,26 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-cargo-laravel-rust-
 
+      # laravel-rust launched on 2026-12-01, so until its releases pass the repository's
+      # three-day registry.global-min-publish-age the dependencies cannot resolve. Skip with
+      # a warning in that case only; every other resolution error still fails the job.
+      # Remove this gate once it resolves (expected 2026-12-05).
+      - name: Resolve dependencies
+        id: resolve
+        run: |
+          if cargo generate-lockfile 2> resolve.log; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          elif grep -q "minimum age" resolve.log; then
+            cat resolve.log
+            echo "::warning::laravel-rust is newer than the minimum publish age; skipping the Laravel Rust checks."
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+          else
+            cat resolve.log
+            exit 1
+          fi
+
       - name: Verify Rust package
+        if: steps.resolve.outputs.ready == 'true'
         run: |
           cargo fmt --all -- --check
           cargo clippy --all-targets --all-features -- -D warnings
