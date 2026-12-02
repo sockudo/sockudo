@@ -58,7 +58,9 @@ and writes the same JSON summary. It reads the k6 script's workload, app and
 48), and `WORKERS` the Tokio worker threads. Publishing starts once every
 subscriber has joined; `WARMUP_SECONDS` is unmeasured publishing. The summary
 reports `late_publishes` and `http_connections` instead of
-`dropped_iterations`.
+`dropped_iterations`, and counts failures by kind in
+`publish_failures_by_kind` and `websocket_errors_by_kind`. The first failure
+of each kind goes to stderr.
 
 With three nodes on three cores and the generator on three others, k6 needs
 700 to 1,000 µs of CPU per publish, more than the three nodes together, and

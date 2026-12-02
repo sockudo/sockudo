@@ -6,9 +6,11 @@
 //! Prints `MEASURE_START` and `MEASURE_END` when the measured window opens and
 //! closes, then a JSON summary shaped like the k6 script's.
 
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Display;
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use clap::Parser;
@@ -17,7 +19,7 @@ use hdrhistogram::Histogram;
 use hmac::{Hmac, KeyInit, Mac};
 use serde_json::{Value, json};
 use sha2::Sha256;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
@@ -32,6 +34,46 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 /// up to 1 ms late, so this flags a generator that falls behind.
 const LATE: Duration = Duration::from_millis(10);
 const PONG: &str = r#"{"event":"pusher:pong","data":{}}"#;
+
+/// Failure kinds already logged, so each kind reaches stderr once.
+static LOGGED: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+
+/// Logs the first failure of each kind to stderr.
+fn log_once(scope: &str, kind: &str, err: &dyn Display) {
+    let first = LOGGED
+        .lock()
+        .map_or(true, |mut seen| seen.insert(format!("{scope} {kind}")));
+    if first {
+        eprintln!("{scope} failure ({kind}): {err}; later ones are only counted");
+    }
+}
+
+/// Failure counts by kind.
+#[derive(Default)]
+struct Failures(BTreeMap<String, u64>);
+
+impl Failures {
+    fn add(&mut self, kind: String) {
+        *self.0.entry(kind).or_insert(0) += 1;
+    }
+
+    fn total(&self) -> u64 {
+        self.0.values().sum()
+    }
+
+    fn merge(&mut self, other: &Self) {
+        for (kind, n) in &other.0 {
+            *self.0.entry(kind.clone()).or_insert(0) += n;
+        }
+    }
+}
+
+/// Bounded failure kind for an error: the IO error kind, or `response` for
+/// a malformed or truncated HTTP response.
+fn error_kind(e: &(dyn std::error::Error + 'static)) -> String {
+    e.downcast_ref::<std::io::Error>()
+        .map_or_else(|| "response".into(), |io| format!("io {:?}", io.kind()))
+}
 
 #[derive(Debug, Parser)]
 #[command(
@@ -175,8 +217,31 @@ impl Window {
 
 struct SubResult {
     received: u64,
-    errors: u64,
+    failures: Failures,
     lat: Histogram<u64>,
+}
+
+impl SubResult {
+    fn new() -> Self {
+        Self {
+            received: 0,
+            failures: Failures::default(),
+            lat: histogram(),
+        }
+    }
+
+    fn merge(&mut self, other: &Self) -> Res<()> {
+        self.received += other.received;
+        self.failures.merge(&other.failures);
+        self.lat.add(&other.lat)?;
+        Ok(())
+    }
+
+    /// Records a failure after setup; the caller stops reading.
+    fn fail(&mut self, kind: &str, err: &dyn Display) {
+        log_once("websocket", kind, err);
+        self.failures.add(kind.into());
+    }
 }
 
 /// Parses the publish time out of a delivered event's `data` string.
@@ -229,14 +294,12 @@ async fn subscriber(
     win: Arc<Window>,
     mut stop: watch::Receiver<bool>,
 ) -> Res<SubResult> {
-    let mut ws = subscribe(idx, &args).await?;
+    let mut ws = subscribe(idx, &args)
+        .await
+        .map_err(|e| format!("subscriber {idx}: {e}"))?;
     ready.fetch_add(1, Ordering::Relaxed);
 
-    let mut out = SubResult {
-        received: 0,
-        errors: 0,
-        lat: histogram(),
-    };
+    let mut out = SubResult::new();
     loop {
         tokio::select! {
             // StreamExt::next is cancel-safe: unread frames stay in the stream.
@@ -249,15 +312,19 @@ async fn subscriber(
                             out.lat.saturating_record(now_us().saturating_sub(sent).max(1));
                         }
                     } else if memchr::memmem::find(b, b"pusher:ping").is_some()
-                        && ws.send(Message::text(PONG)).await.is_err()
+                        && let Err(e) = ws.send(Message::text(PONG)).await
                     {
-                        out.errors += 1;
+                        out.fail("pong", &e);
                         break;
                     }
                 }
                 Some(Ok(_)) => {}
-                Some(Err(_)) | None => {
-                    out.errors += 1;
+                Some(Err(e)) => {
+                    out.fail("read", &e);
+                    break;
+                }
+                None => {
+                    out.fail("closed", &"server closed the connection");
                     break;
                 }
             },
@@ -296,9 +363,9 @@ async fn wait_ready(
 
 struct PubResult {
     ok: u64,
-    fail: u64,
     late: u64,
     connects: u64,
+    failures: Failures,
     lat: Histogram<u64>,
 }
 
@@ -306,18 +373,18 @@ impl PubResult {
     fn new() -> Self {
         Self {
             ok: 0,
-            fail: 0,
             late: 0,
             connects: 0,
+            failures: Failures::default(),
             lat: histogram(),
         }
     }
 
     fn merge(&mut self, other: &Self) -> Res<()> {
         self.ok += other.ok;
-        self.fail += other.fail;
         self.late += other.late;
         self.connects += other.connects;
+        self.failures.merge(&other.failures);
         self.lat.add(&other.lat)?;
         Ok(())
     }
@@ -325,7 +392,7 @@ impl PubResult {
 
 /// Reads one HTTP/1.1 response with a `Content-Length` body. Returns the
 /// status and whether the server closes the connection after it.
-async fn read_response(s: &mut TcpStream, buf: &mut Vec<u8>) -> Res<(u16, bool)> {
+async fn read_response<S: AsyncRead + Unpin>(s: &mut S, buf: &mut Vec<u8>) -> Res<(u16, bool)> {
     let mut chunk = [0u8; 4096];
     loop {
         if let Some(h) = memchr::memmem::find(buf, b"\r\n\r\n") {
@@ -385,6 +452,21 @@ async fn post(
     Ok(status)
 }
 
+/// Pusher auth query for a publish body, without `auth_signature`.
+fn auth_query(key: &str, timestamp: u64, body: &str) -> String {
+    format!(
+        "auth_key={key}&auth_timestamp={timestamp}&auth_version=1.0&body_md5={:x}",
+        md5::compute(body)
+    )
+}
+
+/// Hex HMAC-SHA256 signature of a Pusher `POST` request.
+fn sign(mac: &Hmac<Sha256>, path: &str, query: &str) -> String {
+    let mut mac = mac.clone();
+    mac.update(format!("POST\n{path}\n{query}").as_bytes());
+    hex(&mac.finalize().into_bytes())
+}
+
 /// Builds a signed `POST /apps/{app_id}/events` request.
 fn publish_request(args: &Args, mac: &Hmac<Sha256>, node: &str, seq: u64, sent_us: u64) -> Vec<u8> {
     let path = format!("/apps/{}/events", args.app_id);
@@ -394,15 +476,8 @@ fn publish_request(args: &Args, mac: &Hmac<Sha256>, node: &str, seq: u64, sent_u
         "data": format!(r#"{{"sequence":{seq},"sent_us":{sent_us}}}"#),
     })
     .to_string();
-    let qs = format!(
-        "auth_key={}&auth_timestamp={}&auth_version=1.0&body_md5={:x}",
-        args.app_key,
-        sent_us / 1_000_000,
-        md5::compute(&body)
-    );
-    let mut mac = mac.clone();
-    mac.update(format!("POST\n{path}\n{qs}").as_bytes());
-    let sig = hex(&mac.finalize().into_bytes());
+    let qs = auth_query(&args.app_key, sent_us / 1_000_000, &body);
+    let sig = sign(mac, &path, &qs);
     format!(
         "POST {path}?{qs}&auth_signature={sig} HTTP/1.1\r\nHost: {node}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
         body.len()
@@ -411,7 +486,8 @@ fn publish_request(args: &Args, mac: &Hmac<Sha256>, node: &str, seq: u64, sent_u
 }
 
 /// Publishes on connection `c` at `rate / connections` per second, staggered
-/// against the other connections, from `start` until `end`.
+/// against the other connections, from `start` until `end`. A connection
+/// that falls behind skips the slots it cannot send before `end`.
 async fn publisher(
     c: usize,
     args: Arc<Args>,
@@ -432,29 +508,45 @@ async fn publisher(
             break;
         }
         tokio::time::sleep_until(due.into()).await;
-        let late = Instant::now().saturating_duration_since(due) > LATE;
+        let t0 = Instant::now();
+        if t0 >= end {
+            break;
+        }
+        let late = t0.saturating_duration_since(due) > LATE;
         let t = now_us();
         let req = publish_request(&args, &mac, node, k * args.connections as u64 + c as u64, t);
-        let t0 = Instant::now();
         let sent = post(&mut conn, node, &req, &mut buf, &mut out.connects);
-        let status = match tokio::time::timeout(REQUEST_TIMEOUT, sent).await {
-            Ok(Ok(status)) => Some(status),
-            _ => {
-                conn = None;
-                buf.clear();
-                None
+        // A complete response keeps the connection; an error or timeout drops it.
+        let (answered, failure) = match tokio::time::timeout(REQUEST_TIMEOUT, sent).await {
+            Ok(Ok(200)) => (true, None),
+            Ok(Ok(status)) => {
+                let kind = format!("status {status}");
+                log_once("publish", &kind, &"unexpected response status");
+                (true, Some(kind))
+            }
+            Ok(Err(e)) => {
+                let kind = error_kind(e.as_ref());
+                log_once("publish", &kind, &e);
+                (false, Some(kind))
+            }
+            Err(e) => {
+                log_once("publish", "timeout", &e);
+                (false, Some("timeout".to_owned()))
             }
         };
+        if !answered {
+            conn = None;
+            buf.clear();
+        }
         if win.contains(t) {
             out.late += u64::from(late);
-            if status.is_some() {
+            if answered {
                 out.lat
                     .saturating_record((t0.elapsed().as_micros() as u64).max(1));
             }
-            if status == Some(200) {
-                out.ok += 1;
-            } else {
-                out.fail += 1;
+            match failure {
+                None => out.ok += 1,
+                Some(kind) => out.failures.add(kind),
             }
         }
     }
@@ -483,12 +575,14 @@ fn summary(args: &Args, p: &PubResult, s: &SubResult) -> Value {
         },
         "outcome": {
             "publish_success": p.ok,
-            "publish_failure": p.fail,
+            "publish_failure": p.failures.total(),
+            "publish_failures_by_kind": p.failures.0,
             "publish_rate": p.ok as f64 / args.duration as f64,
             "late_publishes": p.late,
             "http_connections": p.connects,
             "subscriptions_ready": args.subscribers,
-            "websocket_errors": s.errors,
+            "websocket_errors": s.failures.total(),
+            "websocket_errors_by_kind": s.failures.0,
             "delivery_messages": s.received,
             "expected_deliveries": expected,
             "delivery_ratio": ratio,
@@ -543,16 +637,9 @@ async fn run(args: Arc<Args>) -> Res<Value> {
     tokio::time::sleep(Duration::from_secs(args.drain)).await;
     let _ = stop_tx.send(true);
 
-    let mut s = SubResult {
-        received: 0,
-        errors: 0,
-        lat: histogram(),
-    };
+    let mut s = SubResult::new();
     for h in subs {
-        let r = h.await??;
-        s.received += r.received;
-        s.errors += r.errors;
-        s.lat.add(&r.lat)?;
+        s.merge(&h.await??)?;
     }
     Ok(summary(&args, &p, &s))
 }
@@ -572,4 +659,216 @@ fn main() -> Res<()> {
     }
     println!("{text}");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::net::TcpListener;
+
+    fn args(node: &str, rate: u64) -> Arc<Args> {
+        let rate = rate.to_string();
+        Arc::new(Args::parse_from([
+            "horizontal-load",
+            "--nodes",
+            node,
+            "--rate",
+            rate.as_str(),
+            "--connections",
+            "1",
+            "--subscribers",
+            "1",
+            "--channels",
+            "1",
+        ]))
+    }
+
+    fn window(start: u64, end: u64) -> Arc<Window> {
+        Arc::new(Window {
+            start: AtomicU64::new(start),
+            end: AtomicU64::new(end),
+        })
+    }
+
+    /// Length of the first complete request in `buf`.
+    fn request_len(buf: &[u8]) -> Option<usize> {
+        let h = memchr::memmem::find(buf, b"\r\n\r\n")?;
+        let head = std::str::from_utf8(&buf[..h]).ok()?.to_ascii_lowercase();
+        let len: usize = head
+            .split("\r\n")
+            .find_map(|l| l.strip_prefix("content-length:"))?
+            .trim()
+            .parse()
+            .ok()?;
+        (buf.len() >= h + 4 + len).then_some(h + 4 + len)
+    }
+
+    /// HTTP server that answers every request with `status` after `delay`.
+    async fn server(status: u16, delay: Duration) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        tokio::spawn(async move {
+            while let Ok((mut s, _)) = listener.accept().await {
+                tokio::spawn(async move {
+                    let mut buf = Vec::new();
+                    let mut chunk = [0u8; 4096];
+                    loop {
+                        while let Some(n) = request_len(&buf) {
+                            buf.drain(..n);
+                            tokio::time::sleep(delay).await;
+                            let resp =
+                                format!("HTTP/1.1 {status} X\r\ncontent-length: 2\r\n\r\n{{}}");
+                            if s.write_all(resp.as_bytes()).await.is_err() {
+                                return;
+                            }
+                        }
+                        match s.read(&mut chunk).await {
+                            Ok(0) | Err(_) => return,
+                            Ok(n) => buf.extend_from_slice(&chunk[..n]),
+                        }
+                    }
+                });
+            }
+        });
+        addr
+    }
+
+    async fn publish(args: Arc<Args>, run: Duration, win: Arc<Window>) -> PubResult {
+        let start = Instant::now();
+        let publisher = publisher(0, args, start, start + run, win);
+        tokio::time::timeout(Duration::from_secs(5), publisher)
+            .await
+            .expect("publisher stops")
+            .unwrap()
+    }
+
+    #[test]
+    fn signs_like_the_pusher_docs_example() {
+        let body = r#"{"name":"foo","channels":["project-3"],"data":"{\"some\":\"data\"}"}"#;
+        let query = auth_query("278d425bdf160c739803", 1_353_088_179, body);
+        assert_eq!(
+            query,
+            "auth_key=278d425bdf160c739803&auth_timestamp=1353088179&auth_version=1.0&body_md5=ec365a775a4cd0599faeb73354201b6f"
+        );
+        let mac = Hmac::<Sha256>::new_from_slice(b"7ad3773142a6692b25b8").unwrap();
+        assert_eq!(
+            sign(&mac, "/apps/3/events", &query),
+            "da454824c97ba181a32ccc17a72625ba02771f50b50e1e7430e47a1f3f457e6c"
+        );
+    }
+
+    #[test]
+    fn sent_us_reads_the_publish_time_from_event_data() {
+        let msg = br#"{"event":"adapter-benchmark","channel":"benchmark-1","data":"{\"sequence\":5,\"sent_us\":1733150000123456}"}"#;
+        assert_eq!(sent_us(msg), Some(1_733_150_000_123_456));
+        assert_eq!(sent_us(br#"{"event":"pusher:ping","data":{}}"#), None);
+    }
+
+    #[tokio::test]
+    async fn read_response_handles_split_and_back_to_back_responses() {
+        // An 8-byte pipe makes every read return a fragment.
+        let (mut client, mut server) = tokio::io::duplex(8);
+        tokio::spawn(async move {
+            server
+                .write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}\
+                      HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\ncontent-length: 0\r\n\r\n",
+                )
+                .await
+                .unwrap();
+        });
+        let mut buf = Vec::new();
+        assert_eq!(
+            read_response(&mut client, &mut buf).await.unwrap(),
+            (200, false)
+        );
+        assert_eq!(
+            read_response(&mut client, &mut buf).await.unwrap(),
+            (503, true)
+        );
+        assert!(buf.is_empty());
+    }
+
+    #[tokio::test]
+    async fn read_response_rejects_chunked_bodies() {
+        let (mut client, mut server) = tokio::io::duplex(64);
+        server
+            .write_all(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n")
+            .await
+            .unwrap();
+        assert!(read_response(&mut client, &mut Vec::new()).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn publisher_stops_at_end_when_responses_are_slow() {
+        // 50/s on one connection is a slot every 20 ms. With 100 ms responses
+        // 25 slots fall before `end`, but only about 5 publishes fit.
+        let node = server(200, Duration::from_millis(100)).await;
+        let start = Instant::now();
+        let out = publish(
+            args(&node, 50),
+            Duration::from_millis(500),
+            window(0, u64::MAX),
+        )
+        .await;
+        assert!(
+            start.elapsed() < Duration::from_secs(1),
+            "took {:?}",
+            start.elapsed()
+        );
+        assert!((3..=6).contains(&out.ok), "ok = {}", out.ok);
+        assert!(out.late > 0);
+        assert_eq!(out.failures.total(), 0);
+        assert_eq!(out.connects, 1);
+    }
+
+    #[tokio::test]
+    async fn publisher_counts_only_the_measured_window() {
+        // 200 ms of a 400 ms run at 50/s is 10 publishes.
+        let node = server(200, Duration::ZERO).await;
+        let t = now_us();
+        let win = window(t + 200_000, t + 400_000);
+        let out = publish(args(&node, 50), Duration::from_millis(400), win).await;
+        assert!((8..=11).contains(&out.ok), "ok = {}", out.ok);
+    }
+
+    #[tokio::test]
+    async fn publisher_counts_failed_responses_by_status() {
+        let node = server(503, Duration::ZERO).await;
+        let out = publish(
+            args(&node, 50),
+            Duration::from_millis(100),
+            window(0, u64::MAX),
+        )
+        .await;
+        assert_eq!(out.ok, 0);
+        assert!(out.failures.total() > 0);
+        assert_eq!(
+            out.failures.0.get("status 503"),
+            Some(&out.failures.total())
+        );
+        assert_eq!(
+            out.connects, 1,
+            "a complete error response keeps the connection"
+        );
+    }
+
+    #[tokio::test]
+    async fn publisher_counts_refused_connections() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let node = listener.local_addr().unwrap().to_string();
+        drop(listener);
+        let out = publish(
+            args(&node, 50),
+            Duration::from_millis(100),
+            window(0, u64::MAX),
+        )
+        .await;
+        assert_eq!(out.ok, 0);
+        assert!(out.failures.total() > 0);
+        assert_eq!(
+            out.failures.0.get("io ConnectionRefused"),
+            Some(&out.failures.total())
+        );
+    }
 }
