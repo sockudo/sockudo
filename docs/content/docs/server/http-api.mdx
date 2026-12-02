@@ -261,6 +261,40 @@ Both return `{"ok": true}`. Use `terminate_connections` when a user is banned or
 everywhere; use `force_reconnect` when the user should come back immediately, for example after a
 permission change.
 
+## Channel connections
+
+Disconnect every connection subscribed to a channel, on every node. Auth: signed app request. Not
+available in the `api` server role.
+
+```http
+POST /apps/{app_id}/channels/{channel_name}/terminate_connections
+```
+
+```json
+{ "ok": true, "closed_connections": 1 }
+```
+
+Sockets close with `4009`, so Pusher clients do not reconnect on their own. The whole connection
+closes, including any other channels it was subscribed to. Use it when a channel stands for one
+session or device, for example a per-session private channel whose session was revoked: user
+termination needs `pusher:signin`, and refusing new subscriptions does not stop a socket that is
+already subscribed. `closed_connections` counts sockets closed on nodes that answered within the
+cluster request timeout.
+
+## Connection count
+
+```http
+GET /apps/{app_id}/connections
+```
+
+```json
+{ "connections": 1234 }
+```
+
+The app's current connections across the cluster. This is the same route and shape as Laravel
+Reverb's, so a Reverb publisher's `$pusher->get('/connections')` works unchanged. Auth: signed
+app request. Not available in the `api` server role.
+
 ## Capability token revocation
 
 `POST /apps/{app_id}/revocations` revokes Protocol V2 capability tokens by `jti`, by `client_id`, or

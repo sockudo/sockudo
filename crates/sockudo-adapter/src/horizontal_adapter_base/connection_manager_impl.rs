@@ -769,6 +769,25 @@ where
         self.terminate_connection(app_id, user_id).await
     }
 
+    async fn terminate_channel_connections(&self, app_id: &str, channel: &str) -> Result<usize> {
+        let local_closed = self
+            .local_adapter
+            .terminate_channel_connections(app_id, channel)
+            .await?;
+
+        let response = self
+            .send_request(
+                app_id,
+                RequestType::TerminateChannelConnections,
+                Some(channel),
+                None,
+                None,
+            )
+            .await?;
+
+        Ok(local_closed + response.sockets_count)
+    }
+
     async fn force_reconnect_user(&self, app_id: &str, user_id: &str) -> Result<()> {
         self.local_adapter
             .force_reconnect_user(app_id, user_id)

@@ -60,6 +60,8 @@ pub enum RequestType {
     // Tier 1A: aggregate channel counts (gossip, fire-and-forget)
     ChannelCountUpdate, // Peer's absolute local counts for changed channels
     ChannelCountSync,   // Full snapshot of a peer's local channel counts (on join)
+
+    TerminateChannelConnections, // Close every connection subscribed to a channel
 }
 
 impl RequestType {

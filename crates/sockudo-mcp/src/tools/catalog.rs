@@ -509,6 +509,20 @@ fn terminate_user_connections(args: &Args<'_>) -> Result<ApiRequest, ToolError> 
     }))
 }
 
+fn terminate_channel_connections(args: &Args<'_>) -> Result<ApiRequest, ToolError> {
+    require_confirm(args, "terminate_channel_connections")?;
+    Ok(ApiRequest::new(Endpoint::TerminateChannelConnections {
+        app_id: args.app_id()?,
+        channel: args.str("channel")?.to_string(),
+    }))
+}
+
+fn app_connections(args: &Args<'_>) -> Result<ApiRequest, ToolError> {
+    Ok(ApiRequest::new(Endpoint::Connections {
+        app_id: args.app_id()?,
+    }))
+}
+
 fn force_reconnect_user(args: &Args<'_>) -> Result<ApiRequest, ToolError> {
     require_confirm(args, "force_reconnect_user")?;
     Ok(ApiRequest::new(Endpoint::ForceReconnectUser {
@@ -1273,6 +1287,26 @@ pub fn specs() -> Vec<ToolSpec> {
             "confirm": confirm("terminate_user_connections")
         }), &["app_id", "user_id", "confirm"]),
         ToolKind::Api(terminate_user_connections),
+    ));
+    table.push(entry(
+        "sockudo_terminate_channel_connections", "Terminate channel connections",
+        "Disconnect every socket subscribed to a channel across the cluster with code 4009 (the whole connection closes). Requires admin scope and confirm=true.",
+        Scope::Admin, DESTRUCTIVE,
+        schema(json!({
+            "app_id": app_id(),
+            "channel": channel(),
+            "confirm": confirm("terminate_channel_connections")
+        }), &["app_id", "channel", "confirm"]),
+        ToolKind::Api(terminate_channel_connections),
+    ));
+    table.push(entry(
+        "sockudo_get_connection_count",
+        "Get connection count",
+        "Read the app's current connection count across the cluster.",
+        Scope::Read,
+        READ,
+        schema(json!({ "app_id": app_id() }), &["app_id"]),
+        ToolKind::Api(app_connections),
     ));
     table.push(entry(
         "sockudo_force_reconnect_user", "Force user reconnect",
