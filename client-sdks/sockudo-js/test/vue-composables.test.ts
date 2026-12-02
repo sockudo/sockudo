@@ -4,7 +4,7 @@ import { createApp, defineComponent, h, nextTick } from "vue";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import Dispatcher from "../src/core/events/dispatcher";
 import Members from "../src/core/channels/members";
-import { prefixedEvent } from "../src/core/protocol_prefix";
+import { prefixedEvent, setProtocolVersion } from "../src/core/protocol_prefix";
 import { createSockudoPlugin, useChannel, useSockudoEvent } from "../src/framework-vue/index";
 
 class FakePresenceChannel extends Dispatcher {
@@ -97,4 +97,45 @@ describe("vue composables", () => {
 
     expect(callback).toHaveBeenCalledWith({ ok: true });
   });
+
+  for (const [version, prefix] of [
+    [2, "sockudo:"],
+    [7, "pusher:"],
+  ] as const) {
+    it(`fires subscription and member callbacks for protocol ${version} clients`, async () => {
+      Object.assign(globalThis, { CDN_HTTP: "", CDN_HTTPS: "", DEPENDENCY_SUFFIX: "" });
+      const { default: Sockudo } = await import("../src/core/sockudo");
+      const client = new Sockudo("app-key", { wsHost: "127.0.0.1", protocolVersion: version });
+      client.disconnect();
+      // The Vue entrypoint bundles its own copy of the prefix state, which never
+      // leaves the V1 default. Emulate that copy: the composables must read the client.
+      setProtocolVersion(version === 2 ? 7 : 2);
+
+      const succeeded = vi.fn();
+      const added = vi.fn();
+      const Root = defineComponent({
+        setup() {
+          useChannel("presence-room", {
+            onSubscriptionSucceeded: succeeded,
+            onMemberAdded: added,
+          });
+          return () => h("div");
+        },
+      });
+
+      app = createApp(Root);
+      app.use(createSockudoPlugin(client));
+      container = document.createElement("div");
+      app.mount(container);
+
+      const channel = client.channel("presence-room") as any;
+      channel.emit(`${prefix}subscription_succeeded`, channel.members);
+      channel.emit(`${prefix}member_added`, { id: "u-2", info: { name: "Lin" } });
+      await nextTick();
+
+      expect(succeeded).toHaveBeenCalledOnce();
+      expect(added).toHaveBeenCalledWith({ id: "u-2", info: { name: "Lin" } });
+      setProtocolVersion(7);
+    });
+  }
 });
