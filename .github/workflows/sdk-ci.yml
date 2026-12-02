@@ -604,3 +604,38 @@ jobs:
           cargo clippy --all-targets --all-features -- -D warnings
           cargo test --all-features
           cargo package --allow-dirty --no-verify
+
+  laravel-rust-server-sdk:
+    name: Laravel Rust Integration
+    runs-on: ubuntu-24.04
+    # laravel-rust launched on 2026-12-01, so no release has passed the repository's
+    # three-day registry.global-min-publish-age yet. Make this job blocking once
+    # `cargo test` resolves (expected 2026-12-05).
+    continue-on-error: true
+    defaults:
+      run:
+        shell: bash
+        working-directory: server-sdks/sockudo-laravel-rust
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up Rust
+        uses: ./.github/actions/rust-toolchain
+
+      - name: Cache cargo registry
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            server-sdks/sockudo-laravel-rust/target
+          key: ${{ runner.os }}-cargo-laravel-rust-${{ hashFiles('server-sdks/sockudo-laravel-rust/Cargo.toml', 'server-sdks/sockudo-http-rust/Cargo.toml') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-laravel-rust-
+
+      - name: Verify Rust package
+        run: |
+          cargo fmt --all -- --check
+          cargo clippy --all-targets --all-features -- -D warnings
+          cargo test --all-features

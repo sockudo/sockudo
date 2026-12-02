@@ -22,6 +22,7 @@ members = [
 exclude = [
   "client-sdks/sockudo-rust",
   "server-sdks/sockudo-http-rust",
+  "server-sdks/sockudo-laravel-rust",
 ]
 resolver = "3"
 

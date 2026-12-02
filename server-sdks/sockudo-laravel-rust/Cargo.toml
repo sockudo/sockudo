@@ -1,0 +1,34 @@
+[package]
+name = "sockudo-laravel-rust"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99"
+description = "Sockudo integration for Laravel Rust: a broadcast connection, Protocol V2 publishing, and capability tokens"
+repository = "https://github.com/sockudo/sockudo"
+homepage = "https://github.com/sockudo/sockudo/tree/master/server-sdks/sockudo-laravel-rust"
+license = "MIT"
+keywords = ["sockudo", "laravel", "websocket", "broadcasting", "realtime"]
+categories = ["web-programming::websocket"]
+include = ["src/**", "Cargo.toml", "README.md", "CHANGELOG.md", "LICENSE"]
+
+[lib]
+name = "sockudo_laravel"
+
+[dependencies]
+base64 = "0.22"
+hex = "0.4"
+hmac = "0.12"
+laravel-rust = { version = "0.1", default-features = false }
+rand = "0.9"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+sonic-rs = "0.5"
+sockudo-http = { version = "2.2.0", path = "../sockudo-http-rust" }
+thiserror = "2"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+
+# Independently released: never part of the root Sockudo workspace.
+[workspace]
