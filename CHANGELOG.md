@@ -53,6 +53,10 @@ every node runs this release.
   nodes on three cores (900 subscribers, 100 channels), the publish ceiling rises from about
   10,000 to 12,000 per second, and p99 delivery latency at 8,000 publishes per second drops from
   about 10 ms to 3 ms. The Unix socket listener keeps `connection: close`.
+- The `omq` adapter defaults `io_threads` to `0`, so OMQ runs on the server tokio runtime instead
+  of its own IO thread. Measured separately on the same three-node, three-core rig as the entry
+  above, p99 delivery latency at 8,000 publishes per second drops from about 11 ms to 8 ms.
+  `OMQ_IO_THREADS=1` restores the previous behavior.
 
 ## [5.3.0] - 2026-12-01
 
