@@ -72,6 +72,50 @@ final class UserConnectionTests: XCTestCase {
       expectedSignature)
   }
 
+  func testTerminateChannelConnectionsEndpointPostsEmptyBodyToChannelPath() throws {
+    let endpoint = TerminateChannelConnectionsEndpoint(
+      channel: Channel(fullName: "private-room"), options: options)
+    let request = try endpoint.request(baseUrlComponents: baseComponents())
+    let queryItems =
+      URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems ?? []
+
+    XCTAssertEqual(request.httpMethod, "POST")
+    XCTAssertEqual(request.url?.path, "/apps/123456/channels/private-room/terminate_connections")
+    XCTAssertEqual(request.httpBody, Data("{}".utf8))
+    XCTAssertEqual(
+      queryItems.first(where: { $0.name == "body_md5" })?.value,
+      CryptoService.md5Digest(data: Data("{}".utf8)).hexEncodedString())
+    XCTAssertNotNil(queryItems.first(where: { $0.name == "auth_signature" }))
+  }
+
+  func testTerminateChannelConnectionsResponseDecodes() throws {
+    let response = try JSONDecoder().decode(
+      TerminateChannelConnectionsResponse.self,
+      from: Data(#"{"ok":true,"closed_connections":3}"#.utf8))
+
+    XCTAssertTrue(response.ok)
+    XCTAssertEqual(response.closedConnections, 3)
+  }
+
+  func testConnectionCountEndpointBuildsCorrectPath() throws {
+    let endpoint = GetConnectionCountEndpoint(options: options)
+    let request = try endpoint.request(baseUrlComponents: baseComponents())
+
+    XCTAssertEqual(request.httpMethod, "GET")
+    XCTAssertEqual(request.url?.path, "/apps/123456/connections")
+    XCTAssertNotNil(
+      URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?
+        .queryItems?
+        .first(where: { $0.name == "auth_signature" }))
+  }
+
+  func testConnectionCountResponseDecodes() throws {
+    let response = try JSONDecoder().decode(
+      ConnectionCountResponse.self, from: Data(#"{"connections":42}"#.utf8))
+
+    XCTAssertEqual(response, ConnectionCountResponse(connections: 42))
+  }
+
   private func baseComponents() -> URLComponents {
     var components = URLComponents()
     components.scheme = options.scheme

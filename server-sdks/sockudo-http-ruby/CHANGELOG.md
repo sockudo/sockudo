@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+* [ADDED] Add `terminate_channel_connections` for `POST /channels/{channelName}/terminate_connections`, which closes every connection subscribed to the channel on every node with close code `4009`.
+* [ADDED] Add `connection_count` for `GET /connections`, also delegated from the `Sockudo` module.
+
 ## 2.3.0 - 2026-11-25
 
 * [ADDED] Add `create_apns_live_activity_channel`, `get_apns_live_activity_channel`, `list_apns_live_activity_channels`, and `delete_apns_live_activity_channel` for Apple Live Activities broadcast channels.

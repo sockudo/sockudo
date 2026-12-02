@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+* [ADDED] Add synchronous and asynchronous `terminateChannelConnections` helpers for `POST /channels/{channelName}/terminate_connections`, which closes every connection subscribed to the channel on every node with close code `4009`.
+* [ADDED] Add `getConnectionCount` for `GET /connections`, returning `{"connections": <int>}`.
+
 ## 2.2.0 - 2026-08-17
 
 * [ADDED] Add synchronous and asynchronous `forceReconnectUser` helpers for `POST /users/{userId}/force_reconnect`.

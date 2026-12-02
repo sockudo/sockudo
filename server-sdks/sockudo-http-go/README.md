@@ -423,6 +423,32 @@ if err != nil {
 }
 ```
 
+## Channel Connection Management
+
+### Terminate Channel Connections
+
+Close every connection subscribed to a channel on every node. Sockudo uses close code `4009`, so Pusher clients do not reconnect automatically:
+
+```go
+result, err := client.TerminateChannelConnections("private-room")
+if err != nil {
+    log.Fatal(err)
+}
+fmt.Println(result.ClosedConnections)
+```
+
+### Connection Count
+
+Get the app's current connection count across the cluster (Laravel Reverb-compatible `GET /apps/{appId}/connections`):
+
+```go
+count, err := client.ConnectionCount()
+if err != nil {
+    log.Fatal(err)
+}
+fmt.Println(count.Connections)
+```
+
 ## Pusher SDK Compatibility
 
 Sockudo implements the full Pusher HTTP API. If you prefer to use the official `github.com/pusher/pusher-http-go/v5` package or are migrating from Pusher, point it at your Sockudo instance:

@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- [ADDED] Add `terminateChannelConnections`, which closes every connection subscribed to a channel (close code `4009`).
+- [ADDED] Add `getConnectionCount`, which returns the app's current connection count across the cluster.
+
 ## 2.2.0 - 2026-08-17
 
 - [ADDED] Add `terminateUserConnections` and `forceReconnectUser` helpers.

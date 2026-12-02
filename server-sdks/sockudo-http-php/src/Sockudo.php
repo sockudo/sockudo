@@ -710,6 +710,53 @@ class Sockudo implements LoggerAwareInterface, SockudoInterface
 
 
     /**
+     * Terminates every connection subscribed to the given channel, on every node.
+     * Connections are closed with code 4009, so Pusher clients do not reconnect automatically.
+     *
+     * @param string $channel
+     *
+     * @throws SockudoException   If $channel is invalid
+     * @throws ApiErrorException Throws ApiErrorException if the Channels HTTP API responds with an error
+     *
+     * @return object response body, e.g. {"ok": true, "closed_connections": 3}
+     *
+     */
+    public function terminateChannelConnections(string $channel): object
+    {
+        $this->validate_channel($channel);
+        return $this->post("/channels/$channel/terminate_connections", "{}");
+    }
+
+    /**
+     * Asynchronous request to terminate every connection subscribed to the given channel, on every node.
+     *
+     * @param string $channel
+     *
+     * @throws SockudoException   If $channel is invalid
+     *
+     * @return PromiseInterface promise wrapping response body
+     *
+     */
+    public function terminateChannelConnectionsAsync(string $channel): PromiseInterface
+    {
+        $this->validate_channel($channel);
+        return $this->postAsync("/channels/$channel/terminate_connections", "{}");
+    }
+
+    /**
+     * Fetch the app's current connection count across the cluster.
+     *
+     * @throws ApiErrorException Throws ApiErrorException if the Channels HTTP API responds with an error
+     * @throws GuzzleException
+     *
+     * @return object response body, e.g. {"connections": 42}
+     */
+    public function getConnectionCount(): object
+    {
+        return $this->get('/connections');
+    }
+
+    /**
      * Fetch channel information for a specific channel.
      *
      * @param string $channel The name of the channel

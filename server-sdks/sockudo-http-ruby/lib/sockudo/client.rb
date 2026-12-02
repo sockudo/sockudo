@@ -403,6 +403,37 @@ module Sockudo
       post("/users/#{user_id}/force_reconnect")
     end
 
+    # Terminate every connection subscribed to a channel, on every node.
+    # Connections are closed with code 4009, so Pusher clients do not
+    # reconnect automatically.
+    #
+    # POST /apps/[id]/channels/[channel_name]/terminate_connections
+    #
+    # @param channel_name [String] Channel name (max 200 characters)
+    #
+    # @return [Hash] e.g. { ok: true, closed_connections: 3 }
+    #
+    # @raise [Sockudo::Error] Invalid channel name or unsuccessful response - see the error message
+    # @raise [Sockudo::HTTPError] Error raised inside http client. The original error is wrapped in error.original_error
+    #
+    def terminate_channel_connections(channel_name)
+      channel(channel_name)
+      post("/channels/#{channel_name}/terminate_connections")
+    end
+
+    # Request the app's current connection count across the cluster
+    #
+    # GET /apps/[id]/connections
+    #
+    # @return [Hash] e.g. { connections: 42 }
+    #
+    # @raise [Sockudo::Error] Unsuccessful response - see the error message
+    # @raise [Sockudo::HTTPError] Error raised inside http client. The original error is wrapped in error.original_error
+    #
+    def connection_count
+      get('/connections')
+    end
+
     # Activate or create a push device registration with admin scope
     def activate_device(device, options = {})
       post(push_path('/deviceRegistrations'), device,

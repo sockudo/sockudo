@@ -390,6 +390,38 @@ describe Sockudo do
         end
       end
 
+      describe '#terminate_channel_connections' do
+        it 'should POST an empty body to the channel URL and symbolise response' do
+          api_path = %r{/apps/20/channels/private-room/terminate_connections}
+          stub_request(:post, api_path).to_return({
+                                                    status: 200,
+                                                    body: MultiJson.dump({ 'ok' => true, 'closed_connections' => 3 })
+                                                  })
+          expect(@client.terminate_channel_connections('private-room')).to eq({
+                                                                               ok: true,
+                                                                               closed_connections: 3
+                                                                             })
+          expect(WebMock).to have_requested(:post, api_path).with(body: '{}')
+        end
+
+        it 'should reject invalid channel names without a request' do
+          expect { @client.terminate_channel_connections('bad channel') }.to raise_error(Sockudo::Error)
+          expect(WebMock).not_to have_requested(:post, %r{/terminate_connections})
+        end
+      end
+
+      describe '#connection_count' do
+        it 'should call the connections URL and symbolise response' do
+          api_path = %r{/apps/20/connections}
+          stub_request(:get, api_path).to_return({
+                                                   status: 200,
+                                                   body: MultiJson.dump({ 'connections' => 42 })
+                                                 })
+          expect(@client.connection_count).to eq({ connections: 42 })
+          expect(WebMock).to have_requested(:get, api_path)
+        end
+      end
+
       describe '#activate_device' do
         it 'uses the admin endpoint, accepts 201, and can request token rotation' do
           api_path = %r{/apps/20/push/deviceRegistrations}

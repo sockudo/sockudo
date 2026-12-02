@@ -345,6 +345,23 @@ Async variant:
 CompletableFuture<Result> future = sockudoAsync.forceReconnectUser("user-123");
 ```
 
+### Terminate Channel Connections
+
+Close every connection subscribed to a channel on every node. Sockudo uses close code `4009`, so Pusher clients do not reconnect automatically. The response body is `{"ok": true, "closed_connections": <int>}`:
+
+```java
+Result result = sockudo.terminateChannelConnections("private-room");
+```
+
+### Connection Count
+
+Get the app's current connection count across the cluster (Laravel Reverb-compatible `GET /apps/{appId}/connections`). The response body is `{"connections": <int>}`:
+
+```java
+Result result = sockudo.getConnectionCount();
+CompletableFuture<Result> future = sockudoAsync.getConnectionCount();
+```
+
 ## Apple Live Activities
 
 Use `publishPush` with nested maps for direct-token and broadcast ActivityKit notifications.

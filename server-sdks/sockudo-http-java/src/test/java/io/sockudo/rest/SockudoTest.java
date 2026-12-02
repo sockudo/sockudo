@@ -7,6 +7,8 @@ import io.sockudo.rest.crypto.CryptoUtil;
 import io.sockudo.rest.data.EncryptedMessage;
 import io.sockudo.rest.data.Event;
 import io.sockudo.rest.marshaller.DataMarshaller;
+import org.apache.http.client.methods.HttpGet;
+import org.apache.http.client.methods.HttpPost;
 import org.apache.http.impl.client.CloseableHttpClient;
 import org.apache.http.impl.client.HttpClientBuilder;
 import org.jmock.Expectations;
@@ -25,6 +27,7 @@ import static io.sockudo.rest.util.Matchers.*;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.allOf;
 import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.instanceOf;
 import static org.hamcrest.Matchers.is;
 import static org.hamcrest.Matchers.not;
 import static org.hamcrest.Matchers.nullValue;
@@ -613,5 +616,35 @@ public class SockudoTest {
         }});
 
         p.forceReconnectUser("user-456");
+    }
+
+    @Test
+    public void terminateChannelConnectionsPostsEmptyBodyToChannelPath() throws Exception {
+        context.checking(new Expectations() {{
+            oneOf(httpClient).execute(with(allOf(
+                    instanceOf(HttpPost.class),
+                    path("/apps/" + APP_ID + "/channels/private-room/terminate_connections"),
+                    stringBody("{}")
+            )));
+        }});
+
+        p.terminateChannelConnections("private-room");
+    }
+
+    @Test
+    public void terminateChannelConnectionsRejectsInvalidChannel() {
+        Assertions.assertThrows(IllegalArgumentException.class, () -> p.terminateChannelConnections("bad channel"));
+    }
+
+    @Test
+    public void getConnectionCountUsesConnectionsPath() throws Exception {
+        context.checking(new Expectations() {{
+            oneOf(httpClient).execute(with(allOf(
+                    instanceOf(HttpGet.class),
+                    path("/apps/" + APP_ID + "/connections")
+            )));
+        }});
+
+        p.getConnectionCount();
     }
 }

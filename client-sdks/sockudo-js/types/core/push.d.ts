@@ -89,7 +89,32 @@ export interface PushPayload {
   icon?: string;
   sound?: string;
   collapseKey?: string;
+  subtitle?: string;
+  /** Large image URL (https). */
+  image?: string;
+  /** Absolute badge count. */
+  badge?: number;
+  /** APNs `thread-id`. */
+  threadId?: string;
+  /** APNs category, Android `click_action`. */
+  category?: string;
+  /** Android notification channel. */
+  channelId?: string;
+  /** Replaces a notification already showing with the same tag. Defaults to `collapseKey`. */
+  tag?: string;
+  /** URL opened on tap. */
+  url?: string;
+  priority?: PushPriority;
+  /** Background update; a silent push when nothing is shown. */
+  contentAvailable?: boolean;
+  /** APNs `mutable-content`; implied by `image`. */
+  mutableContent?: boolean;
+  interruptionLevel?: PushInterruptionLevel;
 }
+
+export type PushPriority = "high" | "normal";
+
+export type PushInterruptionLevel = "passive" | "active" | "time-sensitive" | "critical";
 
 export type PushPublishTarget =
   | { type: "device"; deviceId: string }

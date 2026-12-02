@@ -99,6 +99,21 @@ interface SockudoInterface
     public function forceReconnectUserAsync(string $user_id): PromiseInterface;
 
     /**
+     * Terminate every connection subscribed to a channel, on every node.
+     */
+    public function terminateChannelConnections(string $channel): object;
+
+    /**
+     * Asynchronously terminate every connection subscribed to a channel, on every node.
+     */
+    public function terminateChannelConnectionsAsync(string $channel): PromiseInterface;
+
+    /**
+     * Get the app's current connection count across the cluster.
+     */
+    public function getConnectionCount(): object;
+
+    /**
      * Get information, such as subscriber and user count, for a channel.
      *
      * @param string $channel The name of the channel

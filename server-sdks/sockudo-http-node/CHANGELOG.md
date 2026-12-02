@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+### Added
+
+- Add `terminateChannelConnections(channel)` for
+  `POST /channels/{channelName}/terminate_connections`, which closes every connection subscribed to
+  the channel on every node with close code `4009`.
+- Add `getConnectionCount()` for `GET /connections`, resolving to `{ connections: number }`.
+- Add the optional push payload fields `subtitle`, `image`, `badge`, `threadId`, `category`,
+  `channelId`, `tag`, `url`, `priority`, `contentAvailable`, `mutableContent` and
+  `interruptionLevel` to the `PushPayload` type.
+
 ### Fixed
 
 - Configure `examples/webhook_endpoint.js` from `SOCKUDO_APP_ID`, `SOCKUDO_KEY` and

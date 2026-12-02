@@ -45,6 +45,8 @@ namespace SockudoServer
         private const string PushDeliveryStatusResource = "/push/deliveryStatus";
         private const string UserTerminateConnectionsResource = "/users/{0}/terminate_connections";
         private const string UserForceReconnectResource = "/users/{0}/force_reconnect";
+        private const string ChannelTerminateConnectionsResource = "/channels/{0}/terminate_connections";
+        private const string ConnectionsResource = "/connections";
 
         private readonly string _appKey;
         private readonly string _appSecret;
@@ -727,6 +729,23 @@ namespace SockudoServer
             var request = _factory.Build(SockudoMethod.POST, string.Format(UserForceReconnectResource, userId), requestBody: new { });
             var response = await _options.RestClient.ExecutePostRawAsync(request).ConfigureAwait(false);
             return new GetResult<object>(response.Response, response.Body);
+        }
+
+        /// <inheritDoc/>
+        public async Task<IGetResult<TerminateChannelConnectionsResult>> TerminateChannelConnectionsAsync(string channelName)
+        {
+            ThrowArgumentExceptionIfNullOrEmpty(channelName, "channelName");
+            ValidationHelper.ValidateChannelName(channelName);
+            var request = _factory.Build(SockudoMethod.POST, string.Format(ChannelTerminateConnectionsResource, channelName), requestBody: new { });
+            var response = await _options.RestClient.ExecutePostRawAsync(request).ConfigureAwait(false);
+            return new GetResult<TerminateChannelConnectionsResult>(response.Response, response.Body);
+        }
+
+        /// <inheritDoc/>
+        public async Task<IGetResult<ConnectionCountResult>> GetConnectionCountAsync()
+        {
+            var request = _factory.Build(SockudoMethod.GET, ConnectionsResource);
+            return await _options.RestClient.ExecuteGetAsync<ConnectionCountResult>(request).ConfigureAwait(false);
         }
 
         internal static bool IsPrivateEncryptedChannel(string channelName)

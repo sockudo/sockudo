@@ -372,6 +372,58 @@ func (c *Client) ForceReconnectUser(userId string) error {
 	return reqErr
 }
 
+/*
+TerminateChannelConnections closes every connection subscribed to the given
+channel on every node, using close code 4009 so Pusher clients do not
+reconnect automatically.
+
+	result, err := client.TerminateChannelConnections("private-room")
+
+	//result=> &{Ok:true ClosedConnections:3}
+*/
+func (c *Client) TerminateChannelConnections(channelName string) (*TerminateChannelConnectionsResponse, error) {
+	if !validChannel(channelName) {
+		return nil, fmt.Errorf("Channel name '%s' is invalid", channelName)
+	}
+	path := fmt.Sprintf("/apps/%s/channels/%s/terminate_connections", c.AppID, channelName)
+	u, err := createRequestURL("POST", c.Host, path, c.Key, c.Secret, authTimestamp(), c.Secure, []byte("{}"), nil, c.Cluster)
+	if err != nil {
+		return nil, err
+	}
+	var response []byte
+	var reqErr error
+	for attempt := 0; attempt < maxRetries; attempt++ {
+		response, reqErr = c.request("POST", u, []byte("{}"))
+		if reqErr == nil || !isRetryableError(reqErr) {
+			break
+		}
+	}
+	if reqErr != nil {
+		return nil, reqErr
+	}
+	return unmarshalledTerminateChannelConnections(response)
+}
+
+/*
+ConnectionCount returns the app's current connection count across the cluster.
+
+	count, err := client.ConnectionCount()
+
+	//count=> &{Connections:42}
+*/
+func (c *Client) ConnectionCount() (*ConnectionCountResponse, error) {
+	path := fmt.Sprintf("/apps/%s/connections", c.AppID)
+	u, err := createRequestURL("GET", c.Host, path, c.Key, c.Secret, authTimestamp(), c.Secure, nil, nil, c.Cluster)
+	if err != nil {
+		return nil, err
+	}
+	response, err := c.request("GET", u, nil)
+	if err != nil {
+		return nil, err
+	}
+	return unmarshalledConnectionCount(response)
+}
+
 func (c *Client) validateChannelsAndTrigger(channels []string, eventName string, data interface{}, params TriggerParams) (*TriggerChannelsList, error) {
 	if len(channels) > maxTriggerableChannels {
 		return nil, fmt.Errorf("You cannot trigger on more than %d channels at once", maxTriggerableChannels)

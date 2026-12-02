@@ -15,6 +15,7 @@ import type {
   AnnotationEventsParams,
   AnnotationEventsResponse,
   ChannelAuthResponse,
+  ConnectionCountResponse,
   DeleteAnnotationResponse,
   GetMessageResponse,
   GetOptions,
@@ -177,6 +178,20 @@ class Sockudo {
       path: `/users/${userId}/terminate_connections`,
       body: {},
     });
+  }
+
+  terminateChannelConnections(channel: string): Promise<ResponseWithIdempotency> {
+    validateChannel(channel);
+    return this.post({
+      path: `/channels/${channel}/terminate_connections`,
+      body: {},
+    });
+  }
+
+  getConnectionCount(): Promise<ConnectionCountResponse> {
+    return this.get({
+      path: "/connections",
+    }).then((response) => response.json() as Promise<ConnectionCountResponse>);
   }
 
   forceReconnectUser(userId: string): Promise<ResponseWithIdempotency> {

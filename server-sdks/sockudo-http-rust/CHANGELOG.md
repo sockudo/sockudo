@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Added `terminate_channel_connections` for `POST /channels/{channelName}/terminate_connections`.
+  It closes every connection subscribed to the channel (close code `4009`) and returns a typed
+  `TerminateChannelConnectionsResponse`.
+- Added `connection_count` for `GET /connections`, returning a typed `ConnectionCountResponse`.
 - Use the stable `crypto_secretbox` 0.1 release. The `0.2.0-pre.0` pre-release pinned `aead`
   release candidates that cannot resolve alongside stable `crypto-common` 0.2, so the crate failed
   to build in any project that also used current RustCrypto crates (for example `sockudo-ws`).

@@ -127,6 +127,23 @@ sockudo.list_channels(
 sockudo.get_channel_users("presence-room")
 sockudo.get_channel_history("orders", HistoryParams(limit=50, direction="newest_first"))
 sockudo.get_channel_presence_history("presence-room", PresenceHistoryParams(limit=50))
+
+# The app's current connection count across the cluster: {"connections": 42}
+sockudo.get_connection_count()
+```
+
+### Terminate Channel Connections
+
+Close every connection subscribed to a channel, across all nodes. Connections are closed with code
+`4009`, so Pusher-compatible clients do not reconnect automatically. The response body is
+`{"ok": true, "closed_connections": 3}`:
+
+```python
+# Synchronous
+sockudo.terminate_channel_connections("private-room")
+
+# Asynchronous
+await async_sockudo.terminate_channel_connections("private-room")
 ```
 
 ## User Controls

@@ -11,6 +11,7 @@ A fast, safe, and idiomatic Rust client for interacting with the Sockudo HTTP AP
 - Authorize client subscriptions to private, presence, and encrypted channels
 - Authenticate users for user-specific Sockudo features
 - Terminate user connections
+- Terminate channel connections and read the app connection count
 - Validate and process incoming Sockudo webhooks
 - Configurable host, port, scheme (HTTP/HTTPS), and timeout
 - Asynchronous API using `async/await`
@@ -337,7 +338,35 @@ async fn force_reconnect(sockudo: &Sockudo) -> Result<(), SockudoError> {
 }
 ```
 
-### 10. Handling Webhooks
+### 10. Terminating Channel Connections
+
+Close every connection subscribed to a channel on every node. Sockudo uses close code `4009`, so Pusher clients do not reconnect automatically:
+
+```rust
+use sockudo_http::{Sockudo, SockudoError};
+
+async fn terminate_channel(sockudo: &Sockudo) -> Result<(), SockudoError> {
+    let result = sockudo.terminate_channel_connections("private-room").await?;
+    println!("Closed {} connections", result.closed_connections);
+    Ok(())
+}
+```
+
+### 11. Connection Count
+
+Fetch the app's current connection count across the cluster (Laravel Reverb-compatible `GET /apps/{appId}/connections`):
+
+```rust
+use sockudo_http::{Sockudo, SockudoError};
+
+async fn connections(sockudo: &Sockudo) -> Result<(), SockudoError> {
+    let count = sockudo.connection_count().await?;
+    println!("{} connections", count.connections);
+    Ok(())
+}
+```
+
+### 12. Handling Webhooks
 
 ```rust
 use sockudo_http::{Sockudo, SockudoError, webhook::WebhookEvent};
@@ -387,7 +416,7 @@ fn handle_webhook(sockudo: &Sockudo) -> Result<(), SockudoError> {
 }
 ```
 
-### 11. Example: Integration with Axum
+### 13. Example: Integration with Axum
 
 ```rust
 use axum::{

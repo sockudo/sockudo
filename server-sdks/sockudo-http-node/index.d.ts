@@ -84,6 +84,10 @@ declare class Sockudo {
 
   terminateUserConnections(userId: string): Promise<Response>;
 
+  terminateChannelConnections(channel: string): Promise<Response>;
+
+  getConnectionCount(): Promise<Sockudo.ConnectionCountResponse>;
+
   forceReconnectUser(userId: string): Promise<Response>;
 
   activateDevice(
@@ -283,7 +287,28 @@ declare namespace Sockudo {
     icon?: string;
     sound?: string;
     collapseKey?: string;
+    subtitle?: string;
+    /** HTTPS image URL. */
+    image?: string;
+    /** Absolute badge count (>= 0). */
+    badge?: number;
+    threadId?: string;
+    category?: string;
+    /** Android notification channel. */
+    channelId?: string;
+    /** Replaces a showing notification with the same tag; defaults to `collapseKey`. */
+    tag?: string;
+    /** URL opened when the notification is tapped. */
+    url?: string;
+    priority?: PushPriority;
+    /** Background/silent update. */
+    contentAvailable?: boolean;
+    mutableContent?: boolean;
+    interruptionLevel?: PushInterruptionLevel;
   }
+
+  export type PushPriority = "high" | "normal";
+  export type PushInterruptionLevel = "passive" | "active" | "time-sensitive" | "critical";
   export type ApnsChannelStoragePolicy = "noStorage" | "mostRecent";
   export type ApnsLiveActivityEvent = "start" | "update" | "end";
   export type ApnsLiveActivityPriority = "lowPower" | "conservePower" | "immediate";
@@ -385,6 +410,9 @@ declare namespace Sockudo {
     retained_bytes: number;
     complete: boolean;
     truncated_by_retention: boolean;
+  }
+  export interface ConnectionCountResponse {
+    connections: number;
   }
   export interface HistoryPage {
     items: Array<HistoryItem>;

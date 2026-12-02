@@ -440,6 +440,36 @@ sockudo.forceReconnectUser(userId: "user-123") { result in
 }
 ```
 
+### Terminate Channel Connections
+
+Close every connection subscribed to a channel on every node. Sockudo uses close code `4009`, so Pusher clients do not reconnect automatically:
+
+```swift
+sockudo.terminateChannelConnections(for: Channel(fullName: "private-room")) { result in
+    switch result {
+    case .success(let response):
+        print("Closed \(response.closedConnections) connections")
+    case .failure(let error):
+        print("Error: \(error)")
+    }
+}
+```
+
+### Connection Count
+
+Fetch the app's current connection count across the cluster (Laravel Reverb-compatible `GET /apps/{appId}/connections`):
+
+```swift
+sockudo.connectionCount { result in
+    switch result {
+    case .success(let response):
+        print("\(response.connections) connections")
+    case .failure(let error):
+        print("Error: \(error)")
+    }
+}
+```
+
 ## Apple Live Activities
 
 `ApnsLiveActivity` builds direct recipients, broadcast recipients, and event/priority payloads.

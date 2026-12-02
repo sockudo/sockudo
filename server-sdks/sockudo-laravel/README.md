@@ -128,7 +128,16 @@ $publish = Sockudo::publishPush([
     'payload' => ['title' => 'Order updated'],
     'publishId' => 'order-updated:ord-123:v4',
 ]);
+
+// Close every connection subscribed to a channel, on every node (close code 4009).
+$closed = Sockudo::terminateChannelConnections('private-orders')->closed_connections;
+
+// The app's current connection count across the cluster.
+$connections = Sockudo::getConnectionCount()->connections;
 ```
+
+`terminateChannelConnections` and `getConnectionCount` require a `sockudo/sockudo-php-server`
+release that includes them.
 
 Apple Live Activity broadcast channels are available through
 `createApnsLiveActivityChannel`, `getApnsLiveActivityChannel`,

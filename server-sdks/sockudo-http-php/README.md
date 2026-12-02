@@ -170,6 +170,21 @@ $promise = $sockudo->forceReconnectUserAsync("user-123");
 $promise->wait();
 ```
 
+## Terminate Channel Connections
+
+Close every connection subscribed to a channel, across all nodes. Connections are closed with code
+`4009`, so Pusher-compatible clients do not reconnect automatically:
+
+```php
+// Synchronous
+$result = $sockudo->terminateChannelConnections('private-room');
+$closed = $result->closed_connections;
+
+// Asynchronous
+$promise = $sockudo->terminateChannelConnectionsAsync('private-room');
+$promise->wait();
+```
+
 ## Webhooks
 
 Pass the raw request headers and body to verify and parse incoming webhooks:
@@ -206,6 +221,9 @@ $result = $sockudo->getChannels(['filter_by_prefix' => 'presence-']);
 
 // Get users in a presence channel
 $result = $sockudo->getPresenceUsers('presence-my-channel');
+
+// Get the app's current connection count across the cluster
+$connections = $sockudo->getConnectionCount()->connections;
 ```
 
 ## Laravel Integration
