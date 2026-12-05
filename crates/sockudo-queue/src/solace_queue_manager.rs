@@ -488,6 +488,15 @@ fn dispatch_delivery(shared: &Arc<Shared>, publish: Publish) {
     }
 }
 
+impl Drop for SolaceQueueManager {
+    fn drop(&mut self) {
+        // The event loop and workers hold `Shared`, so an abandoned manager only releases
+        // its connection and tasks if dropping cancels them.
+        self.shared.workers_stop.cancel();
+        self.shared.shutdown.cancel();
+    }
+}
+
 #[async_trait]
 impl QueueInterface for SolaceQueueManager {
     async fn add_to_queue(&self, queue_name: &str, data: JobData) -> Result<()> {
@@ -733,6 +742,18 @@ mod tests {
             confirmations: Mutex::new(Confirmations::default()),
             consumers: DashMap::new(),
         }
+    }
+
+    #[test]
+    fn dropping_the_manager_cancels_the_event_loop_and_workers() {
+        let shared = Arc::new(test_shared());
+        let manager = SolaceQueueManager {
+            shared: shared.clone(),
+            workers: WorkerRegistry::default(),
+        };
+        drop(manager);
+        assert!(shared.workers_stop.is_cancelled());
+        assert!(shared.shutdown.is_cancelled());
     }
 
     #[test]
