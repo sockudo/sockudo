@@ -23,6 +23,7 @@ expects `Package.swift` at the repository root.
 | `sockudo` | `server-sdks/sockudo-http-node` |
 | `sockudo/sockudo-php-server` | `server-sdks/sockudo-http-php` |
 | `sockudo/laravel` | `server-sdks/sockudo-laravel` |
+| `github.com/sockudo/sockudo/server-sdks/sockudo-laravel-go` | `server-sdks/sockudo-laravel-go` |
 | `sockudo-laravel-rust` | `server-sdks/sockudo-laravel-rust` |
 | `sockudo-http-python` | `server-sdks/sockudo-http-python` |
 | `sockudo` | `server-sdks/sockudo-http-ruby` |

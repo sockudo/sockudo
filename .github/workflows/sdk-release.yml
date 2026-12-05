@@ -23,6 +23,7 @@ on:
           - server-python
           - server-php
           - server-laravel
+          - server-laravel-go
           - server-ruby
           - server-go
           - server-rust
@@ -48,6 +49,7 @@ on:
       - "server-python-v*"
       - "server-php-v*"
       - "server-laravel-v*"
+      - "server-sdks/sockudo-laravel-go/v*"
       - "server-ruby-v*"
       - "server-sdks/sockudo-http-go/v*"
       - "server-rust-v*"
@@ -836,6 +838,40 @@ jobs:
         if: ${{ github.event_name == 'push' || inputs.dry_run == false }}
         run: |
           echo "Go modules publish from VCS tags. Push tags like server-sdks/sockudo-http-go/v2.0.0 for the monorepo module path."
+
+  server-laravel-go:
+    name: Gate sockudo-laravel-go
+    runs-on: ubuntu-24.04
+    if: >-
+      ${{
+        (github.event_name == 'workflow_dispatch' && (inputs.package == 'all' || inputs.package == 'server-laravel-go')) ||
+        startsWith(github.ref_name, 'server-sdks/sockudo-laravel-go/v')
+      }}
+    defaults:
+      run:
+        shell: bash
+        working-directory: server-sdks/sockudo-laravel-go
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: server-sdks/sockudo-laravel-go/go.mod
+          cache-dependency-path: server-sdks/sockudo-laravel-go/go.sum
+
+      - name: Verify package
+        run: |
+          test -z "$(gofmt -l .)"
+          go vet ./...
+          go test ./...
+          go list -m all
+
+      - name: Go module publish notice
+        if: ${{ github.event_name == 'push' || inputs.dry_run == false }}
+        run: |
+          echo "Go modules publish from VCS tags. Push tags like server-sdks/sockudo-laravel-go/v0.1.0 for the monorepo module path."
 
   client-swift:
     name: Gate SockudoSwift
