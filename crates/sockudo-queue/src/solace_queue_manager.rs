@@ -536,9 +536,15 @@ impl QueueInterface for SolaceQueueManager {
         self.workers.spawn(async move {
             let permits = Arc::new(Semaphore::new(prefetch));
             let mut in_flight = tokio::task::JoinSet::new();
+            let mut stopping = false;
             loop {
                 let publish = tokio::select! {
-                    _ = shared.workers_stop.cancelled() => break,
+                    _ = shared.workers_stop.cancelled(), if !stopping => {
+                        // Stop new deliveries to this worker, then drain buffered jobs.
+                        shared.consumers.remove(&topic);
+                        stopping = true;
+                        continue;
+                    }
                     Some(result) = in_flight.join_next(), if !in_flight.is_empty() => {
                         if let Err(error) = result {
                             error!(error = %error, "solace queue callback task failed");
@@ -580,7 +586,8 @@ impl QueueInterface for SolaceQueueManager {
     }
 
     async fn disconnect(&self) -> Result<()> {
-        // Drain the workers while the connection is still up, then close it.
+        // Stop consumers first, drain buffered jobs and active callbacks while the connection is
+        // still up, then close the connection.
         self.shared.workers_stop.cancel();
         self.workers
             .shutdown(Duration::from_millis(

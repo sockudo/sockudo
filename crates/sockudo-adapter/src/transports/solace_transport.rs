@@ -21,7 +21,7 @@ use sockudo_core::error::{Error, Result};
 use sockudo_core::metrics::MetricsInterface;
 use sockudo_core::options::SolaceAdapterConfig;
 use sockudo_core::solace_client::{build_mqtt_options, qos_from_config};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 use tokio::sync::{mpsc, oneshot};
@@ -121,7 +121,8 @@ struct Shared {
 pub struct SolaceTransport {
     shared: Arc<Shared>,
     config: SolaceAdapterConfig,
-    owner_count: Arc<AtomicUsize>,
+    /// Only the original transport cancels shutdown on drop; clones share the connection.
+    owns_shutdown: bool,
 }
 
 #[async_trait]
@@ -202,7 +203,7 @@ impl HorizontalTransport for SolaceTransport {
         Ok(Self {
             shared,
             config,
-            owner_count: Arc::new(AtomicUsize::new(1)),
+            owns_shutdown: true,
         })
     }
 
@@ -556,18 +557,17 @@ fn spawn_request_handler(
 
 impl Clone for SolaceTransport {
     fn clone(&self) -> Self {
-        self.owner_count.fetch_add(1, Ordering::Relaxed);
         Self {
             shared: self.shared.clone(),
             config: self.config.clone(),
-            owner_count: self.owner_count.clone(),
+            owns_shutdown: false,
         }
     }
 }
 
 impl Drop for SolaceTransport {
     fn drop(&mut self) {
-        if self.owner_count.fetch_sub(1, Ordering::AcqRel) == 1 {
+        if self.owns_shutdown {
             self.shared.shutdown.cancel();
         }
     }
