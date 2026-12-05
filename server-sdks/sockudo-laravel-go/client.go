@@ -51,16 +51,13 @@ func (c *Client) newSDKClient(ctx context.Context) (*sdk.Client, error) {
 		return baseTransport.RoundTrip(req.WithContext(ctx))
 	})
 
-	auto := false
-
 	return &sdk.Client{
-		AppID:              cfg.AppID,
-		Key:                cfg.Key,
-		Secret:             cfg.Secret,
-		Host:               cfg.address(),
-		Secure:             cfg.Scheme == "https",
-		HTTPClient:         &hc,
-		AutoIdempotencyKey: &auto,
+		AppID:      cfg.AppID,
+		Key:        cfg.Key,
+		Secret:     cfg.Secret,
+		Host:       cfg.address(),
+		Secure:     cfg.Scheme == "https",
+		HTTPClient: &hc,
 	}, nil
 }
 
@@ -77,16 +74,14 @@ func (c *Client) SDK() (*sdk.Client, error) {
 	}
 
 	cfg := c.config.withDefaults()
-	auto := false
 
 	return &sdk.Client{
-		AppID:              cfg.AppID,
-		Key:                cfg.Key,
-		Secret:             cfg.Secret,
-		Host:               cfg.address(),
-		Secure:             cfg.Scheme == "https",
-		HTTPClient:         c.base,
-		AutoIdempotencyKey: &auto,
+		AppID:      cfg.AppID,
+		Key:        cfg.Key,
+		Secret:     cfg.Secret,
+		Host:       cfg.address(),
+		Secure:     cfg.Scheme == "https",
+		HTTPClient: c.base,
 	}, nil
 }
 
