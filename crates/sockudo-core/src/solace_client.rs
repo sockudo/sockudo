@@ -5,9 +5,10 @@
 
 use crate::error::{Error, Result};
 use crate::options::{SolaceAdapterConfig, SolaceConnectionType};
+use rumqttc::Broker;
+use rumqttc::MqttOptions;
 use rumqttc::TlsConfiguration;
-use rumqttc::v5::MqttOptions;
-use rumqttc::v5::mqttbytes::QoS;
+use rumqttc::mqttbytes::QoS;
 use std::time::Duration;
 
 /// Convert the configured QoS level to the MQTT type.
@@ -25,14 +26,30 @@ pub fn build_mqtt_options(config: &SolaceAdapterConfig, client_id: &str) -> Resu
     config.validate().map_err(Error::Config)?;
 
     let port = config.effective_port();
-    let mut options = if config.connection_type.is_websocket() {
-        MqttOptions::new(client_id, config.websocket_url(), port)
-    } else {
-        MqttOptions::new(client_id, config.host.clone(), port)
+    let mut options = match config.connection_type {
+        SolaceConnectionType::Ws => MqttOptions::new(
+            client_id,
+            Broker::websocket(config.websocket_url())
+                .map_err(|e| Error::Config(format!("invalid solace websocket url: {e}")))?,
+        ),
+        // `Broker::websocket` rejects `wss://` URLs; this constructor builds the
+        // secure broker and selects the WSS transport in one step.
+        SolaceConnectionType::Wss => MqttOptions::websocket_with_tls_config(
+            client_id,
+            config.websocket_url(),
+            tls_configuration(config)?,
+        )
+        .map_err(|e| Error::Config(format!("invalid solace websocket url: {e}")))?,
+        SolaceConnectionType::Mqtt | SolaceConnectionType::Mqtts => {
+            MqttOptions::new(client_id, Broker::tcp(config.host.clone(), port))
+        }
     };
 
-    options.set_keep_alive(Duration::from_secs(config.keep_alive_secs));
-    options.set_connection_timeout(config.connection_timeout_ms.div_ceil(1000).max(1));
+    // `keep_alive_secs` is a `u64` in the config; the MQTT field is a `u16`, so saturate.
+    options.set_keep_alive(u16::try_from(config.keep_alive_secs).unwrap_or(u16::MAX));
+    options.set_connect_timeout(Duration::from_secs(
+        config.connection_timeout_ms.div_ceil(1000).max(1),
+    ));
     options.set_max_packet_size(Some(config.max_packet_size_bytes));
     options.set_clean_start(true);
 
@@ -51,9 +68,7 @@ pub fn build_mqtt_options(config: &SolaceAdapterConfig, client_id: &str) -> Resu
             options.set_transport(rumqttc::Transport::ws());
         }
         SolaceConnectionType::Wss => {
-            options.set_transport(rumqttc::Transport::wss_with_config(tls_configuration(
-                config,
-            )?));
+            // Already selected by `MqttOptions::websocket_with_tls_config` above.
         }
     }
 
@@ -94,8 +109,8 @@ mod tests {
     fn tcp_uses_host_and_default_port() {
         let options = build_mqtt_options(&config(SolaceConnectionType::Mqtt), "c1").unwrap();
         assert_eq!(
-            options.broker_address(),
-            ("broker.example".to_string(), 1883)
+            options.broker().tcp_address(),
+            Some(("broker.example", 1883))
         );
         assert!(matches!(options.transport(), rumqttc::Transport::Tcp));
     }
@@ -106,8 +121,8 @@ mod tests {
         cfg.ws_path = "mqtt".to_string();
         let options = build_mqtt_options(&cfg, "c1").unwrap();
         assert_eq!(
-            options.broker_address(),
-            ("ws://broker.example:8000/mqtt".to_string(), 8000)
+            options.broker().websocket_url(),
+            Some("ws://broker.example:8000/mqtt")
         );
         assert!(matches!(options.transport(), rumqttc::Transport::Ws));
     }

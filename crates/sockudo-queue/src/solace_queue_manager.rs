@@ -23,9 +23,10 @@ use bytes::Bytes;
 use dashmap::DashMap;
 use parking_lot::Mutex;
 use rumqttc::Outgoing;
-use rumqttc::v5::mqttbytes::QoS;
-use rumqttc::v5::mqttbytes::v5::{PubAckReason, Publish, PublishProperties};
-use rumqttc::v5::{AsyncClient, Event, EventLoop, Incoming};
+use rumqttc::PublishOptions;
+use rumqttc::mqttbytes::QoS;
+use rumqttc::mqttbytes::v5::{PubAckReason, Publish, PublishProperties, SubscribeReasonCode};
+use rumqttc::{AsyncClient, Event, EventLoop, Incoming};
 use sockudo_core::error::{Error, Result};
 use sockudo_core::options::{QueueReliabilityConfig, SolaceAdapterConfig, validate_solace_topic};
 use sockudo_core::queue::{
@@ -113,7 +114,9 @@ impl SolaceQueueManager {
         // Solace rejects shared subscriptions on sessions that outlive the connection.
         options.set_clean_start(true);
 
-        let (client, mut eventloop) = AsyncClient::new(options, REQUEST_CHANNEL_CAPACITY);
+        let (client, mut eventloop) = AsyncClient::builder(options)
+            .capacity(REQUEST_CHANNEL_CAPACITY)
+            .build();
 
         let connect_timeout = Duration::from_millis(config.connection_timeout_ms.max(1));
         match tokio::time::timeout(connect_timeout, async {
@@ -220,12 +223,12 @@ impl Shared {
         };
         let outcome = tokio::time::timeout_at(deadline, async {
             self.client
-                .publish_with_properties(
+                .publish(
                     topic,
-                    QoS::AtLeastOnce,
-                    false,
                     Bytes::from(payload),
-                    properties,
+                    PublishOptions::new(QoS::AtLeastOnce)
+                        .retain(false)
+                        .properties(properties),
                 )
                 .await
                 .map_err(|e| Error::Queue(format!("Failed to publish Solace job: {e}")))?;
@@ -426,12 +429,9 @@ async fn run_event_loop(shared: Arc<Shared>, mut eventloop: EventLoop) {
             Ok(Event::Incoming(Incoming::SubAck(ack))) => {
                 shared.on_suback(
                     ack.pkid,
-                    ack.return_codes.iter().all(|code| {
-                        matches!(
-                            code,
-                            rumqttc::v5::mqttbytes::v5::SubscribeReasonCode::Success(_)
-                        )
-                    }),
+                    ack.return_codes
+                        .iter()
+                        .all(|code| matches!(code, SubscribeReasonCode::Success(_))),
                 );
             }
             Ok(Event::Incoming(Incoming::PubAck(ack))) => {
@@ -728,7 +728,7 @@ mod tests {
 
     fn test_shared() -> Shared {
         let options = build_mqtt_options(&SolaceAdapterConfig::default(), "test").unwrap();
-        let (client, _eventloop) = AsyncClient::new(options, 8);
+        let (client, _eventloop) = AsyncClient::builder(options).capacity(8).build();
         Shared {
             client,
             config: SolaceAdapterConfig::default(),

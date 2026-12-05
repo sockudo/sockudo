@@ -13,10 +13,11 @@ use async_trait::async_trait;
 use bytes::Bytes;
 use parking_lot::Mutex;
 use rumqttc::Outgoing;
-use rumqttc::v5::mqttbytes::QoS;
-use rumqttc::v5::mqttbytes::v5::Publish;
-use rumqttc::v5::mqttbytes::v5::{Filter, SubscribeReasonCode};
-use rumqttc::v5::{AsyncClient, Event, EventLoop, Incoming};
+use rumqttc::PublishOptions;
+use rumqttc::mqttbytes::QoS;
+use rumqttc::mqttbytes::v5::Publish;
+use rumqttc::mqttbytes::v5::{SubscribeFilter, SubscribeReasonCode};
+use rumqttc::{AsyncClient, Event, EventLoop, Incoming};
 use sockudo_core::error::{Error, Result};
 use sockudo_core::metrics::MetricsInterface;
 use sockudo_core::options::SolaceAdapterConfig;
@@ -132,7 +133,9 @@ impl HorizontalTransport for SolaceTransport {
     async fn new(config: Self::Config) -> Result<Self> {
         let client_id = format!("sockudo-adapter-{}", uuid::Uuid::new_v4().simple());
         let options = build_mqtt_options(&config, &client_id)?;
-        let (client, mut eventloop) = AsyncClient::new(options, REQUEST_CHANNEL_CAPACITY);
+        let (client, mut eventloop) = AsyncClient::builder(options)
+            .capacity(REQUEST_CHANNEL_CAPACITY)
+            .build();
 
         // Fail fast when the broker is unreachable or rejects the credentials.
         let connect_timeout = Duration::from_millis(config.connection_timeout_ms.max(1));
@@ -298,9 +301,11 @@ async fn publish_payload(shared: &Shared, topic: &str, payload: Vec<u8>) -> Resu
     }
     match tokio::time::timeout(
         shared.publish_timeout,
-        shared
-            .client
-            .publish(topic, shared.qos, false, Bytes::from(payload)),
+        shared.client.publish(
+            topic,
+            Bytes::from(payload),
+            PublishOptions::new(shared.qos).retain(false),
+        ),
     )
     .await
     {
@@ -318,11 +323,11 @@ async fn subscribe_all(shared: &Shared) -> Result<()> {
     let _guard = shared.subscribe_lock.lock().await;
     let (tx, rx) = oneshot::channel();
     *shared.subscribe_waiter.lock() = Some(tx);
-    let filters: Vec<Filter> = shared
+    let filters: Vec<SubscribeFilter> = shared
         .topics
         .all()
         .into_iter()
-        .map(|topic| Filter::new(topic, shared.qos))
+        .map(|topic| SubscribeFilter::new(topic, shared.qos))
         .collect();
     if let Err(e) = shared.client.subscribe_many(filters).await {
         *shared.subscribe_waiter.lock() = None;
