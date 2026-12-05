@@ -365,7 +365,13 @@ impl SolaceAdapterConfig {
         } else {
             format!("/{path}")
         };
-        format!("{scheme}://{}:{}{path}", self.host, self.effective_port())
+        // A bare IPv6 address needs brackets to be a valid URL authority.
+        let host = if self.host.contains(':') && !self.host.starts_with('[') {
+            format!("[{}]", self.host)
+        } else {
+            self.host.clone()
+        };
+        format!("{scheme}://{host}:{}{path}", self.effective_port())
     }
 
     pub fn validate(&self) -> Result<(), String> {
@@ -785,6 +791,23 @@ impl Default for OmqAdapterConfig {
 #[cfg(test)]
 mod tests {
     use super::{ClusterBroadcastMode, IggyConfig, IggyConnectionCandidate, IggyDurability};
+
+    #[test]
+    fn solace_websocket_url_brackets_ipv6_hosts() {
+        for (host, expected) in [
+            ("::1", "ws://[::1]:8000"),
+            ("[::1]", "ws://[::1]:8000"),
+            ("2001:db8::1", "ws://[2001:db8::1]:8000"),
+            ("127.0.0.1", "ws://127.0.0.1:8000"),
+        ] {
+            let config = super::SolaceAdapterConfig {
+                connection_type: super::SolaceConnectionType::Ws,
+                host: host.to_string(),
+                ..Default::default()
+            };
+            assert_eq!(config.websocket_url(), expected, "{host}");
+        }
+    }
 
     #[test]
     fn iggy_polling_defaults_to_low_latency_interval() {
