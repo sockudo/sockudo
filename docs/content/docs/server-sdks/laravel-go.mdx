@@ -1,0 +1,90 @@
+---
+title: Laravel Go
+description: Use Sockudo from Laravel Go with native package registration, DI, Reverb-compatible broadcasting, and capability tokens.
+icon: RadioTower
+---
+
+`sockudo-laravel-go` connects a [Laravel Go](https://github.com/laravel/go-framework)
+application to Sockudo. It builds on the official [Go server SDK](/docs/server-sdks/go) and provides:
+
+- A Laravel Go package (`laravel.Package`) registered via `Options.Packages`.
+- A `*sockudo.Manager` service in the container, accessible with `sockudo.From(ctx)`.
+- Native Laravel Go `*broadcast.Reverb` connection for Pusher-compatible publish/channel auth.
+- A publish-only `broadcast.Connection` adapter.
+- Capability token issuing and a `sockudo:check` command.
+
+## Install
+
+```bash title="Terminal"
+go get github.com/sockudo/sockudo/server-sdks/sockudo-laravel-go
+```
+
+## Register
+
+```go title="bootstrap/app.go"
+package bootstrap
+
+import (
+	sockudo "github.com/sockudo/sockudo/server-sdks/sockudo-laravel-go"
+	"go.laravel.com"
+)
+
+func Options() laravel.Options {
+	return laravel.Options{
+		Packages: []laravel.Package{sockudo.New()},
+	}
+}
+```
+
+## Configure
+
+```bash title=".env"
+SOCKUDO_APP_ID=app-id
+SOCKUDO_APP_KEY=app-key
+SOCKUDO_APP_SECRET=app-secret
+SOCKUDO_HOST=127.0.0.1
+SOCKUDO_PORT=6001
+SOCKUDO_SCHEME=http
+SOCKUDO_TIMEOUT=10
+SOCKUDO_CONNECTION=default
+```
+
+For multiple connections, pass `sockudo.WithConfig(...)` to `sockudo.New()`.
+
+## Usage
+
+```go
+client := sockudo.From(ctx)
+err := client.Trigger(ctx, "orders", "order.updated", map[string]any{"id": 42})
+```
+
+Named connection:
+
+```go
+eu, err := sockudo.From(ctx).Connection("eu")
+```
+
+## Laravel Go broadcasting
+
+Sockudo is Pusher-protocol compatible. Use the native Reverb connection for Laravel Go broadcaster/auth integration:
+
+```go
+reverb, err := sockudo.From(ctx).Reverb()
+_ = reverb
+```
+
+## Capability tokens
+
+```go
+token, err := sockudo.From(ctx).CapabilityToken(map[string][]string{
+	"private-orders.*": {"subscribe", "publish"},
+}, "user-1", time.Hour)
+```
+
+## Command
+
+```bash
+go run . artisan sockudo:check
+go run . artisan sockudo:check --config-only
+go run . artisan sockudo:check --connection=eu
+```
