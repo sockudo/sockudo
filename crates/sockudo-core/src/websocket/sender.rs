@@ -103,14 +103,21 @@ impl MessageSender {
             let mut batch_bytes = 0usize;
             let mut counted_bytes = 0usize;
 
+            // One shutdown waiter for the writer's lifetime. Creating `cancelled()`
+            // per frame locks the token's mutex to register and again to drop the
+            // waiter, on a cache line the publishing thread also touches.
+            let mut cancelled = std::pin::pin!(async {
+                match shutdown {
+                    Some(token) => token.cancelled().await,
+                    None => std::future::pending().await,
+                }
+            });
+
             'writer: loop {
-                let first = match shutdown {
-                    Some(token) => tokio::select! {
-                        biased;
-                        _ = token.cancelled() => break,
-                        frame = receiver.recv() => frame,
-                    },
-                    None => receiver.recv().await,
+                let first = tokio::select! {
+                    biased;
+                    _ = &mut cancelled => break,
+                    frame = receiver.recv() => frame,
                 };
                 let Ok(mut frame) = first else { break };
 

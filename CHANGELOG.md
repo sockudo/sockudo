@@ -23,6 +23,16 @@ every node runs this release.
   15 days for HMS.
 - APNs overrides accept the `location`, `pushtotalk`, `widgets`, `controls` and `accessory` push
   types, and `apns-priority: 1`.
+- `[http_api] keep_alive_timeout_seconds` (default `15`, env `HTTP_API_KEEP_ALIVE_TIMEOUT_SECONDS`)
+  closes HTTP/1 API connections that stay idle that long; `0` keeps the old one request per
+  connection.
+
+### Changed
+
+- HTTP API responses on the TCP and TLS listeners no longer send `Connection: close`, so clients
+  reuse connections instead of opening one per request. Publishing over a reused connection skips
+  the TCP (and TLS) handshake. The Unix socket listener still closes API connections after each
+  response.
 
 ### Fixed
 

@@ -537,6 +537,10 @@ v2_ungraceful_timeout_seconds = 15
 
 [http_api]
 request_limit_in_mb = 10
+# Seconds an idle HTTP/1 API connection stays open for its next request on the
+# TCP/TLS listener. 0 closes the connection after every response. The Unix
+# socket listener always closes API connections after each response.
+keep_alive_timeout_seconds = 15
 # Mounts GET /usage, /stats and /operator/stats. The stats routes require a
 # Pusher-signed request and only report the signing app. /up/{appId} answers
 # like /up and does not reveal whether an app id exists.

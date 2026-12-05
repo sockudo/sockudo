@@ -642,16 +642,21 @@ impl SockudoServer {
                 .layer(axum::Extension(self.state.apns_channel_manager.clone()));
         }
 
-        // Prevent idle HTTP connection buildup on API routes
-        api_router = api_router.layer(axum_middleware::map_response(
-            |mut response: axum::response::Response| async move {
-                response.headers_mut().insert(
-                    axum::http::header::CONNECTION,
-                    axum::http::HeaderValue::from_static("close"),
-                );
-                response
-            },
-        ));
+        // TCP and TLS listeners close idle API connections with an HTTP/1 idle
+        // timeout (`http_api.keep_alive_timeout_seconds`), so clients can reuse a
+        // connection. The Unix socket listener has no idle timeout, and `0` asks
+        // for no reuse: there, close after every API response instead.
+        if self.config.unix_socket.enabled || self.config.http_api.keep_alive_timeout_seconds == 0 {
+            api_router = api_router.layer(axum_middleware::map_response(
+                |mut response: axum::response::Response| async move {
+                    response.headers_mut().insert(
+                        axum::http::header::CONNECTION,
+                        axum::http::HeaderValue::from_static("close"),
+                    );
+                    response
+                },
+            ));
+        }
 
         if let Some(limiter) = self.state.app_api_rate_limiter.clone() {
             api_router = api_router.layer(axum::Extension(AppApiRateLimiter(limiter)));
