@@ -3,7 +3,7 @@ module github.com/sockudo/sockudo/server-sdks/sockudo-laravel-go
 go 1.27.0
 
 require (
-	github.com/sockudo/sockudo/server-sdks/sockudo-http-go/v2 v2.2.0
+	github.com/sockudo/sockudo/server-sdks/sockudo-http-go/v2 v2.2.1-0.20261205113618-a9c34b510bcc
 	go.laravel.com v0.2.0
 )
 
@@ -41,4 +41,4 @@ require (
 	google.golang.org/protobuf v1.36.12 // indirect
 )
 
-replace github.com/sockudo/sockudo/server-sdks/sockudo-http-go/v2 => ../sockudo-http-go
+replace github.com/sockudo/sockudo/server-sdks/sockudo-http-go/v2 => github.com/sockudo/sockudo/server-sdks/sockudo-http-go/v2 v2.2.1-0.20261205113618-a9c34b510bcc
