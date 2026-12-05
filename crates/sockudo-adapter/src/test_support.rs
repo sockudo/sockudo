@@ -543,3 +543,37 @@ macro_rules! delegate_connection_manager {
         }
     };
 }
+
+/// Test `QueueInterface` that forwards every enqueued webhook event onto an
+/// unbounded channel without running a background HTTP delivery worker.
+pub struct CapturingWebhookQueue(pub tokio::sync::mpsc::UnboundedSender<sonic_rs::Value>);
+
+#[async_trait]
+impl sockudo_core::queue::QueueInterface for CapturingWebhookQueue {
+    async fn add_to_queue(
+        &self,
+        _: &str,
+        data: sockudo_core::webhook_types::JobData,
+    ) -> Result<()> {
+        for event in data.payload.events {
+            self.0.send(event).unwrap();
+        }
+        Ok(())
+    }
+
+    async fn process_queue(
+        &self,
+        _: &str,
+        _: sockudo_core::webhook_types::JobProcessorFnAsync,
+    ) -> Result<()> {
+        Ok(())
+    }
+
+    async fn disconnect(&self) -> Result<()> {
+        Ok(())
+    }
+
+    async fn check_health(&self) -> Result<()> {
+        Ok(())
+    }
+}

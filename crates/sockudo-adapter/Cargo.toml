@@ -74,6 +74,8 @@ md5 = { workspace = true }
 sockudo-app = { workspace = true }
 sockudo-cache = { workspace = true, features = ["redis"] }
 sockudo-queue = { workspace = true }
+tokio = { workspace = true, features = ["test-util"] }
+tracing-subscriber = { workspace = true }
 num_cpus = { workspace = true }
 papaya = { workspace = true }
 criterion = { workspace = true }

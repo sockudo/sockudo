@@ -766,27 +766,13 @@ impl PresenceManager {
         };
 
         if should_send_event {
-            if let Some(webhook_integration) = webhook_integration {
-                let wi = Arc::clone(webhook_integration);
-                let cm = Arc::clone(connection_manager);
-                let app = app_config.clone();
-                let ch = channel.to_string();
-                let uid = user_id.to_string();
-                webhook_integration.spawn_deferred(async move {
-                    tokio::time::sleep(std::time::Duration::from_secs(3)).await;
-                    let still_gone = match Self::user_has_other_connections_in_presence_channel(
-                        cm, &app.id, &ch, &uid, None,
-                    )
-                    .await
-                    {
-                        Ok(has_connections) => !has_connections,
-                        Err(_) => true,
-                    };
-                    if still_gone && let Err(e) = wi.send_member_removed(&app, &ch, &uid).await {
-                        tracing::warn!(user_id = %uid, channel = %ch, error = %e, "failed to send member_removed webhook");
-                    }
-                });
-            }
+            Self::spawn_deferred_member_removed_webhook(
+                connection_manager,
+                webhook_integration,
+                app_config,
+                channel,
+                user_id,
+            );
 
             debug!(user_id = %user_id, channel = %channel, "successfully processed member_removed");
 
@@ -1128,7 +1114,16 @@ impl PresenceManager {
                 .await
                 {
                     Ok(has_connections) => !has_connections,
-                    Err(_) => true,
+                    Err(e) => {
+                        warn!(
+                            app_id = %app.id,
+                            channel = %ch,
+                            user_id = %uid,
+                            error = %e,
+                            "failed to check remaining presence connections before deferred member_removed webhook, sending removal webhook"
+                        );
+                        true
+                    }
                 };
                 if still_gone && let Err(e) = wi.send_member_removed(&app, &ch, &uid).await {
                     tracing::warn!(user_id = %uid, channel = %ch, error = %e, "failed to send member_removed webhook");
@@ -1234,11 +1229,15 @@ mod tests {
     }
 
     struct TestAdapter {
-        counts: StdMutex<VecDeque<usize>>,
+        counts: StdMutex<VecDeque<Result<usize>>>,
     }
 
     impl TestAdapter {
         fn new(counts: Vec<usize>) -> Self {
+            Self::with_results(counts.into_iter().map(Ok).collect())
+        }
+
+        fn with_results(counts: Vec<Result<usize>>) -> Self {
             Self {
                 counts: StdMutex::new(counts.into()),
             }
@@ -1257,7 +1256,7 @@ mod tests {
             _channel: &str,
             _excluding_socket: Option<&SocketId>,
         ) -> Result<usize> {
-            Ok(self.counts.lock().unwrap().pop_front().unwrap_or_default())
+            self.counts.lock().unwrap().pop_front().unwrap_or(Ok(0))
         }
     }
     delegate_connection_manager!(TestAdapter);
@@ -1782,6 +1781,198 @@ mod tests {
         assert!(
             Arc::ptr_eq(&active_lock, &retained),
             "cleanup_stale_locks evicted an in-use lock"
+        );
+    }
+
+    const DEFERRED_CHECK_FALLBACK_WARN: &str = "failed to check remaining presence connections before deferred member_removed webhook, sending removal webhook";
+
+    struct DeferredWebhookHarness {
+        manager: PresenceManager,
+        adapter: Arc<TestAdapter>,
+        connection_manager: Arc<dyn ConnectionManager + Send + Sync>,
+        webhooks: Arc<WebhookIntegration>,
+        app: App,
+        webhook_events: tokio::sync::mpsc::UnboundedReceiver<sonic_rs::Value>,
+        log_buf: Arc<StdMutex<Vec<u8>>>,
+        log_guard: Option<tracing::subscriber::DefaultGuard>,
+    }
+
+    impl DeferredWebhookHarness {
+        async fn new(counts: Vec<Result<usize>>) -> Self {
+            use crate::test_support::CapturingWebhookQueue;
+            use sockudo_core::webhook_types::Webhook;
+            use sockudo_webhook::{WebhookConfig, integration::QueueManager};
+
+            #[derive(Clone)]
+            struct LogWriter(Arc<StdMutex<Vec<u8>>>);
+            impl std::io::Write for LogWriter {
+                fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                    self.0.lock().unwrap().extend_from_slice(bytes);
+                    Ok(bytes.len())
+                }
+                fn flush(&mut self) -> std::io::Result<()> {
+                    Ok(())
+                }
+            }
+
+            let log_buf = Arc::new(StdMutex::new(Vec::new()));
+            let writer = LogWriter(Arc::clone(&log_buf));
+            let subscriber = tracing_subscriber::fmt()
+                .json()
+                .without_time()
+                .with_max_level(tracing::Level::WARN)
+                .with_writer(move || writer.clone())
+                .finish();
+            // set_default is thread-local, so it only reaches the spawn_deferred task
+            // because #[tokio::test] runs a current_thread runtime; adding
+            // flavor = "multi_thread" to this test would silently stop the capture.
+            let log_guard = Some(tracing::subscriber::set_default(subscriber));
+
+            let manager = PresenceManager::new();
+            let adapter = Arc::new(TestAdapter::with_results(counts));
+            let connection_manager: Arc<dyn ConnectionManager + Send + Sync> = adapter.clone();
+            let (webhook_tx, webhook_events) = tokio::sync::mpsc::unbounded_channel();
+            let webhooks = Arc::new(
+                WebhookIntegration::new(
+                    WebhookConfig::default(),
+                    Arc::new(sockudo_app::memory_app_manager::MemoryAppManager::new()),
+                    Some(Arc::new(QueueManager::new(Box::new(
+                        CapturingWebhookQueue(webhook_tx),
+                    )))),
+                )
+                .await
+                .unwrap(),
+            );
+            let mut app = test_app();
+            app.policy.webhooks = Some(vec![Webhook {
+                event_types: vec!["member_removed".into()],
+                ..Default::default()
+            }]);
+
+            Self {
+                manager,
+                adapter,
+                connection_manager,
+                webhooks,
+                app,
+                webhook_events,
+                log_buf,
+                log_guard,
+            }
+        }
+
+        async fn trigger_member_removed(&self, user_id: &str) {
+            self.manager
+                .handle_member_removed(
+                    &self.connection_manager,
+                    Arc::new(MemoryPresenceHistoryStore::new(Default::default())),
+                    false,
+                    Some(&self.webhooks),
+                    None,
+                    &self.app,
+                    "presence-room",
+                    user_id,
+                    None,
+                    PresenceHistoryEventCause::Disconnect,
+                    None,
+                    0,
+                    None,
+                )
+                .await
+                .unwrap();
+        }
+
+        fn take_log_entries(&mut self) -> Vec<sonic_rs::Value> {
+            drop(self.log_guard.take());
+            let raw = String::from_utf8(self.log_buf.lock().unwrap().clone()).unwrap();
+            raw.lines()
+                .filter(|line| !line.trim().is_empty())
+                .map(|line| {
+                    sonic_rs::from_str::<sonic_rs::Value>(line)
+                        .unwrap_or_else(|e| panic!("invalid JSON log line `{line}`: {e}"))
+                })
+                .collect()
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn deferred_member_removed_webhook_logs_warn_and_sends_on_check_error() {
+        use sonic_rs::JsonValueTrait;
+
+        let mut harness = DeferredWebhookHarness::new(vec![
+            Ok(0),
+            Err(sockudo_core::error::Error::Connection(
+                "simulated presence check failure".into(),
+            )),
+        ])
+        .await;
+
+        harness.trigger_member_removed("errored-user").await;
+        tokio::time::advance(Duration::from_secs(3)).await;
+        harness.webhooks.shutdown().await.unwrap();
+
+        assert!(
+            harness.adapter.counts.lock().unwrap().is_empty(),
+            "both initial and deferred connection checks must run"
+        );
+
+        let event = harness
+            .webhook_events
+            .try_recv()
+            .expect("fallback must still enqueue member_removed webhook");
+        assert_eq!(event["name"].as_str(), Some("member_removed"));
+        assert_eq!(event["channel"].as_str(), Some("presence-room"));
+        assert_eq!(event["user_id"].as_str(), Some("errored-user"));
+        assert!(
+            harness.webhook_events.try_recv().is_err(),
+            "fallback must enqueue exactly one webhook event"
+        );
+
+        let entries = harness.take_log_entries();
+        assert_eq!(
+            entries.len(),
+            1,
+            "expected exactly one WARN log entry, got: {entries:?}"
+        );
+        let entry = &entries[0];
+        assert_eq!(entry["level"].as_str(), Some("WARN"));
+        assert_eq!(entry["target"].as_str(), Some("sockudo_adapter::presence"));
+        assert_eq!(
+            entry["fields"]["message"].as_str(),
+            Some(DEFERRED_CHECK_FALLBACK_WARN)
+        );
+        assert_eq!(entry["fields"]["app_id"].as_str(), Some("app-1"));
+        assert_eq!(entry["fields"]["channel"].as_str(), Some("presence-room"));
+        assert_eq!(entry["fields"]["user_id"].as_str(), Some("errored-user"));
+        assert!(
+            entry["fields"]["error"]
+                .as_str()
+                .is_some_and(|e| e.contains("simulated presence check failure")),
+            "expected error field to contain underlying cause, got: {entry}"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn deferred_member_removed_webhook_suppresses_send_on_reconnect() {
+        let mut harness = DeferredWebhookHarness::new(vec![Ok(0), Ok(1)]).await;
+
+        harness.trigger_member_removed("reconnected-user").await;
+        tokio::time::advance(Duration::from_secs(3)).await;
+        harness.webhooks.shutdown().await.unwrap();
+
+        assert!(
+            harness.adapter.counts.lock().unwrap().is_empty(),
+            "both initial and deferred connection checks must run"
+        );
+        assert!(
+            harness.webhook_events.try_recv().is_err(),
+            "a user who reconnected inside the grace window must not get a member_removed webhook"
+        );
+
+        let entries = harness.take_log_entries();
+        assert!(
+            entries.is_empty(),
+            "reconnect suppression must not emit the fallback warning or any other WARN log, got: {entries:?}"
         );
     }
 }
