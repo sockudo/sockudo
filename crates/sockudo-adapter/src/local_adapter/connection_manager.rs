@@ -6,7 +6,7 @@ use async_trait::async_trait;
 use sockudo_core::app::AppManager;
 use sockudo_core::channel::PresenceMemberInfo;
 use sockudo_core::error::{Error, Result};
-use sockudo_core::namespace::{Namespace, SocketInitOptions};
+use sockudo_core::namespace::{ChannelSocketSnapshot, Namespace, SocketInitOptions};
 use sockudo_core::websocket::{SocketId, WebSocketRef};
 use sockudo_protocol::WireFormat;
 use sockudo_protocol::messages::{PusherMessage, generate_message_id};
@@ -35,6 +35,51 @@ pub(super) fn partition_by_append_and_wire_format(
     groups
 }
 
+/// V1 fanout targets: the channel's shared snapshot when it can be used
+/// directly, otherwise references resolved for this publish.
+pub(super) enum V1Targets {
+    Shared(Arc<ChannelSocketSnapshot>),
+    Owned(Vec<WebSocketRef>),
+}
+
+impl V1Targets {
+    pub(super) fn sockets(&self) -> &[WebSocketRef] {
+        match self {
+            Self::Shared(snapshot) => &snapshot.v1,
+            Self::Owned(sockets) => sockets,
+        }
+    }
+}
+
+/// Resolve the V1 and V2 targets of a publish. V1 targets from a shared
+/// snapshot still contain `except`; the V1 send skips it. V2 targets are owned
+/// because the V2 path filters them in place.
+pub(super) fn resolve_channel_targets(
+    namespace: &Namespace,
+    channel: &str,
+    except: Option<&SocketId>,
+) -> Result<(V1Targets, Vec<WebSocketRef>)> {
+    if let Some(user_id) = channel.strip_prefix("#server-to-user-") {
+        let (v1, v2) = namespace
+            .get_user_sockets(user_id)?
+            .into_iter()
+            .filter(|socket| except != Some(socket.get_socket_id_sync()))
+            .partition(|s| s.protocol_version == sockudo_protocol::ProtocolVersion::V1);
+        return Ok((V1Targets::Owned(v1), v2));
+    }
+    if let Some(snapshot) = namespace.channel_socket_snapshot(channel) {
+        let v2 = snapshot
+            .v2
+            .iter()
+            .filter(|socket| except != Some(socket.get_socket_id_sync()))
+            .cloned()
+            .collect();
+        return Ok((V1Targets::Shared(snapshot), v2));
+    }
+    let (v1, v2) = namespace.get_matching_channel_socket_refs_partitioned_except(channel, except);
+    Ok((V1Targets::Owned(v1), v2))
+}
+
 async fn send_v2_append_mode_groups(
     adapter: &LocalAdapter,
     message: PusherMessage,
@@ -43,7 +88,7 @@ async fn send_v2_append_mode_groups(
     for ((append_mode, wire_format), sockets) in partition_by_append_and_wire_format(sockets) {
         let mode_message = crate::v2_broadcast::apply_append_mode(message.clone(), append_mode);
         let prepared = crate::v2_broadcast::prepare_v2_message(mode_message, wire_format)?;
-        adapter.send_prepared(&sockets, &prepared.payload, prepared.wire_format);
+        adapter.send_prepared(&sockets, None, &prepared.payload, prepared.wire_format);
     }
     Ok(())
 }
@@ -238,27 +283,10 @@ impl ConnectionManager for LocalAdapter {
             return Ok(());
         };
 
-        // Get target socket references based on channel type
-        let (v1_all_sockets, v2_target_sockets) = if channel.starts_with("#server-to-user-") {
-            let user_id = channel.trim_start_matches("#server-to-user-");
-            let socket_refs = namespace.get_user_sockets(user_id)?;
-
-            let mut target_refs = Vec::new();
-            for socket_ref in socket_refs.iter() {
-                let socket_id = socket_ref.get_socket_id_sync();
-                if except != Some(socket_id) {
-                    target_refs.push(socket_ref.clone());
-                }
-            }
-            target_refs
-                .into_iter()
-                .partition(|s| s.protocol_version == sockudo_protocol::ProtocolVersion::V1)
-        } else {
-            namespace.get_matching_channel_socket_refs_partitioned_except(channel, except)
-        };
+        let (v1_targets, v2_target_sockets) = resolve_channel_targets(&namespace, channel, except)?;
 
         if !is_v2_only_protocol_event(&message) {
-            self.send_to_v1_sockets(&v1_all_sockets, &message)?;
+            self.send_to_v1_sockets(v1_targets.sockets(), except, &message)?;
         }
 
         // Gated sockets are buffered before subscription predicates run: a
@@ -306,27 +334,10 @@ impl ConnectionManager for LocalAdapter {
             return Ok(());
         };
 
-        // Get target socket references based on channel type
-        let (v1_all_sockets, v2_target_sockets) = if channel.starts_with("#server-to-user-") {
-            let user_id = channel.trim_start_matches("#server-to-user-");
-            let socket_refs = namespace.get_user_sockets(user_id)?;
-
-            let mut target_refs = Vec::new();
-            for socket_ref in socket_refs.iter() {
-                let socket_id = socket_ref.get_socket_id_sync();
-                if except != Some(socket_id) {
-                    target_refs.push(socket_ref.clone());
-                }
-            }
-            target_refs
-                .into_iter()
-                .partition(|s| s.protocol_version == sockudo_protocol::ProtocolVersion::V1)
-        } else {
-            namespace.get_matching_channel_socket_refs_partitioned_except(channel, except)
-        };
+        let (v1_targets, v2_target_sockets) = resolve_channel_targets(&namespace, channel, except)?;
 
         if !is_v2_annotation_protocol_event(&message) {
-            self.send_to_v1_sockets(&v1_all_sockets, &message)?;
+            self.send_to_v1_sockets(v1_targets.sockets(), except, &message)?;
         }
 
         // Buffer gated sockets before subscription predicates; see `send`.

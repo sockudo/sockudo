@@ -51,6 +51,7 @@ impl LocalAdapter {
     pub fn send_prepared(
         &self,
         target_socket_refs: &[WebSocketRef],
+        except: Option<&SocketId>,
         message_bytes: &Bytes,
         wire_format: WireFormat,
     ) {
@@ -58,6 +59,9 @@ impl LocalAdapter {
         let mut failed = 0usize;
 
         for socket_ref in target_socket_refs {
+            if except == Some(&socket_ref.socket_id) {
+                continue;
+            }
             match socket_ref.send_broadcast_frame(message_bytes.clone(), wire_format) {
                 Ok(()) => delivered += 1,
                 Err(error) => {
@@ -687,6 +691,7 @@ impl LocalAdapter {
     pub(super) fn send_to_v1_sockets(
         &self,
         sockets: &[WebSocketRef],
+        except: Option<&SocketId>,
         message: &PusherMessage,
     ) -> Result<()> {
         if sockets.is_empty() {
@@ -699,7 +704,7 @@ impl LocalAdapter {
             sonic_rs::to_vec(&v1_message)
                 .map_err(|e| Error::InvalidMessageFormat(format!("Serialization failed: {e}")))?,
         );
-        self.send_prepared(sockets, &v1_bytes, WireFormat::Json);
+        self.send_prepared(sockets, except, &v1_bytes, WireFormat::Json);
         Ok(())
     }
 

@@ -8,6 +8,7 @@ use ahash::AHashSet;
 use dashmap::mapref::entry::Entry;
 use dashmap::{DashMap, DashSet};
 use futures_util::future::join_all;
+use parking_lot::Mutex;
 use sockudo_ws::axum_integration::WebSocketWriter;
 use std::sync::Arc;
 use tracing::{debug, error, warn};
@@ -15,8 +16,12 @@ use tracing::{debug, error, warn};
 // Represents a namespace, typically tied to a specific application ID.
 pub struct Namespace {
     pub app_id: String,
-    pub sockets: DashMap<SocketId, WebSocketRef>,
+    pub sockets: DashMap<SocketId, WebSocketRef, ahash::RandomState>,
     pub channels: DashMap<String, DashSet<SocketId>>,
+    // Per-channel cache of resolved socket references for fanout. Every
+    // membership change bumps the slot's generation, so a publish reuses the
+    // cached references only while the channel's membership is unchanged.
+    channel_snapshots: DashMap<String, Arc<ChannelSnapshotSlot>, ahash::RandomState>,
     wildcard_channels: DashSet<String>,
     pub users: DashMap<String, DashSet<SocketId>>,
     pub presence_data: DashMap<SocketId, HashMap<String, PresenceMemberInfo>>,
@@ -26,6 +31,46 @@ pub struct Namespace {
     socket_channels: DashMap<SocketId, AHashSet<String>>,
     // Reverse index: socket → set of user IDs associated with that socket.
     socket_users: DashMap<SocketId, AHashSet<String>>,
+}
+
+/// Socket references of one exact channel, resolved and split by protocol
+/// version. Shared by concurrent publishes until the channel's membership
+/// changes.
+#[derive(Default)]
+pub struct ChannelSocketSnapshot {
+    pub v1: Vec<WebSocketRef>,
+    pub v2: Vec<WebSocketRef>,
+}
+
+impl ChannelSocketSnapshot {
+    pub fn len(&self) -> usize {
+        self.v1.len() + self.v2.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.v1.is_empty() && self.v2.is_empty()
+    }
+}
+
+#[derive(Default)]
+struct ChannelSnapshotSlot {
+    state: Mutex<SnapshotState>,
+}
+
+#[derive(Default)]
+struct SnapshotState {
+    generation: u64,
+    cached: Option<Arc<ChannelSocketSnapshot>>,
+}
+
+impl ChannelSnapshotSlot {
+    /// Called after every membership change of the channel. Dropping the cached
+    /// snapshot releases its socket references immediately.
+    fn invalidate(&self) {
+        let mut state = self.state.lock();
+        state.generation = state.generation.wrapping_add(1);
+        state.cached = None;
+    }
 }
 
 pub struct SocketInitOptions {
@@ -40,8 +85,9 @@ impl Namespace {
     pub fn new(app_id: String) -> Self {
         Self {
             app_id,
-            sockets: DashMap::new(),
+            sockets: DashMap::default(),
             channels: DashMap::new(),
+            channel_snapshots: DashMap::default(),
             wildcard_channels: DashSet::new(),
             users: DashMap::new(),
             presence_data: DashMap::new(),
@@ -200,6 +246,84 @@ impl Namespace {
         let mut seen_socket_ids = None;
         self.collect_matching_socket_refs(channel, except, &mut seen_socket_ids, &mut socket_refs);
         socket_refs
+    }
+
+    /// Resolved references for the exact `channel`, reused across publishes
+    /// while its membership is unchanged.
+    ///
+    /// Returns `None` when delivery also depends on wildcard subscriptions
+    /// (a wildcard publish channel, or any wildcard membership in this
+    /// namespace); callers then use
+    /// [`Self::get_matching_channel_socket_refs_partitioned_except`].
+    pub fn channel_socket_snapshot(&self, channel: &str) -> Option<Arc<ChannelSocketSnapshot>> {
+        if channel.contains('*') || !self.wildcard_channels.is_empty() {
+            return None;
+        }
+
+        let slot = match self.channel_snapshots.get(channel) {
+            Some(slot) => Arc::clone(slot.value()),
+            None => {
+                // Publishes to channels without members must not leave slots behind.
+                if !self.channels.contains_key(channel) {
+                    return Some(Arc::default());
+                }
+                let slot = Arc::clone(
+                    self.channel_snapshots
+                        .entry(channel.to_string())
+                        .or_default()
+                        .value(),
+                );
+                // A concurrent vacate can drop the slot between the check above
+                // and this insert. Re-check so it is not orphaned.
+                if !self.channels.contains_key(channel) {
+                    self.channel_snapshots.remove(channel);
+                }
+                slot
+            }
+        };
+
+        let generation = {
+            let state = slot.state.lock();
+            if let Some(cached) = &state.cached {
+                return Some(Arc::clone(cached));
+            }
+            state.generation
+        };
+
+        // Membership is read after the generation, so a change that this build
+        // misses has already bumped the generation and the result is not cached.
+        let mut snapshot = ChannelSocketSnapshot::default();
+        if let Some(channel_sockets_ref) = self.channels.get(channel) {
+            for socket_id_entry in channel_sockets_ref.iter() {
+                if let Some(socket_ref) = self.get_connection(socket_id_entry.key()) {
+                    Self::push_socket_ref_by_protocol(
+                        socket_ref,
+                        &mut snapshot.v1,
+                        &mut snapshot.v2,
+                    );
+                }
+            }
+        }
+        let snapshot = Arc::new(snapshot);
+
+        let mut state = slot.state.lock();
+        if state.generation == generation {
+            state.cached = Some(Arc::clone(&snapshot));
+        }
+        Some(snapshot)
+    }
+
+    fn invalidate_channel_snapshot(&self, channel: &str) {
+        if let Some(slot) = self.channel_snapshots.get(channel) {
+            slot.invalidate();
+        }
+    }
+
+    fn drop_channel_snapshot(&self, channel: &str) {
+        if let Some((_, slot)) = self.channel_snapshots.remove(channel) {
+            // A publish still holding the slot must not cache into it.
+            slot.invalidate();
+        }
     }
 
     pub fn get_matching_channel_socket_refs_partitioned_except(
@@ -501,6 +625,9 @@ impl Namespace {
             }
         };
         let t_after_entry = t_start.elapsed().as_nanos();
+        if newly_inserted {
+            self.invalidate_channel_snapshot(channel);
+        }
 
         self.socket_channels
             .entry(*socket_id)
@@ -538,7 +665,11 @@ impl Namespace {
                 .channels
                 .remove_if(channel, |_, set| set.is_empty())
                 .is_some();
+            if removed.is_some() {
+                self.invalidate_channel_snapshot(channel);
+            }
             if vacated {
+                self.drop_channel_snapshot(channel);
                 if channel.contains('*') {
                     self.wildcard_channels.remove(channel);
                 }
@@ -565,10 +696,18 @@ impl Namespace {
         // 4. Exhaustive channel cleanup via reverse index.
         if let Some((_, channels)) = self.socket_channels.remove(socket_id) {
             for channel in &channels {
-                self.channels.remove_if(channel, |_, set| {
-                    set.remove(socket_id);
-                    set.is_empty()
-                });
+                let vacated = self
+                    .channels
+                    .remove_if(channel, |_, set| {
+                        set.remove(socket_id);
+                        set.is_empty()
+                    })
+                    .is_some();
+                if vacated {
+                    self.drop_channel_snapshot(channel);
+                } else {
+                    self.invalidate_channel_snapshot(channel);
+                }
                 if channel.contains('*') && !self.channels.contains_key(channel) {
                     self.wildcard_channels.remove(channel);
                 }
@@ -588,6 +727,7 @@ impl Namespace {
 
     pub fn remove_channel(&self, channel: &str) {
         self.channels.remove(channel);
+        self.drop_channel_snapshot(channel);
         if channel.contains('*') {
             self.wildcard_channels.remove(channel);
         }
@@ -758,8 +898,9 @@ impl Namespace {
 mod tests {
     use super::Namespace;
     use crate::app::{App, AppManager, AppPolicy};
-    use crate::namespace::SocketInitOptions;
+    use crate::namespace::{ChannelSocketSnapshot, SocketInitOptions};
     use crate::websocket::SocketId;
+    use crate::websocket::WebSocketRef;
     use async_trait::async_trait;
     use futures_util::StreamExt;
     use sockudo_protocol::{ProtocolVersion, WireFormat};
@@ -1033,6 +1174,145 @@ mod tests {
         assert!(v1.is_empty());
         assert_eq!(v2.len(), 1);
         assert_eq!(*v2[0].get_socket_id_sync(), wildcard_socket);
+    }
+
+    async fn add_test_socket(namespace: &Namespace, protocol_version: ProtocolVersion) -> SocketId {
+        let socket_id = SocketId::new();
+        let app_manager: Arc<dyn AppManager + Send + Sync> = Arc::new(TestAppManager {
+            app: App::from_policy(
+                "app".to_string(),
+                "app-key".to_string(),
+                "app-secret".to_string(),
+                true,
+                AppPolicy::default(),
+            ),
+        });
+        namespace
+            .add_socket(
+                socket_id,
+                create_server_writer().await,
+                app_manager,
+                SocketInitOptions {
+                    buffer_config: crate::websocket::WebSocketBufferConfig::default(),
+                    protocol_version,
+                    wire_format: WireFormat::Json,
+                    append_mode: sockudo_protocol::AppendMode::Full,
+                    echo_messages: true,
+                },
+            )
+            .await
+            .unwrap();
+        socket_id
+    }
+
+    fn snapshot_ids(snapshot: &ChannelSocketSnapshot) -> (Vec<SocketId>, Vec<SocketId>) {
+        let ids = |refs: &[WebSocketRef]| {
+            let mut ids: Vec<_> = refs.iter().map(|r| r.socket_id).collect();
+            ids.sort_by_key(|id| id.to_string());
+            ids
+        };
+        (ids(&snapshot.v1), ids(&snapshot.v2))
+    }
+
+    #[tokio::test]
+    async fn channel_snapshot_is_reused_until_membership_changes() {
+        let namespace = Namespace::new("app".to_string());
+        let v1 = add_test_socket(&namespace, ProtocolVersion::V1).await;
+        let v2 = add_test_socket(&namespace, ProtocolVersion::V2).await;
+        namespace.add_channel_to_socket("room", &v1);
+        namespace.add_channel_to_socket("room", &v2);
+
+        let first = namespace.channel_socket_snapshot("room").unwrap();
+        assert_eq!(snapshot_ids(&first), (vec![v1], vec![v2]));
+        let again = namespace.channel_socket_snapshot("room").unwrap();
+        assert!(
+            Arc::ptr_eq(&first, &again),
+            "unchanged membership reuses the snapshot"
+        );
+
+        // Re-adding an existing member changes nothing.
+        namespace.add_channel_to_socket("room", &v1);
+        assert!(Arc::ptr_eq(
+            &first,
+            &namespace.channel_socket_snapshot("room").unwrap()
+        ));
+
+        let late = add_test_socket(&namespace, ProtocolVersion::V1).await;
+        namespace.add_channel_to_socket("room", &late);
+        let joined = namespace.channel_socket_snapshot("room").unwrap();
+        assert_eq!(joined.v1.len(), 2, "join is visible to the next publish");
+
+        namespace.remove_channel_from_socket("room", &v1);
+        let left = namespace.channel_socket_snapshot("room").unwrap();
+        assert_eq!(snapshot_ids(&left), (vec![late], vec![v2]));
+
+        namespace.remove_connection(&late);
+        let disconnected = namespace.channel_socket_snapshot("room").unwrap();
+        assert_eq!(snapshot_ids(&disconnected), (vec![], vec![v2]));
+
+        // Other channels are unaffected by membership changes elsewhere.
+        namespace.add_channel_to_socket("other", &v2);
+        assert!(Arc::ptr_eq(
+            &disconnected,
+            &namespace.channel_socket_snapshot("room").unwrap()
+        ));
+    }
+
+    #[tokio::test]
+    async fn channel_snapshot_slot_is_dropped_with_the_channel() {
+        let namespace = Namespace::new("app".to_string());
+        assert!(
+            namespace
+                .channel_socket_snapshot("nobody")
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            namespace.channel_snapshots.is_empty(),
+            "publishing to a channel without members leaves no slot"
+        );
+
+        let socket = add_test_socket(&namespace, ProtocolVersion::V1).await;
+        namespace.add_channel_to_socket("room", &socket);
+        assert_eq!(namespace.channel_socket_snapshot("room").unwrap().len(), 1);
+        assert_eq!(namespace.channel_snapshots.len(), 1);
+
+        namespace.remove_channel_from_socket("room", &socket);
+        assert!(namespace.channel_snapshots.is_empty());
+        assert!(
+            namespace
+                .channel_socket_snapshot("room")
+                .unwrap()
+                .is_empty()
+        );
+
+        namespace.add_channel_to_socket("room", &socket);
+        assert_eq!(namespace.channel_socket_snapshot("room").unwrap().len(), 1);
+        namespace.remove_connection(&socket);
+        assert!(namespace.channel_snapshots.is_empty());
+
+        let other = add_test_socket(&namespace, ProtocolVersion::V1).await;
+        namespace.add_channel_to_socket("room", &other);
+        assert_eq!(namespace.channel_socket_snapshot("room").unwrap().len(), 1);
+        namespace.remove_channel("room");
+        assert!(namespace.channel_snapshots.is_empty());
+    }
+
+    #[tokio::test]
+    async fn channel_snapshot_defers_to_wildcard_lookup() {
+        let namespace = Namespace::new("app".to_string());
+        let socket = add_test_socket(&namespace, ProtocolVersion::V1).await;
+        namespace.add_channel_to_socket("room-1", &socket);
+        assert!(namespace.channel_socket_snapshot("room-*").is_none());
+        assert!(namespace.channel_socket_snapshot("room-1").is_some());
+
+        namespace.add_channel_to_socket("room-*", &socket);
+        assert!(
+            namespace.channel_socket_snapshot("room-1").is_none(),
+            "wildcard members need the matching lookup"
+        );
+        namespace.remove_channel_from_socket("room-*", &socket);
+        assert!(namespace.channel_socket_snapshot("room-1").is_some());
     }
 
     #[test]

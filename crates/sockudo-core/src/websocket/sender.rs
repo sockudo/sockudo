@@ -13,6 +13,12 @@ use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, error, warn};
 
+/// Most frames coalesced into one transport write. Bounds the latency a large
+/// backlog adds to the first frame and the encode buffer the batch occupies.
+const WRITE_BATCH_MAX_FRAMES: usize = 64;
+/// Stop draining once the batch holds this many payload bytes.
+const WRITE_BATCH_MAX_BYTES: usize = 64 * 1024;
+
 // Message sender for async message handling
 #[derive(Debug)]
 pub struct MessageSender {
@@ -92,9 +98,13 @@ impl MessageSender {
             let shutdown = writer_termination.shutdown_token();
             let mut msg_count = 0;
             let mut sent_close = false;
+            // Grows only once a socket has a backlog; idle sockets hold no batch buffer.
+            let mut batch: Vec<Message> = Vec::new();
+            let mut batch_bytes = 0usize;
+            let mut counted_bytes = 0usize;
 
-            loop {
-                let frame = match shutdown {
+            'writer: loop {
+                let first = match shutdown {
                     Some(token) => tokio::select! {
                         biased;
                         _ = token.cancelled() => break,
@@ -102,60 +112,102 @@ impl MessageSender {
                     },
                     None => receiver.recv().await,
                 };
-                let (message, size) = match frame {
-                    Ok(OutboundFrame::Direct(message)) => {
-                        direct_pending.fetch_sub(1, Ordering::Release);
-                        (message, None)
-                    }
-                    Ok(OutboundFrame::Broadcast(message)) => {
-                        broadcast_pending.fetch_sub(1, Ordering::Release);
-                        let frame = if shutdown.is_some() && message.wire_format.is_binary() {
-                            Message::Binary(message.bytes)
-                        } else {
-                            Message::Text(message.bytes)
-                        };
-                        (frame, Some(message.size))
-                    }
-                    Ok(OutboundFrame::Close(close)) => {
-                        let CloseFrame {
-                            message,
-                            claimed,
-                            written,
-                        } = *close;
-                        direct_pending.fetch_sub(1, Ordering::Release);
-                        if shutdown.is_some_and(CancellationToken::is_cancelled)
-                            || written.is_closed()
-                            || claimed.swap(true, Ordering::AcqRel)
-                        {
-                            let _ = written.send(Err(Self::cancelled_close()));
-                            continue;
+                let Ok(mut frame) = first else { break };
+
+                // Coalesce whatever is already queued into one transport write.
+                // A Close (queued or as a direct message) ends the batch so it
+                // is written after every frame queued before it.
+                let mut pending_close = None;
+                loop {
+                    match frame {
+                        OutboundFrame::Direct(message) => {
+                            direct_pending.fetch_sub(1, Ordering::Release);
+                            batch_bytes += message.as_bytes().len();
+                            let is_close = matches!(message, Message::Close(_));
+                            batch.push(message);
+                            if is_close {
+                                break;
+                            }
                         }
-                        sent_close = true;
-                        Self::write_close(&mut socket, message, written, &writer_termination).await;
+                        OutboundFrame::Broadcast(message) => {
+                            broadcast_pending.fetch_sub(1, Ordering::Release);
+                            batch_bytes += message.bytes.len();
+                            counted_bytes += message.size;
+                            batch.push(if shutdown.is_some() && message.wire_format.is_binary() {
+                                Message::Binary(message.bytes)
+                            } else {
+                                Message::Text(message.bytes)
+                            });
+                        }
+                        OutboundFrame::Close(close) => {
+                            direct_pending.fetch_sub(1, Ordering::Release);
+                            pending_close = Some(close);
+                            break;
+                        }
+                    }
+                    if batch.len() >= WRITE_BATCH_MAX_FRAMES || batch_bytes >= WRITE_BATCH_MAX_BYTES
+                    {
                         break;
                     }
-                    Err(_) => break,
-                };
+                    match receiver.try_recv() {
+                        Ok(next) => frame = next,
+                        Err(_) => break,
+                    }
+                }
 
-                msg_count += 1;
-                sent_close = matches!(message, Message::Close(_));
-                if let Err(error) = socket.send(message).await {
-                    let cause = writer_termination.record_writer_failure(&error);
-                    let expected_close_race = cause.is_peer_or_transport_gone()
-                        && writer_termination.close_requested.load(Ordering::Acquire);
-                    Self::log_connection_error(
-                        &error,
-                        SocketOperation::WriteFrame,
-                        msg_count,
-                        sent_close || expected_close_race,
-                    );
-                    break;
+                if !batch.is_empty() {
+                    let frames = batch.len();
+                    sent_close = matches!(batch.last(), Some(Message::Close(_)));
+                    let result = if batch.len() == 1 {
+                        socket.send(batch.pop().expect("batch has one frame")).await
+                    } else {
+                        let result = socket.send_batch(&batch).await;
+                        batch.clear();
+                        result
+                    };
+                    batch_bytes = 0;
+                    if let Err(error) = result {
+                        let cause = writer_termination.record_writer_failure(&error);
+                        let expected_close_race = cause.is_peer_or_transport_gone()
+                            && writer_termination.close_requested.load(Ordering::Acquire);
+                        Self::log_connection_error(
+                            &error,
+                            SocketOperation::WriteFrame,
+                            msg_count,
+                            sent_close || expected_close_race,
+                        );
+                        break;
+                    }
+                    // Count only written frames so a failed first batch still
+                    // logs as an early connection error.
+                    msg_count += frames;
+                    if sent_close {
+                        break;
+                    }
+                    if let Some(counter) = &byte_counter
+                        && counted_bytes > 0
+                    {
+                        counter.sub(counted_bytes);
+                    }
+                    counted_bytes = 0;
                 }
-                if sent_close {
+
+                if let Some(close) = pending_close {
+                    let CloseFrame {
+                        message,
+                        claimed,
+                        written,
+                    } = *close;
+                    if shutdown.is_some_and(CancellationToken::is_cancelled)
+                        || written.is_closed()
+                        || claimed.swap(true, Ordering::AcqRel)
+                    {
+                        let _ = written.send(Err(Self::cancelled_close()));
+                        continue 'writer;
+                    }
+                    sent_close = true;
+                    Self::write_close(&mut socket, message, written, &writer_termination).await;
                     break;
-                }
-                if let (Some(size), Some(counter)) = (size, &byte_counter) {
-                    counter.sub(size);
                 }
             }
 

@@ -1605,3 +1605,82 @@ async fn shutdown_cancels_task_while_handle_retained() {
 
     drop(_retained_sender);
 }
+
+/// A backlog drained into one batched write keeps queue order across direct
+/// and broadcast frames, and a queued Close follows every frame before it.
+#[tokio::test]
+async fn batched_writer_preserves_order_and_writes_close_last() {
+    let (writer, mut client) = create_server_writer_with_client().await;
+    let sender = MessageSender::new(writer, 10_000);
+    let broadcast = sender.broadcast_sender_handle();
+    // More than one batch's worth, queued before the writer task runs.
+    let total = 300usize;
+    for i in 0..total {
+        if i % 2 == 0 {
+            sender.send_text(format!("direct-{i}")).unwrap();
+        } else {
+            broadcast
+                .try_send(SizedMessage::with_wire_format(
+                    Bytes::from(format!("broadcast-{i}")),
+                    sockudo_protocol::WireFormat::Json,
+                ))
+                .unwrap();
+        }
+    }
+    let close = sender.send_close(4000, "done");
+
+    let read = async {
+        for i in 0..total {
+            let expected = if i % 2 == 0 {
+                format!("direct-{i}")
+            } else {
+                format!("broadcast-{i}")
+            };
+            match client.next().await {
+                Some(Ok(sockudo_ws::Message::Text(text))) => {
+                    assert_eq!(text, expected.as_bytes(), "frame {i}")
+                }
+                other => panic!("frame {i}: unexpected {other:?}"),
+            }
+        }
+        match client.next().await {
+            Some(Ok(sockudo_ws::Message::Close(Some(reason)))) => assert_eq!(reason.code, 4000),
+            other => panic!("expected Close after all frames, got {other:?}"),
+        }
+    };
+    let (closed, ()) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        tokio::join!(close, read)
+    })
+    .await
+    .expect("batched frames and Close must arrive");
+    closed.unwrap();
+}
+
+/// A direct Close message ends the batch it is drained into: nothing queued
+/// after it reaches the peer.
+#[tokio::test]
+async fn direct_close_message_ends_the_batch() {
+    let (writer, mut client) = create_server_writer_with_client().await;
+    let sender = MessageSender::new(writer, 100);
+    sender.send_text("before".into()).unwrap();
+    sender
+        .send(sockudo_ws::Message::Close(Some(
+            sockudo_ws::error::CloseReason::new(4001, "bye"),
+        )))
+        .unwrap();
+    let _ = sender.send_text("after".into());
+
+    match client.next().await {
+        Some(Ok(sockudo_ws::Message::Text(text))) => assert_eq!(text, "before".as_bytes()),
+        other => panic!("unexpected {other:?}"),
+    }
+    match client.next().await {
+        Some(Ok(sockudo_ws::Message::Close(Some(reason)))) => assert_eq!(reason.code, 4001),
+        other => panic!("expected Close, got {other:?}"),
+    }
+    if let Ok(Some(Ok(sockudo_ws::Message::Text(text)))) =
+        tokio::time::timeout(std::time::Duration::from_secs(2), client.next()).await
+    {
+        panic!("frame after Close reached the peer: {text:?}");
+    }
+}
