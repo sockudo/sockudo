@@ -120,6 +120,23 @@ is never used as a metric label. The app-specific check (`404` unknown, `503` di
 moved to the internal metrics listener (`[metrics] host`/`port`, default `9601`), so point
 probes that need it at `http://<pod>:9601/up/<app-id>`.
 
+## HTTP API keep-alive
+
+`[http_api] keep_alive_timeout_seconds` (default `15`, env `HTTP_API_KEEP_ALIVE_TIMEOUT_SECONDS`)
+lets HTTP API clients reuse a connection for further requests. A connection is closed once it
+has been idle, or slow to send a request's headers, for that many seconds. Releases up to 5.3.0
+sent `Connection: close` on every API response, so each publish paid for a new TCP (and TLS)
+handshake.
+
+```toml
+[http_api]
+keep_alive_timeout_seconds = 15 # 0 restores one request per connection
+```
+
+The setting applies to the TCP and TLS listeners. The Unix socket listener has no idle
+timeout, so it keeps closing API connections after each response. WebSocket connections are
+not affected: they leave the HTTP server when they upgrade.
+
 ## Operator stats endpoints
 
 `[http_api] usage_enabled` (default `true`, env `HTTP_API_USAGE_ENABLED`) mounts `GET /usage`,

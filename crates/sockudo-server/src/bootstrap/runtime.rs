@@ -120,6 +120,25 @@ fn normalize_request_uri<B>(mut req: Request<B>) -> Request<B> {
     req
 }
 
+/// Keep HTTP/1 connections open between requests, closing one that stays idle
+/// for `timeout_seconds`. Hyper starts the header read timer when it begins
+/// waiting for the next request, so it also bounds idle keep-alive time (and
+/// slow request headers). `0` disables keep-alive: one request per connection.
+/// WebSocket connections leave hyper at the upgrade and are not affected.
+fn configure_http1_keep_alive(
+    builder: &mut hyper_util::server::conn::auto::Builder<hyper_util::rt::TokioExecutor>,
+    timeout_seconds: u64,
+) {
+    let mut http1 = builder.http1();
+    if timeout_seconds == 0 {
+        http1.keep_alive(false);
+    } else {
+        http1
+            .keep_alive(true)
+            .header_read_timeout(Duration::from_secs(timeout_seconds));
+    }
+}
+
 /// Request URI rewriter for SSL connections (axum_server with TLS)
 fn rewrite_request_uri_ssl(req: Request<hyper::body::Incoming>) -> Request<hyper::body::Incoming> {
     let (mut parts, body) = req.into_parts();
@@ -416,25 +435,32 @@ impl SockudoServer {
             }
 
             info!(listen_addr = %http_addr, "https server listening");
-            let server = axum_server::bind(http_addr)
-                .acceptor(
-                    RustlsAcceptor::new(tls_config)
-                        .acceptor(axum_server::accept::NoDelayAcceptor::new()),
-                )
-                .serve(
-                    router_with_middleware_ssl.into_make_service_with_connect_info::<SocketAddr>(),
-                );
+            let mut server = axum_server::bind(http_addr).acceptor(
+                RustlsAcceptor::new(tls_config)
+                    .acceptor(axum_server::accept::NoDelayAcceptor::new()),
+            );
+            configure_http1_keep_alive(
+                server.http_builder(),
+                self.config.http_api.keep_alive_timeout_seconds,
+            );
+            let server = server.serve(
+                router_with_middleware_ssl.into_make_service_with_connect_info::<SocketAddr>(),
+            );
 
             self.serve_until_shutdown(server, "https").await;
         } else {
             info!("SSL is not enabled, starting HTTP server");
             info!(listen_addr = %http_addr, "http server listening");
 
-            let http_server = axum_server::bind(http_addr)
-                .acceptor(axum_server::accept::NoDelayAcceptor::new())
-                .serve(
-                    router_with_middleware_http.into_make_service_with_connect_info::<SocketAddr>(),
-                );
+            let mut http_server =
+                axum_server::bind(http_addr).acceptor(axum_server::accept::NoDelayAcceptor::new());
+            configure_http1_keep_alive(
+                http_server.http_builder(),
+                self.config.http_api.keep_alive_timeout_seconds,
+            );
+            let http_server = http_server.serve(
+                router_with_middleware_http.into_make_service_with_connect_info::<SocketAddr>(),
+            );
 
             self.serve_until_shutdown(http_server, "http").await;
         }
@@ -972,6 +998,71 @@ mod tests {
     use std::time::Instant;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpStream;
+
+    /// Serves `GET /` with the listener's HTTP/1 keep-alive settings.
+    async fn keep_alive_server(timeout_seconds: u64) -> SocketAddr {
+        let handle = axum_server::Handle::new();
+        let mut server =
+            axum_server::bind("127.0.0.1:0".parse::<SocketAddr>().unwrap()).handle(handle.clone());
+        configure_http1_keep_alive(server.http_builder(), timeout_seconds);
+        let app = Router::new().route("/", get(|| async { "ok" }));
+        tokio::spawn(server.serve(app.into_make_service()));
+        handle.listening().await.expect("server listening")
+    }
+
+    /// Sends one request and reads its whole response (headers and the 2-byte body).
+    async fn round_trip(stream: &mut TcpStream) -> String {
+        stream
+            .write_all(b"GET / HTTP/1.1\r\nHost: localhost\r\n\r\n")
+            .await
+            .unwrap();
+        let mut response = Vec::new();
+        let mut chunk = [0u8; 512];
+        while !response.ends_with(b"\r\n\r\nok") {
+            let read = tokio::time::timeout(Duration::from_secs(5), stream.read(&mut chunk))
+                .await
+                .expect("response in time")
+                .unwrap();
+            assert!(read > 0, "connection closed before the response ended");
+            response.extend_from_slice(&chunk[..read]);
+        }
+        String::from_utf8(response).unwrap().to_ascii_lowercase()
+    }
+
+    async fn closed_by_peer(stream: &mut TcpStream, within: Duration) -> bool {
+        let mut byte = [0u8; 1];
+        matches!(
+            tokio::time::timeout(within, stream.read(&mut byte)).await,
+            Ok(Ok(0)) | Ok(Err(_))
+        )
+    }
+
+    #[tokio::test]
+    async fn http1_keep_alive_reuses_connection_then_closes_it_when_idle() {
+        let addr = keep_alive_server(1).await;
+        let mut stream = TcpStream::connect(addr).await.unwrap();
+
+        let first = round_trip(&mut stream).await;
+        let second = round_trip(&mut stream).await;
+        assert!(first.starts_with("http/1.1 200"), "{first}");
+        assert!(second.starts_with("http/1.1 200"), "{second}");
+        assert!(!first.contains("connection: close"), "{first}");
+
+        assert!(
+            closed_by_peer(&mut stream, Duration::from_secs(4)).await,
+            "idle keep-alive connection should be closed after the timeout"
+        );
+    }
+
+    #[tokio::test]
+    async fn http1_keep_alive_zero_closes_after_each_response() {
+        let addr = keep_alive_server(0).await;
+        let mut stream = TcpStream::connect(addr).await.unwrap();
+
+        let response = round_trip(&mut stream).await;
+        assert!(response.contains("connection: close"), "{response}");
+        assert!(closed_by_peer(&mut stream, Duration::from_secs(2)).await);
+    }
 
     async fn assert_worker_failure_still_drains_webhooks(cancel_worker: bool) {
         let delivered = Arc::new(std::sync::Mutex::new(Vec::<serde_json::Value>::new()));

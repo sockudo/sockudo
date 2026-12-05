@@ -42,6 +42,9 @@ where
 #[serde(default)]
 pub struct HttpApiConfig {
     pub request_limit_in_mb: u32,
+    /// Seconds an idle HTTP/1 API connection is kept open for its next request
+    /// (TCP and TLS listeners). `0` closes the connection after every response.
+    pub keep_alive_timeout_seconds: u64,
     pub accept_traffic: AcceptTraffic,
     pub readiness: Readiness,
     pub usage_enabled: bool,
@@ -551,6 +554,7 @@ impl Default for HttpApiConfig {
     fn default() -> Self {
         Self {
             request_limit_in_mb: 10,
+            keep_alive_timeout_seconds: 15,
             accept_traffic: AcceptTraffic::default(),
             readiness: Readiness::default(),
             usage_enabled: true,
