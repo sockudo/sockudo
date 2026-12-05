@@ -4,7 +4,6 @@
 use axum::{
     Json,
     extract::{Extension, Path, Query, State},
-    http::StatusCode,
     response::IntoResponse,
 };
 use serde::{Deserialize, Serialize};
@@ -22,6 +21,7 @@ use std::{collections::BTreeMap, sync::Arc};
 use tracing::{instrument, warn};
 
 use super::AppError;
+use super::json_response::SonicJsonResponse;
 use super::system::record_api_metrics;
 use super::versioned_messages::{build_versioned_realtime_message, parse_message_serial};
 
@@ -316,9 +316,9 @@ pub async fn channel_history(
         },
         "stream_state": build_history_stream_state_payload(&stream_state),
     });
-    let response_json_bytes = sonic_rs::to_vec(&response_payload)?;
-    record_api_metrics(&handler, &app_id, 0, response_json_bytes.len()).await;
-    Ok((StatusCode::OK, Json(response_payload)))
+    let response = SonicJsonResponse::ok(&response_payload)?;
+    record_api_metrics(&handler, &app_id, 0, response.len()).await;
+    Ok(response)
 }
 
 /// GET /apps/{app_id}/channels/{channel_name}/history/state
@@ -345,9 +345,9 @@ pub async fn channel_history_state(
         "channel": channel_name,
         "stream": build_history_stream_inspection_payload(&stream_inspection),
     });
-    let response_json_bytes = sonic_rs::to_vec(&response_payload)?;
-    record_api_metrics(&handler, &app_id, 0, response_json_bytes.len()).await;
-    Ok((StatusCode::OK, Json(response_payload)))
+    let response = SonicJsonResponse::ok(&response_payload)?;
+    record_api_metrics(&handler, &app_id, 0, response.len()).await;
+    Ok(response)
 }
 
 /// POST /apps/{app_id}/channels/{channel_name}/history/reset
@@ -396,9 +396,9 @@ pub async fn channel_history_reset(
         "purged_bytes": result.purged_bytes,
         "stream": build_history_stream_inspection_payload(&result.inspection),
     });
-    let response_json_bytes = sonic_rs::to_vec(&response_payload)?;
-    record_api_metrics(&handler, &app_id, 0, response_json_bytes.len()).await;
-    Ok((StatusCode::OK, Json(response_payload)))
+    let response = SonicJsonResponse::ok(&response_payload)?;
+    record_api_metrics(&handler, &app_id, 0, response.len()).await;
+    Ok(response)
 }
 
 /// POST /apps/{app_id}/channels/{channel_name}/history/purge
@@ -453,9 +453,9 @@ pub async fn channel_history_purge(
         "purged_bytes": result.purged_bytes,
         "stream": build_history_stream_inspection_payload(&result.inspection),
     });
-    let response_json_bytes = sonic_rs::to_vec(&response_payload)?;
-    record_api_metrics(&handler, &app_id, 0, response_json_bytes.len()).await;
-    Ok((StatusCode::OK, Json(response_payload)))
+    let response = SonicJsonResponse::ok(&response_payload)?;
+    record_api_metrics(&handler, &app_id, 0, response.len()).await;
+    Ok(response)
 }
 
 #[cfg(test)]

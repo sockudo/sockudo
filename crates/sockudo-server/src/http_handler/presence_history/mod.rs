@@ -4,7 +4,6 @@
 use axum::{
     Json,
     extract::{Extension, Path, Query, State},
-    http::StatusCode,
     response::IntoResponse,
 };
 use serde::{Deserialize, Serialize};
@@ -22,6 +21,7 @@ use tracing::instrument;
 
 use super::AppError;
 use super::history::{HistoryQuery, HistoryResetRequestBody, validate_history_destructive_request};
+use super::json_response::SonicJsonResponse;
 use super::system::record_api_metrics;
 
 #[derive(Debug, Default, Deserialize)]
@@ -205,9 +205,9 @@ pub async fn channel_presence_history(
         },
         "stream_state": build_presence_history_stream_state_payload(&stream_state),
     });
-    let response_json_bytes = sonic_rs::to_vec(&response_payload)?;
-    record_api_metrics(&handler, &app_id, 0, response_json_bytes.len()).await;
-    Ok((StatusCode::OK, Json(response_payload)))
+    let response = SonicJsonResponse::ok(&response_payload)?;
+    record_api_metrics(&handler, &app_id, 0, response.len()).await;
+    Ok(response)
 }
 
 /// GET /apps/{app_id}/channels/{channel_name}/presence/history/state
@@ -241,9 +241,9 @@ pub async fn channel_presence_history_state(
         "channel": channel_name,
         "stream": build_presence_history_stream_inspection_payload(&stream_inspection),
     });
-    let response_json_bytes = sonic_rs::to_vec(&response_payload)?;
-    record_api_metrics(&handler, &app_id, 0, response_json_bytes.len()).await;
-    Ok((StatusCode::OK, Json(response_payload)))
+    let response = SonicJsonResponse::ok(&response_payload)?;
+    record_api_metrics(&handler, &app_id, 0, response.len()).await;
+    Ok(response)
 }
 
 /// POST /apps/{app_id}/channels/{channel_name}/presence/history/reset
@@ -300,9 +300,9 @@ pub async fn channel_presence_history_reset(
         "purged_bytes": result.purged_bytes,
         "stream": build_presence_history_stream_inspection_payload(&result.inspection),
     });
-    let response_json_bytes = sonic_rs::to_vec(&response_payload)?;
-    record_api_metrics(&handler, &app_id, 0, response_json_bytes.len()).await;
-    Ok((StatusCode::OK, Json(response_payload)))
+    let response = SonicJsonResponse::ok(&response_payload)?;
+    record_api_metrics(&handler, &app_id, 0, response.len()).await;
+    Ok(response)
 }
 
 /// GET /apps/{app_id}/channels/{channel_name}/presence/history/snapshot
@@ -375,9 +375,9 @@ pub async fn channel_presence_history_snapshot(
             "truncated_by_retention": snapshot.truncated_by_retention,
         },
     });
-    let response_json_bytes = sonic_rs::to_vec(&response_payload)?;
-    record_api_metrics(&handler, &app_id, 0, response_json_bytes.len()).await;
-    Ok((StatusCode::OK, Json(response_payload)))
+    let response = SonicJsonResponse::ok(&response_payload)?;
+    record_api_metrics(&handler, &app_id, 0, response.len()).await;
+    Ok(response)
 }
 
 #[cfg(test)]

@@ -16,6 +16,7 @@ use tracing::{debug, error, field, instrument, warn};
 
 use super::super::AppError;
 use super::super::ai::validate_ai_http_publish;
+use super::super::json_response::serialized_json_len;
 
 /// Helper to build cache payload string
 fn build_cache_payload(
@@ -69,12 +70,11 @@ pub(super) async fn process_single_event_parallel(
     }
 
     if let Some(max_payload_kb) = app.event_payload_limit_kb() {
-        let value_for_size_calc = match &event_payload_data {
-            Some(ApiMessageData::String(s)) => json!(s),
-            Some(ApiMessageData::Json(j_val)) => j_val.clone(),
-            None => json!(null),
+        let payload_size_bytes = match &event_payload_data {
+            Some(ApiMessageData::String(s)) => s.len(),
+            Some(ApiMessageData::Json(j_val)) => serialized_json_len(j_val),
+            None => "null".len(),
         };
-        let payload_size_bytes = utils::data_to_bytes_flexible(vec![value_for_size_calc]);
         if payload_size_bytes > (max_payload_kb as usize * 1024) {
             return Err(AppError::PayloadTooLarge(format!(
                 "Event payload size ({payload_size_bytes} bytes) for event '{event_name_str}' exceeds limit ({max_payload_kb}KB)"
@@ -112,171 +112,48 @@ pub(super) async fn process_single_event_parallel(
         }
     };
 
-    let event_name_owned = event_name_str.to_string();
-    let message_name = Arc::new(name);
-    let message_data = Arc::new(match event_payload_data {
+    let message_data = match event_payload_data {
         Some(ApiMessageData::String(s)) => MessageData::String(s),
         Some(ApiMessageData::Json(j_val)) => MessageData::String(j_val.to_string()),
         None => MessageData::String("null".to_string()),
-    });
-    let message_tags: Arc<Option<std::collections::BTreeMap<String, String>>> =
-        Arc::new(tags.map(|h| h.into_iter().collect()));
-    let message_idempotency_key = Arc::new(idempotency_key);
-    let message_extras = Arc::new(extras);
+    };
+    let message_tags: Option<std::collections::BTreeMap<String, String>> =
+        tags.map(|h| h.into_iter().collect());
+    let force_full = matches!(delta_flag, Some(false));
+
+    let args = PublishArgs {
+        event_name: name,
+        message_data,
+        message_tags,
+        message_id,
+        idempotency_key,
+        extras,
+        info: info.as_deref(),
+        socket_id: mapped_socket_id,
+        collect_info,
+        start_time_ms,
+        force_full,
+    };
+
+    // Fast path for the 99% common single-channel publish: move payload fields
+    // directly into `PusherMessage` with zero `Arc` wrappers or clones.
+    if target_channels.len() == 1 {
+        let target_channel_str = target_channels
+            .into_iter()
+            .next()
+            .expect("single-channel fast path has one channel");
+        let channel_info =
+            publish_to_single_channel(handler, app, target_channel_str, args).await?;
+        let mut final_channels_info_map = HashMap::new();
+        if let Some((channel_name, info_value)) = channel_info {
+            final_channels_info_map.insert(channel_name, info_value);
+        }
+        return Ok(final_channels_info_map);
+    }
 
     let channel_processing_futures = target_channels.into_iter().map(|target_channel_str| {
-        let handler_clone = Arc::clone(handler);
-        let name_for_task = Arc::clone(&message_name);
-        let payload_for_task = Arc::clone(&message_data);
-        let socket_id_for_task = mapped_socket_id;
-        let info_for_task = info.clone();
-        let event_name_for_task = event_name_owned.clone();
-        let tags_for_task = Arc::clone(&message_tags);
-        let delta_flag_for_task = delta_flag;
-        let message_id_for_task = message_id.clone();
-        let idempotency_key_for_task = Arc::clone(&message_idempotency_key);
-        let extras_for_task = Arc::clone(&message_extras);
-
-        async move {
-            debug!(channel = %target_channel_str, "Processing channel for event (parallel task)");
-
-            validate_channel_name(app, &target_channel_str).await?;
-            validate_ai_http_publish(
-                handler_clone.as_ref(),
-                app,
-                &target_channel_str,
-                event_name_for_task.as_str(),
-                message_id_for_task.as_deref(),
-                extras_for_task.as_ref().as_ref(),
-            )
-            .await?;
-
-            let _message_to_send = PusherMessage {
-                channel: Some(target_channel_str.clone()),
-                name: None,
-                event: (*name_for_task).clone(),
-                data: Some((*payload_for_task).clone()),
-                user_id: None,
-                tags: (*tags_for_task).clone(),
-                sequence: None,
-                conflation_key: None,
-                message_id: if handler_clone.server_options().connection_recovery.enabled {
-                    message_id_for_task
-                        .clone()
-                        .or_else(|| Some(uuid::Uuid::new_v4().to_string()))
-                } else {
-                    message_id_for_task.clone()
-                },
-                stream_id: None,
-                serial: None,
-                idempotency_key: (*idempotency_key_for_task).clone(),
-                extras: (*extras_for_task).clone(),
-                delta_sequence: None,
-                delta_conflation_key: None,
-            };
-            let timestamp_ms = start_time_ms;
-
-            let force_full = matches!(delta_flag_for_task, Some(false));
-            let publish_result = MessageService::new(Arc::clone(&handler_clone))
-                .publish_message_with_timing(
-                    app,
-                    &target_channel_str,
-                    _message_to_send,
-                    PublishContext {
-                        publisher_socket_id: socket_id_for_task,
-                        exclude_socket: socket_id_for_task,
-                        idempotency_key: (*idempotency_key_for_task).clone(),
-                        ..PublishContext::default()
-                    },
-                    timestamp_ms,
-                    force_full,
-                )
-                .await?;
-
-            let mut collected_channel_specific_info: Option<(String, Value)> = None;
-            if collect_info {
-                let is_presence = target_channel_str.starts_with("presence-");
-                let mut current_channel_info_map = sonic_rs::Object::new();
-
-                let receipt = publish_result.receipt;
-                current_channel_info_map.insert(
-                    "acknowledgement_id",
-                    json!(receipt.acknowledgement_id),
-                );
-                if let Some(message_serial) = receipt.message_serial {
-                    current_channel_info_map.insert("message_serial", json!(message_serial));
-                }
-                if let Some(history_serial) = receipt.history_serial {
-                    current_channel_info_map.insert("history_serial", json!(history_serial));
-                }
-                if let Some(delivery_serial) = receipt.delivery_serial {
-                    current_channel_info_map.insert("delivery_serial", json!(delivery_serial));
-                }
-                if let Some(version_serial) = receipt.version_serial {
-                    current_channel_info_map.insert("version_serial", json!(version_serial));
-                }
-
-                if is_presence && info_for_task.as_deref().wants_user_count() {
-                    match handler_clone
-                        .connection_manager()
-                        .get_local_channel_members(&app.id, &target_channel_str)
-                        .await
-                    {
-                        Ok(members_map) => {
-                            current_channel_info_map
-                                .insert("user_count", json!(members_map.len()));
-                        }
-                        Err(e) => {
-                            warn!(channel = %target_channel_str, error = %e, "failed to get user count for presence channel");
-                        }
-                    }
-                }
-
-                if info_for_task.as_deref().wants_subscription_count() {
-                    let count = handler_clone
-                        .connection_manager()
-                        .get_channel_socket_count(&app.id, &target_channel_str)
-                        .await;
-                    current_channel_info_map.insert("subscription_count", json!(count));
-                }
-
-                if !current_channel_info_map.is_empty() {
-                    collected_channel_specific_info = Some((
-                        target_channel_str.clone(),
-                        current_channel_info_map.into_value(),
-                    ));
-                }
-            }
-
-            // Handle caching for cacheable channels.
-            if utils::is_cache_channel(&target_channel_str) {
-                let message_data = sonic_rs::to_value(&*payload_for_task)
-                    .map_err(AppError::SerializationError)?;
-                match build_cache_payload(&event_name_for_task, &message_data, &target_channel_str) {
-                    Ok(cache_payload_str) => {
-                        let cache_key_str =
-                            format!("app:{}:channel:{}:cache_miss", app.id, target_channel_str);
-
-                        match handler_clone
-                            .cache_manager()
-                            .set(&cache_key_str, &cache_payload_str, 3600)
-                            .await
-                        {
-                            Ok(_) => {
-                                debug!(channel = %target_channel_str, cache_key = %cache_key_str, "Cached event for channel");
-                            }
-                            Err(e) => {
-                                error!(channel = %target_channel_str, cache_key = %cache_key_str, error = %e, "failed to cache event for channel");
-                            }
-                        }
-                    }
-                    Err(e) => {
-                        error!(channel = %target_channel_str, error = %e, "Failed to serialize event data for caching");
-                    }
-                }
-            }
-            Ok(collected_channel_specific_info)
-        }
+        let args = args.clone();
+        async move { publish_to_single_channel(handler, app, target_channel_str, args).await }
     });
 
     let results: Vec<Result<Option<(String, Value)>, AppError>> =
@@ -296,4 +173,178 @@ pub(super) async fn process_single_event_parallel(
     }
 
     Ok(final_channels_info_map)
+}
+
+#[derive(Clone)]
+struct PublishArgs<'a> {
+    event_name: Option<String>,
+    message_data: MessageData,
+    message_tags: Option<std::collections::BTreeMap<String, String>>,
+    message_id: Option<String>,
+    idempotency_key: Option<String>,
+    extras: Option<sockudo_protocol::messages::MessageExtras>,
+    info: Option<&'a str>,
+    socket_id: Option<SocketId>,
+    collect_info: bool,
+    start_time_ms: Option<f64>,
+    force_full: bool,
+}
+
+async fn publish_to_single_channel(
+    handler: &Arc<ConnectionHandler>,
+    app: &App,
+    target_channel_str: String,
+    args: PublishArgs<'_>,
+) -> Result<Option<(String, Value)>, AppError> {
+    let PublishArgs {
+        event_name,
+        message_data,
+        message_tags,
+        message_id,
+        idempotency_key,
+        extras,
+        info,
+        socket_id,
+        collect_info,
+        start_time_ms,
+        force_full,
+    } = args;
+
+    debug!(channel = %target_channel_str, "Processing channel for event");
+
+    let event_name_str = event_name.as_deref().unwrap_or_default();
+    validate_channel_name(app, &target_channel_str).await?;
+    validate_ai_http_publish(
+        handler.as_ref(),
+        app,
+        &target_channel_str,
+        event_name_str,
+        message_id.as_deref(),
+        extras.as_ref(),
+    )
+    .await?;
+
+    let cache_payload_str = if utils::is_cache_channel(&target_channel_str) {
+        let message_data_value =
+            sonic_rs::to_value(&message_data).map_err(AppError::SerializationError)?;
+        match build_cache_payload(event_name_str, &message_data_value, &target_channel_str) {
+            Ok(serialized) => Some(serialized),
+            Err(e) => {
+                error!(channel = %target_channel_str, error = %e, "Failed to serialize event data for caching");
+                None
+            }
+        }
+    } else {
+        None
+    };
+
+    let resolved_message_id = if handler.server_options().connection_recovery.enabled {
+        message_id.or_else(|| Some(uuid::Uuid::new_v4().to_string()))
+    } else {
+        message_id
+    };
+
+    let message_to_send = PusherMessage {
+        channel: Some(target_channel_str.clone()),
+        name: None,
+        event: event_name,
+        data: Some(message_data),
+        user_id: None,
+        tags: message_tags,
+        sequence: None,
+        conflation_key: None,
+        message_id: resolved_message_id,
+        stream_id: None,
+        serial: None,
+        idempotency_key: idempotency_key.clone(),
+        extras,
+        delta_sequence: None,
+        delta_conflation_key: None,
+    };
+
+    let publish_result = MessageService::new(Arc::clone(handler))
+        .publish_message_with_timing(
+            app,
+            &target_channel_str,
+            message_to_send,
+            PublishContext {
+                publisher_socket_id: socket_id,
+                exclude_socket: socket_id,
+                idempotency_key,
+                ..PublishContext::default()
+            },
+            start_time_ms,
+            force_full,
+        )
+        .await?;
+
+    let mut collected_channel_specific_info: Option<(String, Value)> = None;
+    if collect_info {
+        let is_presence = target_channel_str.starts_with("presence-");
+        let mut current_channel_info_map = sonic_rs::Object::new();
+
+        let receipt = publish_result.receipt;
+        current_channel_info_map.insert("acknowledgement_id", json!(receipt.acknowledgement_id));
+        if let Some(message_serial) = receipt.message_serial {
+            current_channel_info_map.insert("message_serial", json!(message_serial));
+        }
+        if let Some(history_serial) = receipt.history_serial {
+            current_channel_info_map.insert("history_serial", json!(history_serial));
+        }
+        if let Some(delivery_serial) = receipt.delivery_serial {
+            current_channel_info_map.insert("delivery_serial", json!(delivery_serial));
+        }
+        if let Some(version_serial) = receipt.version_serial {
+            current_channel_info_map.insert("version_serial", json!(version_serial));
+        }
+
+        if is_presence && info.wants_user_count() {
+            match handler
+                .connection_manager()
+                .get_local_channel_members(&app.id, &target_channel_str)
+                .await
+            {
+                Ok(members_map) => {
+                    current_channel_info_map.insert("user_count", json!(members_map.len()));
+                }
+                Err(e) => {
+                    warn!(channel = %target_channel_str, error = %e, "failed to get user count for presence channel");
+                }
+            }
+        }
+
+        if info.wants_subscription_count() {
+            let count = handler
+                .connection_manager()
+                .get_channel_socket_count(&app.id, &target_channel_str)
+                .await;
+            current_channel_info_map.insert("subscription_count", json!(count));
+        }
+
+        if !current_channel_info_map.is_empty() {
+            collected_channel_specific_info = Some((
+                target_channel_str.clone(),
+                current_channel_info_map.into_value(),
+            ));
+        }
+    }
+
+    // Handle caching for cacheable channels.
+    if let Some(cache_payload_str) = cache_payload_str {
+        let cache_key_str = format!("app:{}:channel:{}:cache_miss", app.id, target_channel_str);
+        match handler
+            .cache_manager()
+            .set(&cache_key_str, &cache_payload_str, 3600)
+            .await
+        {
+            Ok(_) => {
+                debug!(channel = %target_channel_str, cache_key = %cache_key_str, "Cached event for channel");
+            }
+            Err(e) => {
+                error!(channel = %target_channel_str, cache_key = %cache_key_str, error = %e, "failed to cache event for channel");
+            }
+        }
+    }
+
+    Ok(collected_channel_specific_info)
 }

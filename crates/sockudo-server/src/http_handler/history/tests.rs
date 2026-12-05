@@ -1,6 +1,7 @@
 use super::*;
 use crate::http_handler::test_support::*;
 use async_trait::async_trait;
+use axum::http::StatusCode;
 use sockudo_core::app::{
     AppChannelsPolicy, AppHistoryConfig, AppPolicy, ChannelNamespace, NamespaceHistoryConfig,
 };
