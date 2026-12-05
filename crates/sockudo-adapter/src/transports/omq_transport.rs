@@ -406,7 +406,7 @@ mod tests {
             prefix: format!("sockudo_test_{}", uuid::Uuid::new_v4().as_simple()),
             request_timeout_ms: 1000,
             nodes_number: Some(2),
-            io_threads: 1,
+            io_threads: 0,
             send_hwm: 1000,
             recv_hwm: 1000,
         }

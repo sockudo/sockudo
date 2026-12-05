@@ -429,6 +429,7 @@ pub struct OmqAdapterConfig {
     pub prefix: String,
     pub request_timeout_ms: u64,
     pub nodes_number: Option<u32>,
+    /// OMQ IO threads. `0` runs OMQ on the server tokio runtime.
     pub io_threads: usize,
     pub send_hwm: u32,
     pub recv_hwm: u32,
@@ -572,7 +573,7 @@ impl Default for OmqAdapterConfig {
             prefix: "sockudo_adapter".to_string(),
             request_timeout_ms: 5000,
             nodes_number: None,
-            io_threads: 1,
+            io_threads: 0,
             send_hwm: 100_000,
             recv_hwm: 100_000,
         }
