@@ -98,7 +98,8 @@ impl MessageSender {
             let shutdown = writer_termination.shutdown_token();
             let mut msg_count = 0;
             let mut sent_close = false;
-            let mut batch: Vec<Message> = Vec::with_capacity(WRITE_BATCH_MAX_FRAMES);
+            // Grows only once a socket has a backlog; idle sockets hold no batch buffer.
+            let mut batch: Vec<Message> = Vec::new();
             let mut batch_bytes = 0usize;
             let mut counted_bytes = 0usize;
 
