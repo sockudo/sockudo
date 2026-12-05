@@ -109,7 +109,12 @@ func (m *Manager) ConnectionNames() []string {
 
 // RegisterConnection adds or replaces a named connection at runtime.
 func (m *Manager) RegisterConnection(cfg ConnectionConfig) error {
-	client, err := NewClient(cfg)
+	factory := m.newClient
+	if factory == nil {
+		factory = NewClient
+	}
+
+	client, err := factory(cfg.withDefaults())
 	if err != nil {
 		return err
 	}

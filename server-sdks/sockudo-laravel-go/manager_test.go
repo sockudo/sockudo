@@ -354,3 +354,37 @@ func TestManagerDelegationMissingDefault(t *testing.T) {
 		})
 	}
 }
+
+func TestManagerRegisterConnectionUsesFactory(t *testing.T) {
+	custom := okJSONClient(`{"channels":{}}`)
+	factoryCalls := 0
+	mgr, err := NewManager(Config{
+		Connections: []ConnectionConfig{{Name: "default", AppID: "a", Key: "k", Secret: "s", Host: "127.0.0.1", Port: 6001, Scheme: "http", HTTPClient: custom}},
+		NewClient: func(cfg ConnectionConfig) (*Client, error) {
+			factoryCalls++
+			cfg.HTTPClient = custom
+			return NewClient(cfg)
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if factoryCalls != 1 {
+		t.Fatalf("factory calls after NewManager: got %d want 1", factoryCalls)
+	}
+
+	if err := mgr.RegisterConnection(ConnectionConfig{Name: "eu", AppID: "a2", Key: "k2", Secret: "s2", Host: "127.0.0.1", Port: 6002, Scheme: "http"}); err != nil {
+		t.Fatal(err)
+	}
+	if factoryCalls != 2 {
+		t.Fatalf("factory calls after RegisterConnection: got %d want 2", factoryCalls)
+	}
+
+	c, err := mgr.Connection("eu")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Channels(context.Background(), sdk.ChannelsParams{}); err != nil {
+		t.Fatalf("registered connection did not use custom factory client: %v", err)
+	}
+}
