@@ -286,7 +286,8 @@ impl ConnectionManager for LocalAdapter {
         let (v1_targets, v2_target_sockets) = resolve_channel_targets(&namespace, channel, except)?;
 
         if !is_v2_only_protocol_event(&message) {
-            self.send_to_v1_sockets(v1_targets.sockets(), except, &message)?;
+            self.send_to_v1_sockets(v1_targets, except, &message)
+                .await?;
         }
 
         // Gated sockets are buffered before subscription predicates run: a
@@ -337,7 +338,8 @@ impl ConnectionManager for LocalAdapter {
         let (v1_targets, v2_target_sockets) = resolve_channel_targets(&namespace, channel, except)?;
 
         if !is_v2_annotation_protocol_event(&message) {
-            self.send_to_v1_sockets(v1_targets.sockets(), except, &message)?;
+            self.send_to_v1_sockets(v1_targets, except, &message)
+                .await?;
         }
 
         // Buffer gated sockets before subscription predicates; see `send`.
