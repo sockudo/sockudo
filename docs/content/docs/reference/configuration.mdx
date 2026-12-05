@@ -438,6 +438,85 @@ Deployments relying on a trusted proxy's `X-Real-IP` must explicitly configure a
 for each enabled limiter and restrict direct access to the server. Without this configuration,
 proxied clients share the socket peer's bucket.
 
+## Solace PubSub+ adapter and queue
+
+`adapter.driver = "solace"` fans out between nodes through a Solace PubSub+ broker, and
+`queue.driver = "solace"` runs webhook queues on it. Build with the `solace` Cargo feature.
+Sockudo talks MQTT 5 to Solace; `connection_type` picks the transport underneath it.
+
+| `connection_type` | Transport | Default port |
+| --- | --- | --- |
+| `mqtt` | MQTT over TCP | `1883` |
+| `mqtts` | MQTT over TLS | `8883` |
+| `ws` | MQTT over WebSocket | `8000` |
+| `wss` | MQTT over secure WebSocket | `8443` |
+
+```toml
+[adapter]
+driver = "solace"
+fallback_to_local = false
+
+[adapter.solace]
+connection_type = "wss"
+host = "broker.example.com"
+# port = 8443          # defaults from connection_type; each Message VPN has its own MQTT ports
+ws_path = "/"          # WebSocket types only
+username = "sockudo"
+password = "${SOLACE_PASSWORD}"
+# tls_ca_file = "/etc/ssl/solace-ca.pem"   # mqtts and wss; system roots when unset
+prefix = "sockudo/adapter"
+qos = 1                # 0 or 1
+keep_alive_secs = 30
+max_packet_size_bytes = 524288
+request_timeout_ms = 5000
+connection_timeout_ms = 5000
+nodes_number = 3
+
+[queue]
+driver = "solace"
+
+[queue.solace]         # same keys as [adapter.solace]; the default prefix is also sockudo/adapter, so set a different one
+connection_type = "wss"
+host = "broker.example.com"
+prefix = "sockudo/queue"
+```
+
+The same settings come from `SOLACE_*` environment variables (see
+[Environment variables](/docs/reference/environment-variables)). They are applied after the config
+file and to both `adapter.solace` and `queue.solace`, so they override the file. A `prefix` in
+`[queue.solace]` therefore has no effect while `SOLACE_PREFIX` is set. To give the adapter and the
+queue different prefixes, unset `SOLACE_PREFIX` and set both prefixes in the config file.
+
+Adapter messages use `<prefix>/broadcast`, `<prefix>/requests` and `<prefix>/responses`. Every node
+subscribes to all three, so the adapter is not persistent: messages published while a node is
+disconnected are not replayed. `prefix` must not contain MQTT wildcards.
+
+Queue jobs use `<prefix>/queue/<name>`. Enqueue publishes at QoS 1 and waits for the broker PUBACK.
+Workers consume through the MQTT 5 shared subscription
+`$share/sockudo-workers/<prefix>/queue/<name>`. Solace shared subscriptions are QoS 0 only and
+need a clean session, so consumption is **at most once**: a job handed to a worker that crashes
+before it finishes is lost. Failed jobs are retried up to `queue.reliability.max_attempts` and then
+published to `<prefix>/queue/<name>/dlq`.
+Solace only keeps jobs that a queue on the broker subscribes to, so bind a durable Solace queue to
+`<prefix>/queue/>` (and to the `/dlq` topics to keep dead letters). If the broker answers an enqueue
+with "no matching subscribers", the enqueue fails instead of dropping the job. The queue backend has
+no per-message delay, so push cannot use it (see [Push](#push)).
+
+`prefix` and queue names may only contain letters, digits, `.`, `_`, `-` and `/` separators, with
+no empty segments and no leading `$`. `tls_ca_file` is rejected on `mqtt` and `ws`.
+
+Requirements and limits:
+
+- The broker must accept MQTT 5 and shared subscriptions on the chosen listener, and the client
+  username needs publish and subscribe rights on `<prefix>/#`. Anyone who can publish there can
+  inject adapter messages and queue jobs, so give each deployment its own Message VPN or prefix
+  and restrict the ACL.
+- Solace selects the Message VPN by the listener port, so use the MQTT port of the VPN you want.
+- Credentials sent over `mqtt` or `ws` are not encrypted; use `mqtts` or `wss` off loopback.
+- MQTT 5 over WebSocket with shared subscriptions is not verified against a Solace broker.
+- `ws` and `wss` use MQTT over WebSocket. Solace's native SMF-over-WebSocket protocol is not
+  supported.
+
 ## OMQ adapter
 
 Choose OMQ when you want horizontal fanout without operating a broker. `adapter.driver = "omq"` enables brokerless horizontal fanout over OMQ PUB/SUB.
@@ -886,7 +965,7 @@ With `push.queue_driver = "memory"`, push uses a separate node-local queue and d
 `push.queue_driver` must name the same driver as `queue.driver`; Sockudo refuses to start when they
 differ. Push needs per-message delays for scheduled sends and retries, so supported broker drivers
 are `redis` (including Sentinel), `redis-cluster`, standard `sqs` and `pulsar`.
-Sockudo refuses to start push on `nats`, `rabbitmq`, `kafka`, `iggy`,
+Sockudo refuses to start push on `nats`, `rabbitmq`, `solace`, `kafka`, `iggy`,
 `google-pubsub` and SQS FIFO queues (`queue.sqs.fifo = true`), which have no per-message delay.
 SQS caps delays at 15 minutes; longer push delays are re-deferred when the job arrives.
 Push publish admission also requires a healthy queue, a safe store, local pipeline workers, and
@@ -1064,7 +1143,7 @@ must safely retry an enqueue whose network result was ambiguous.
 
 ```toml
 [queue]
-driver = "redis" # memory, redis, redis-cluster, nats, rabbitmq, kafka, iggy, pulsar, google-pubsub, sqs, sns
+driver = "redis" # memory, redis, redis-cluster, nats, rabbitmq, solace, kafka, iggy, pulsar, google-pubsub, sqs, sns
 
 [queue.reliability]
 max_attempts = 5

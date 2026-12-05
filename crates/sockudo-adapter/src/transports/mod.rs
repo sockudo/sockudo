@@ -26,6 +26,8 @@ mod redis_health;
 pub(crate) mod redis_pubsub_probe;
 #[cfg(feature = "redis")]
 pub mod redis_transport;
+#[cfg(feature = "solace")]
+pub mod solace_transport;
 
 #[cfg(feature = "google-pubsub")]
 pub use google_pubsub_transport::GooglePubSubTransport;
@@ -45,3 +47,5 @@ pub use rabbitmq_transport::RabbitMqTransport;
 pub use redis_cluster_transport::RedisClusterTransport;
 #[cfg(feature = "redis")]
 pub use redis_transport::{RedisAdapterConfig, RedisTransport};
+#[cfg(feature = "solace")]
+pub use solace_transport::SolaceTransport;

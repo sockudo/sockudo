@@ -37,6 +37,22 @@
       "connection_timeout_ms": 5000,
       "nodes_number": null
     },
+    "solace": {
+      "connection_type": "mqtt",
+      "host": "127.0.0.1",
+      "port": null,
+      "ws_path": "/",
+      "username": null,
+      "password": null,
+      "tls_ca_file": null,
+      "prefix": "sockudo/adapter",
+      "qos": 1,
+      "keep_alive_secs": 30,
+      "max_packet_size_bytes": 524288,
+      "request_timeout_ms": 5000,
+      "connection_timeout_ms": 5000,
+      "nodes_number": null
+    },
     "google_pubsub": {
       "project_id": "",
       "prefix": "sockudo-adapter",

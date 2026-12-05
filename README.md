@@ -418,7 +418,7 @@ References: [configuration](https://sockudo.io/docs/reference/configuration),
 | `push` | Push notification runtime and HTTP APIs |
 | `mcp` | Embedded Model Context Protocol server for AI agents (`/mcp`, scoped bearer tokens) |
 | `redis`, `redis-cluster` | Redis-backed adapter, cache, queue and rate-limit paths |
-| `nats`, `pulsar`, `rabbitmq`, `google-pubsub`, `kafka`, `iggy` | Horizontal adapter and queue integrations |
+| `nats`, `pulsar`, `rabbitmq`, `solace`, `google-pubsub`, `kafka`, `iggy` | Horizontal adapter and queue integrations |
 | `omq` | Brokerless horizontal adapter integration |
 | `mysql`, `postgres`, `dynamodb`, `surrealdb`, `scylladb` | App, history, version-store and push storage backends |
 | `sqs`, `sns`, `lambda` | AWS queue, notification and webhook integrations |

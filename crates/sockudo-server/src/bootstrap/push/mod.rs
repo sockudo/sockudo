@@ -71,6 +71,7 @@ pub(crate) fn create_push_queue(
         PushQueueDriver::Nats => sockudo_push::PushQueueBackendKind::Nats,
         PushQueueDriver::Pulsar => sockudo_push::PushQueueBackendKind::Pulsar,
         PushQueueDriver::RabbitMq => sockudo_push::PushQueueBackendKind::RabbitMq,
+        PushQueueDriver::Solace => sockudo_push::PushQueueBackendKind::Solace,
         PushQueueDriver::GooglePubsub => sockudo_push::PushQueueBackendKind::GooglePubsub,
         PushQueueDriver::Kafka => sockudo_push::PushQueueBackendKind::Kafka,
         PushQueueDriver::Iggy => sockudo_push::PushQueueBackendKind::Iggy,
@@ -134,6 +135,7 @@ fn push_queue_driver_backend(driver: &PushQueueDriver) -> Option<QueueBackendKin
         PushQueueDriver::Nats => QueueBackendKind::Nats,
         PushQueueDriver::Pulsar => QueueBackendKind::Pulsar,
         PushQueueDriver::RabbitMq => QueueBackendKind::RabbitMq,
+        PushQueueDriver::Solace => QueueBackendKind::Solace,
         PushQueueDriver::GooglePubsub => QueueBackendKind::GooglePubSub,
         PushQueueDriver::Kafka => QueueBackendKind::Kafka,
         PushQueueDriver::Iggy => QueueBackendKind::Iggy,
@@ -327,6 +329,7 @@ mod tests {
             (PushQueueDriver::Nats, QueueBackendKind::Nats),
             (PushQueueDriver::Pulsar, QueueBackendKind::Pulsar),
             (PushQueueDriver::RabbitMq, QueueBackendKind::RabbitMq),
+            (PushQueueDriver::Solace, QueueBackendKind::Solace),
             (
                 PushQueueDriver::GooglePubsub,
                 QueueBackendKind::GooglePubSub,

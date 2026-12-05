@@ -1,0 +1,272 @@
+# =============================================================================
+# Sockudo + Solace PubSub+ horizontal scaling simulation
+#
+# Two Sockudo nodes share one Solace broker through the `solace` adapter. The nodes
+# connect with different connection types so both paths get exercised:
+#   sockudo-1  MQTT 5 over TCP        (SOLACE_CONNECTION_TYPE=mqtt, broker port 1883)
+#   sockudo-2  MQTT 5 over WebSocket  (SOLACE_CONNECTION_TYPE=ws,   broker port 8000)
+#
+# Usage:
+#   # All passwords and secrets come from .env (gitignored); set them before up.
+#   docker compose -f docker-compose.solace.yml up --build -d
+#   docker compose -f docker-compose.solace.yml down -v
+#
+# Check:
+#   curl -f http://localhost:6001/up/app-id            # node 1 health
+#   curl -f http://localhost:6002/up/app-id            # node 2 health
+#   open http://localhost:5175                         # operator UI; login from .env
+#   curl -f http://localhost:3460/health               # dashboard API
+#   open http://localhost:8080                         # Solace admin; password from .env, see
+#                                                      # Clients and Subscriptions for
+#                                                      # sockudo/sim/broadcast|requests|responses
+# Connect one WebSocket client to each node (ports 6001 and 6002) with app key `app-key`,
+# subscribe both to the same channel, and publish through either node's HTTP API; the other
+# node's client should receive the event over Solace.
+#
+# Development only: anonymous MQTT, public demo app from 900_dev_seed_app.sql, memory cache/queue, no TLS.
+# The broker image and its default MQTT listeners (1883, 8000 on the `default` Message VPN)
+# are not verified by this repository's tests.
+# =============================================================================
+
+name: sockudo-solace
+
+x-sockudo: &sockudo
+  build:
+    context: .
+    dockerfile: Dockerfile
+    target: runtime
+    args:
+      # Lean build: only what this simulation needs.
+      SOCKUDO_FEATURES: "v2,solace,mysql"
+  image: sockudo-solace-sim:local
+  restart: unless-stopped
+  depends_on:
+    solace:
+      condition: service_healthy
+    mysql:
+      condition: service_healthy
+  networks:
+    - sockudo-solace
+
+x-sockudo-env: &sockudo-env
+  RUST_LOG: "info,sockudo=debug"
+  DEBUG: "false"
+  HOST: "0.0.0.0"
+  METRICS_ENABLED: "true"
+  METRICS_HOST: "0.0.0.0"
+  SHUTDOWN_GRACE_PERIOD: "5"
+
+  # Shared app store for the dashboard; in-process cache/queue, only the adapter crosses nodes.
+  APP_MANAGER_DRIVER: "mysql"
+  SOCKUDO_SKIP_INLINE_APPS: "true"
+  DATABASE_MYSQL_HOST: "mysql"
+  DATABASE_MYSQL_PORT: "3306"
+  DATABASE_MYSQL_USERNAME: "sockudo"
+  DATABASE_MYSQL_PASSWORD: ${MYSQL_PASSWORD:?set MYSQL_PASSWORD in .env}
+  DATABASE_MYSQL_DATABASE: "sockudo_solace"
+  DATABASE_MYSQL_TABLE_NAME: "applications"
+  HTTP_API_USAGE_ENABLED: "true"
+  CACHE_DRIVER: "memory"
+  IDEMPOTENCY_ENABLED: "false"
+  QUEUE_DRIVER: "memory"
+  RATE_LIMITER_DRIVER: "memory"
+
+  # Horizontal adapter on Solace. Fail startup instead of silently running single-node.
+  ADAPTER_DRIVER: "solace"
+  ADAPTER_FALLBACK_TO_LOCAL: "false"
+  SOLACE_HOST: "solace"
+  SOLACE_PREFIX: "sockudo/sim"
+  SOLACE_QOS: "1"
+  SOLACE_NODES_NUMBER: "2"
+  SOLACE_REQUEST_TIMEOUT_MS: "5000"
+  SOLACE_CONNECTION_TIMEOUT_MS: "10000"
+
+  # Demo app credentials come from ops/migrations/mysql/900_dev_seed_app.sql.
+
+services:
+  # ---------------------------------------------------------------------------
+  # MySQL: durable app store shared by both nodes and the dashboard
+  # ---------------------------------------------------------------------------
+  mysql:
+    image: mysql:8.0
+    container_name: sockudo-solace-mysql
+    restart: unless-stopped
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?set MYSQL_ROOT_PASSWORD in .env}
+      MYSQL_DATABASE: sockudo_solace
+      MYSQL_USER: sockudo
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:?set MYSQL_PASSWORD in .env}
+    command: >
+      --default-authentication-plugin=mysql_native_password
+      --innodb-buffer-pool-size=64M
+      --max-connections=100
+    volumes:
+      - mysql-solace-data:/var/lib/mysql
+      - ./ops/migrations/mysql/001_fresh_schema.sql:/docker-entrypoint-initdb.d/01-init.sql:ro
+      - ./ops/migrations/mysql/900_dev_seed_app.sql:/docker-entrypoint-initdb.d/90-dev-seed-app.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -u root -p\"$$MYSQL_ROOT_PASSWORD\""]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 30s
+    networks:
+      - sockudo-solace
+
+  # ---------------------------------------------------------------------------
+  # Solace PubSub+ Standard (single node, free tier)
+  # ---------------------------------------------------------------------------
+  solace:
+    image: solace/solace-pubsub-standard:latest
+    container_name: sockudo-solace-broker
+    shm_size: 1g
+    ulimits:
+      core: -1
+      nofile:
+        soft: 524288
+        hard: 524288
+    environment:
+      username_admin_globalaccesslevel: admin
+      username_admin_password: ${SOLACE_ADMIN_PASSWORD:?set SOLACE_ADMIN_PASSWORD in .env}
+    ports:
+      - "8080:8080"   # admin UI and SEMP
+      - "1883:1883"   # MQTT over TCP
+      - "8000:8000"   # MQTT over WebSocket
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:5550/health-check/guaranteed-active || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 60s
+    networks:
+      - sockudo-solace
+
+  # ---------------------------------------------------------------------------
+  # Sockudo node 1: MQTT over TCP
+  # ---------------------------------------------------------------------------
+  sockudo-1:
+    <<: *sockudo
+    container_name: sockudo-solace-1
+    environment:
+      <<: *sockudo-env
+      PORT: "6001"
+      METRICS_PORT: "9601"
+      INSTANCE_PROCESS_ID: "sockudo-1"
+      SOLACE_CONNECTION_TYPE: "mqtt"
+      SOLACE_PORT: "1883"
+    ports:
+      - "6001:6001"
+      - "9601:9601"
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:6001/up/app-id"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+
+  # ---------------------------------------------------------------------------
+  # Sockudo node 2: MQTT over WebSocket
+  # ---------------------------------------------------------------------------
+  sockudo-2:
+    <<: *sockudo
+    container_name: sockudo-solace-2
+    depends_on:
+      solace:
+        condition: service_healthy
+      mysql:
+        condition: service_healthy
+      sockudo-1:
+        condition: service_started
+    environment:
+      <<: *sockudo-env
+      PORT: "6002"
+      METRICS_PORT: "9602"
+      INSTANCE_PROCESS_ID: "sockudo-2"
+      SOLACE_CONNECTION_TYPE: "ws"
+      SOLACE_PORT: "8000"
+      SOLACE_WS_PATH: "/"
+    ports:
+      - "6002:6002"
+      - "9602:9602"
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:6002/up/app-id"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+
+  # ---------------------------------------------------------------------------
+  # Operator dashboard: admin API + Vue UI
+  # ---------------------------------------------------------------------------
+  dashboard-api:
+    build:
+      context: ./dashboard
+      dockerfile: Dockerfile
+      target: api
+    image: sockudo-solace-dashboard-api:local
+    container_name: sockudo-solace-dashboard-api
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+      DASHBOARD_API_PORT: "3460"
+      DASHBOARD_CORS_ORIGIN: ${DASHBOARD_CORS_ORIGIN:-http://localhost:5175}
+      DASHBOARD_SESSION_SECRET: ${DASHBOARD_SESSION_SECRET:?set DASHBOARD_SESSION_SECRET in .env}
+      DASHBOARD_TOTP_ENCRYPTION_KEY: ${DASHBOARD_TOTP_ENCRYPTION_KEY:?set DASHBOARD_TOTP_ENCRYPTION_KEY in .env}
+      DASHBOARD_SEED_EMAIL: ${DASHBOARD_SEED_EMAIL:-admin@sockudo.local}
+      DASHBOARD_SEED_PASSWORD: ${DASHBOARD_SEED_PASSWORD:?set DASHBOARD_SEED_PASSWORD in .env}
+      DASHBOARD_SEED_NAME: ${DASHBOARD_SEED_NAME:-Administrator}
+      APP_MANAGER_DRIVER: mysql
+      DASHBOARD_DATABASE_DRIVER: mysql
+      DATABASE_MYSQL_HOST: mysql
+      DATABASE_MYSQL_PORT: "3306"
+      DATABASE_MYSQL_USERNAME: sockudo
+      DATABASE_MYSQL_PASSWORD: ${MYSQL_PASSWORD:?set MYSQL_PASSWORD in .env}
+      DATABASE_MYSQL_DATABASE: sockudo_solace
+      DATABASE_MYSQL_TABLE_NAME: applications
+      SOCKUDO_HTTP_URL: http://sockudo-1:6001
+      SOCKUDO_METRICS_URL: http://sockudo-1:9601
+    ports:
+      - "3460:3460"
+    depends_on:
+      mysql:
+        condition: service_healthy
+      sockudo-1:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:3460/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 45s
+    networks:
+      - sockudo-solace
+
+  dashboard-web:
+    build:
+      context: ./dashboard
+      dockerfile: Dockerfile
+      target: web
+    image: sockudo-solace-dashboard-web:local
+    container_name: sockudo-solace-dashboard-web
+    restart: unless-stopped
+    ports:
+      - "5175:80"
+    depends_on:
+      dashboard-api:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1/"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    networks:
+      - sockudo-solace
+
+networks:
+  sockudo-solace:
+    driver: bridge
+
+volumes:
+  mysql-solace-data:
+    driver: local
