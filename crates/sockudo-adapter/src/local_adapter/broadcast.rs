@@ -1,10 +1,9 @@
 use super::LocalAdapter;
-use super::connection_manager::V1Targets;
 #[cfg(feature = "delta")]
 use ahash::AHashMap as HashMap;
 use bytes::Bytes;
 use sockudo_core::error::{Error, Result};
-use sockudo_core::namespace::{ChannelSocketSnapshot, Namespace};
+use sockudo_core::namespace::Namespace;
 use sockudo_core::websocket::{SocketId, WebSocketRef};
 use sockudo_protocol::WireFormat;
 use sockudo_protocol::messages::PusherMessage;
@@ -42,17 +41,6 @@ struct PrecomputedDeltaParams {
     base_hash: u64,
 }
 
-/// Fanouts smaller than this stay on the publishing task: below it, spawning
-/// chunk tasks costs more than it saves.
-const PARALLEL_FANOUT_MIN_SOCKETS: usize = 4096;
-/// Smallest share of a parallel fanout handed to one task.
-const PARALLEL_FANOUT_CHUNK: usize = 2048;
-
-fn fanout_workers() -> usize {
-    static WORKERS: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
-    *WORKERS.get_or_init(|| std::thread::available_parallelism().map_or(1, usize::from))
-}
-
 impl LocalAdapter {
     /// Fan out one prepared payload to every target socket.
     ///
@@ -62,66 +50,6 @@ impl LocalAdapter {
     /// poll. A failing socket is logged and does not stop delivery to the rest.
     pub fn send_prepared(
         &self,
-        target_socket_refs: &[WebSocketRef],
-        except: Option<&SocketId>,
-        message_bytes: &Bytes,
-        wire_format: WireFormat,
-    ) {
-        Self::fanout_slice(target_socket_refs, except, message_bytes, wire_format);
-    }
-
-    /// Fan out one payload to a channel snapshot, splitting large fanouts
-    /// across worker tasks so one publish can use every core.
-    ///
-    /// Returns once every chunk has been enqueued, like [`Self::send_prepared`],
-    /// so a publish that starts after this one returns is queued behind it on
-    /// every socket. Chunks keep running if the caller is cancelled.
-    pub async fn send_prepared_shared(
-        &self,
-        snapshot: Arc<ChannelSocketSnapshot>,
-        except: Option<SocketId>,
-        message_bytes: Bytes,
-        wire_format: WireFormat,
-    ) {
-        let total = snapshot.v1.len();
-        let chunks = total
-            .div_ceil(PARALLEL_FANOUT_CHUNK)
-            .min(fanout_workers())
-            .max(1);
-        if total < PARALLEL_FANOUT_MIN_SOCKETS || chunks == 1 {
-            Self::fanout_slice(&snapshot.v1, except.as_ref(), &message_bytes, wire_format);
-            return;
-        }
-
-        let chunk_len = total.div_ceil(chunks);
-        let mut handles = Vec::with_capacity(chunks - 1);
-        for start in (chunk_len..total).step_by(chunk_len) {
-            let snapshot = Arc::clone(&snapshot);
-            let bytes = message_bytes.clone();
-            let end = (start + chunk_len).min(total);
-            handles.push(tokio::spawn(async move {
-                Self::fanout_slice(
-                    &snapshot.v1[start..end],
-                    except.as_ref(),
-                    &bytes,
-                    wire_format,
-                );
-            }));
-        }
-        Self::fanout_slice(
-            &snapshot.v1[..chunk_len],
-            except.as_ref(),
-            &message_bytes,
-            wire_format,
-        );
-        for handle in handles {
-            if let Err(error) = handle.await {
-                warn!(error = %error, "fanout chunk task failed");
-            }
-        }
-    }
-
-    fn fanout_slice(
         target_socket_refs: &[WebSocketRef],
         except: Option<&SocketId>,
         message_bytes: &Bytes,
@@ -760,13 +688,13 @@ impl LocalAdapter {
     }
 
     /// Send a message to V1 sockets (strips serial/message_id/tags, plain Pusher format).
-    pub(super) async fn send_to_v1_sockets(
+    pub(super) fn send_to_v1_sockets(
         &self,
-        targets: V1Targets,
+        sockets: &[WebSocketRef],
         except: Option<&SocketId>,
         message: &PusherMessage,
     ) -> Result<()> {
-        if targets.sockets().is_empty() {
+        if sockets.is_empty() {
             return Ok(());
         }
         let Some(v1_message) = Self::v1_compatible_message(message) else {
@@ -776,15 +704,7 @@ impl LocalAdapter {
             sonic_rs::to_vec(&v1_message)
                 .map_err(|e| Error::InvalidMessageFormat(format!("Serialization failed: {e}")))?,
         );
-        match targets {
-            V1Targets::Shared(snapshot) => {
-                self.send_prepared_shared(snapshot, except.copied(), v1_bytes, WireFormat::Json)
-                    .await
-            }
-            V1Targets::Owned(sockets) => {
-                self.send_prepared(&sockets, except, &v1_bytes, WireFormat::Json)
-            }
-        }
+        self.send_prepared(sockets, except, &v1_bytes, WireFormat::Json);
         Ok(())
     }
 
