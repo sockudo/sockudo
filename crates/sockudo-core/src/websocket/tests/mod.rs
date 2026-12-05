@@ -1678,10 +1678,9 @@ async fn direct_close_message_ends_the_batch() {
         Some(Ok(sockudo_ws::Message::Close(Some(reason)))) => assert_eq!(reason.code, 4001),
         other => panic!("expected Close, got {other:?}"),
     }
-    match tokio::time::timeout(std::time::Duration::from_secs(2), client.next()).await {
-        Ok(Some(Ok(sockudo_ws::Message::Text(text)))) => {
-            panic!("frame after Close reached the peer: {text:?}")
-        }
-        _ => {}
+    if let Ok(Some(Ok(sockudo_ws::Message::Text(text)))) =
+        tokio::time::timeout(std::time::Duration::from_secs(2), client.next()).await
+    {
+        panic!("frame after Close reached the peer: {text:?}");
     }
 }
