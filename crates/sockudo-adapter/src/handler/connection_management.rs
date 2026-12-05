@@ -178,7 +178,7 @@ impl ConnectionHandler {
         let frame_kind = message.frame_kind();
         // Only measure JSON size when metrics are active and this is a data frame.
         let message_size = if self.metrics.is_some() && frame_kind == FrameKind::Data {
-            crate::v2_broadcast::serialized_json_len(&message).unwrap_or(0)
+            sockudo_core::utils::serialized_json_len(&message)
         } else {
             0
         };
@@ -747,7 +747,7 @@ impl ConnectionHandler {
         // measure when metrics are enabled.
         let message_size = if self.metrics.is_some() {
             cached_message_size
-                .unwrap_or_else(|| crate::v2_broadcast::serialized_json_len(&message).unwrap_or(0))
+                .unwrap_or_else(|| sockudo_core::utils::serialized_json_len(&message))
         } else {
             0
         };

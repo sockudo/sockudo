@@ -121,6 +121,20 @@ pub(super) async fn process_single_event_parallel(
         tags.map(|h| h.into_iter().collect());
     let force_full = matches!(delta_flag, Some(false));
 
+    let args = PublishArgs {
+        event_name: name,
+        message_data,
+        message_tags,
+        message_id,
+        idempotency_key,
+        extras,
+        info: info.as_deref(),
+        socket_id: mapped_socket_id,
+        collect_info,
+        start_time_ms,
+        force_full,
+    };
+
     // Fast path for the 99% common single-channel publish: move payload fields
     // directly into `PusherMessage` with zero `Arc` wrappers or clones.
     if target_channels.len() == 1 {
@@ -128,23 +142,8 @@ pub(super) async fn process_single_event_parallel(
             .into_iter()
             .next()
             .expect("single-channel fast path has one channel");
-        let channel_info = publish_to_single_channel(
-            handler,
-            app,
-            target_channel_str,
-            name,
-            message_data,
-            message_tags,
-            message_id,
-            idempotency_key,
-            extras,
-            info.as_deref(),
-            mapped_socket_id,
-            collect_info,
-            start_time_ms,
-            force_full,
-        )
-        .await?;
+        let channel_info =
+            publish_to_single_channel(handler, app, target_channel_str, args).await?;
         let mut final_channels_info_map = HashMap::new();
         if let Some((channel_name, info_value)) = channel_info {
             final_channels_info_map.insert(channel_name, info_value);
@@ -153,33 +152,8 @@ pub(super) async fn process_single_event_parallel(
     }
 
     let channel_processing_futures = target_channels.into_iter().map(|target_channel_str| {
-        let name_ref = &name;
-        let data_ref = &message_data;
-        let tags_ref = &message_tags;
-        let message_id_ref = &message_id;
-        let idempotency_key_ref = &idempotency_key;
-        let extras_ref = &extras;
-        let info_ref = info.as_deref();
-
-        async move {
-            publish_to_single_channel(
-                handler,
-                app,
-                target_channel_str,
-                name_ref.clone(),
-                data_ref.clone(),
-                tags_ref.clone(),
-                message_id_ref.clone(),
-                idempotency_key_ref.clone(),
-                extras_ref.clone(),
-                info_ref,
-                mapped_socket_id,
-                collect_info,
-                start_time_ms,
-                force_full,
-            )
-            .await
-        }
+        let args = args.clone();
+        async move { publish_to_single_channel(handler, app, target_channel_str, args).await }
     });
 
     let results: Vec<Result<Option<(String, Value)>, AppError>> =
@@ -201,23 +175,41 @@ pub(super) async fn process_single_event_parallel(
     Ok(final_channels_info_map)
 }
 
-#[allow(clippy::too_many_arguments)]
-async fn publish_to_single_channel(
-    handler: &Arc<ConnectionHandler>,
-    app: &App,
-    target_channel_str: String,
+#[derive(Clone)]
+struct PublishArgs<'a> {
     event_name: Option<String>,
     message_data: MessageData,
     message_tags: Option<std::collections::BTreeMap<String, String>>,
     message_id: Option<String>,
     idempotency_key: Option<String>,
     extras: Option<sockudo_protocol::messages::MessageExtras>,
-    info: Option<&str>,
+    info: Option<&'a str>,
     socket_id: Option<SocketId>,
     collect_info: bool,
     start_time_ms: Option<f64>,
     force_full: bool,
+}
+
+async fn publish_to_single_channel(
+    handler: &Arc<ConnectionHandler>,
+    app: &App,
+    target_channel_str: String,
+    args: PublishArgs<'_>,
 ) -> Result<Option<(String, Value)>, AppError> {
+    let PublishArgs {
+        event_name,
+        message_data,
+        message_tags,
+        message_id,
+        idempotency_key,
+        extras,
+        info,
+        socket_id,
+        collect_info,
+        start_time_ms,
+        force_full,
+    } = args;
+
     debug!(channel = %target_channel_str, "Processing channel for event");
 
     let event_name_str = event_name.as_deref().unwrap_or_default();

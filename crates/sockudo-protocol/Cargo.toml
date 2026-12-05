@@ -13,8 +13,14 @@ prost = "0.14.1"
 rmp-serde = "1.3.0"
 serde = { workspace = true }
 serde_bytes = "0.11"
+# `float_roundtrip` fixes float rounding drift (e.g. ties-to-even at 2^53) so
+# `serde_json` and `sonic_rs` agree; this intentionally changes parse results
+# for extreme values compared to builds without `float_roundtrip`.
 serde_json = { version = "1", features = ["float_roundtrip"] }
-sonic-rs = { workspace = true }
+# `sort_keys` backs `sonic_rs::Object` with `BTreeMap` instead of randomized
+# `AHashMap` so JSON object serialization is deterministic across runs, delta
+# base-message hashing, and cross-node fanout.
+sonic-rs = { workspace = true, features = ["sort_keys"] }
 uuid = { workspace = true }
 
 [features]
@@ -23,9 +29,16 @@ ai-transport = []
 
 [dev-dependencies]
 criterion = { workspace = true }
+# Keep `float_roundtrip` explicit in dev-dependencies as well: fixes float
+# rounding drift and intentionally changes parse results for extreme values.
 serde_json = { version = "1", features = ["float_roundtrip"] }
 
 [[bench]]
 name = "ai_headers_bench"
 path = "benches/ai_headers_bench.rs"
+harness = false
+
+[[bench]]
+name = "serde_hot_paths"
+path = "benches/serde_hot_paths.rs"
 harness = false

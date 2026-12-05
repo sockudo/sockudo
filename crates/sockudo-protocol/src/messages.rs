@@ -361,21 +361,6 @@ impl<'de> Deserialize<'de> for MessageExtrasKey {
                     other => MessageExtrasKey::Other(other.to_owned()),
                 })
             }
-
-            fn visit_string<E>(self, value: String) -> Result<Self::Value, E>
-            where
-                E: serde::de::Error,
-            {
-                Ok(match value.as_str() {
-                    "headers" => MessageExtrasKey::Headers,
-                    "ephemeral" => MessageExtrasKey::Ephemeral,
-                    "idempotencyKey" => MessageExtrasKey::IdempotencyKey,
-                    "push" => MessageExtrasKey::Push,
-                    "echo" => MessageExtrasKey::Echo,
-                    "ai" => MessageExtrasKey::Ai,
-                    _ => MessageExtrasKey::Other(value),
-                })
-            }
         }
 
         deserializer.deserialize_identifier(KeyVisitor)
@@ -611,17 +596,6 @@ impl<'de> Deserialize<'de> for AiExtrasKey {
                     "transport" => AiExtrasKey::Transport,
                     "codec" => AiExtrasKey::Codec,
                     other => AiExtrasKey::Other(other.to_owned()),
-                })
-            }
-
-            fn visit_string<E>(self, value: String) -> Result<Self::Value, E>
-            where
-                E: serde::de::Error,
-            {
-                Ok(match value.as_str() {
-                    "transport" => AiExtrasKey::Transport,
-                    "codec" => AiExtrasKey::Codec,
-                    _ => AiExtrasKey::Other(value),
                 })
             }
         }
@@ -1296,24 +1270,65 @@ pub struct PresenceData {
     pub count: usize,
 }
 
-#[derive(Debug, Clone, Serialize, PartialEq)]
-#[serde(untagged)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum MessageData {
     String(String),
     /// Opaque binary application data. JSON projects this as a byte array;
     /// binary wire formats retain their native byte representation.
-    Binary(#[serde(with = "serde_bytes")] Vec<u8>),
+    Binary(Vec<u8>),
     Structured {
-        #[serde(skip_serializing_if = "Option::is_none")]
         channel_data: Option<String>,
-        #[serde(skip_serializing_if = "Option::is_none")]
         channel: Option<String>,
-        #[serde(skip_serializing_if = "Option::is_none")]
         user_data: Option<String>,
-        #[serde(flatten)]
         extra: AHashMap<String, Value>,
     },
     Json(Value),
+}
+
+impl Serialize for MessageData {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        match self {
+            MessageData::String(s) => serializer.serialize_str(s),
+            MessageData::Binary(bytes) => serde_bytes::serialize(bytes, serializer),
+            MessageData::Structured {
+                channel_data,
+                channel,
+                user_data,
+                extra,
+            } => {
+                let len = usize::from(channel_data.is_some())
+                    + usize::from(channel.is_some())
+                    + usize::from(user_data.is_some())
+                    + extra.len();
+                let mut map = serializer.serialize_map(Some(len))?;
+                if let Some(channel_data) = channel_data {
+                    map.serialize_entry("channel_data", channel_data)?;
+                }
+                if let Some(channel) = channel {
+                    map.serialize_entry("channel", channel)?;
+                }
+                if let Some(user_data) = user_data {
+                    map.serialize_entry("user_data", user_data)?;
+                }
+                if extra.len() <= 1 {
+                    for (key, value) in extra {
+                        map.serialize_entry(key, value)?;
+                    }
+                } else {
+                    let mut entries: Vec<(&String, &Value)> = extra.iter().collect();
+                    entries.sort_unstable_by_key(|(a, _)| *a);
+                    for (key, value) in entries {
+                        map.serialize_entry(key, value)?;
+                    }
+                }
+                map.end()
+            }
+            MessageData::Json(value) => value.serialize(serializer),
+        }
+    }
 }
 
 /// Zero-copy borrowed-or-owned key helper for JSON object visitors.
@@ -1470,6 +1485,10 @@ impl<'de> Visitor<'de> for SonicValueVisitor {
     where
         E: serde::de::Error,
     {
+        // Float wire bytes intentionally differ from older builds: removing the
+        // old `min(bits)` canonicalization preserves `-0.0`, and enabling
+        // `serde_json/float_roundtrip` fixes IEEE-754 ties-to-even rounding at
+        // 2^53 (e.g. `9007199254740993.0` -> `9007199254740992.0`).
         sonic_rs::Number::from_f64(value)
             .map(Value::from)
             .ok_or_else(|| E::custom("MessageData contains a non-finite JSON number"))
@@ -1525,10 +1544,15 @@ impl<'de> Visitor<'de> for SonicValueVisitor {
     where
         M: MapAccess<'de>,
     {
+        // `sonic-rs` is built with `sort_keys`, backing `Object` with a
+        // `BTreeMap` so serialized JSON object key order is sorted and
+        // deterministic across runs, delta base hashing, and cross-node fanout.
         let mut object = sonic_rs::Object::with_capacity(map.size_hint().unwrap_or(0));
         while let Some(KeyStr(key)) = map.next_key::<KeyStr<'de>>()? {
             let value = map.next_value_seed(SonicValueSeed)?;
-            object.insert(key.as_ref(), value);
+            // `IndexMut` performs a single `BTreeMap::entry` insertion, avoiding
+            // `Object::insert`'s double lookup and temporary `Box<FastStr>` copy.
+            object[key.as_ref()] = value;
         }
         Ok(object.into_value())
     }
@@ -1660,7 +1684,7 @@ impl<'de> Deserialize<'de> for MessageData {
                     {
                         saw_structured_string_key = true;
                     }
-                    object.insert(key.as_ref(), value);
+                    object[key.as_ref()] = value;
                 }
 
                 if !saw_structured_string_key {
@@ -3004,5 +3028,75 @@ mod tests {
         let dup_field =
             sonic_rs::from_str::<MessageExtras>(r#"{"ephemeral": true, "ephemeral": false}"#);
         assert!(dup_field.is_err());
+    }
+
+    #[test]
+    fn message_data_json_object_serialization_is_deterministic_and_sorted() {
+        let input =
+            r#"{"h":8,"b":2,"f":6,"c":3,"g":7,"a":1,"nested":{"z":1,"m":2,"a":3},"e":5,"d":4}"#;
+        let expected =
+            r#"{"a":1,"b":2,"c":3,"d":4,"e":5,"f":6,"g":7,"h":8,"nested":{"a":3,"m":2,"z":1}}"#;
+
+        let from_serde_1: MessageData = serde_json::from_str(input).unwrap();
+        let from_serde_2: MessageData = serde_json::from_str(input).unwrap();
+        let from_sonic_1: MessageData = sonic_rs::from_str(input).unwrap();
+        let from_sonic_2: MessageData = sonic_rs::from_str(input).unwrap();
+
+        let bytes_serde_1 = sonic_rs::to_string(&from_serde_1).unwrap();
+        let bytes_serde_2 = sonic_rs::to_string(&from_serde_2).unwrap();
+        let bytes_sonic_1 = sonic_rs::to_string(&from_sonic_1).unwrap();
+        let bytes_sonic_2 = sonic_rs::to_string(&from_sonic_2).unwrap();
+
+        assert_eq!(bytes_serde_1, expected);
+        assert_eq!(bytes_serde_2, expected);
+        assert_eq!(bytes_sonic_1, expected);
+        assert_eq!(bytes_sonic_2, expected);
+    }
+
+    #[test]
+    fn message_data_pins_intentional_float_wire_semantics() {
+        // `-0.0` sign bit survives `serde_json` deserialization + serialization.
+        let neg_zero: MessageData = serde_json::from_str("-0.0").unwrap();
+        assert_eq!(sonic_rs::to_string(&neg_zero).unwrap(), "-0.0");
+        assert_eq!(serde_json::to_string(&neg_zero).unwrap(), "-0.0");
+
+        // `9007199254740993.0` (2^53 + 1) rounds IEEE-754 ties-to-even to
+        // `9007199254740992.0` under both `serde_json` (`float_roundtrip`) and `sonic_rs`.
+        let tie_serde: MessageData = serde_json::from_str("9007199254740993.0").unwrap();
+        let tie_sonic: MessageData = sonic_rs::from_str("9007199254740993.0").unwrap();
+        assert_eq!(
+            sonic_rs::to_string(&tie_serde).unwrap(),
+            "9007199254740992.0"
+        );
+        assert_eq!(
+            sonic_rs::to_string(&tie_sonic).unwrap(),
+            "9007199254740992.0"
+        );
+    }
+
+    #[test]
+    fn message_data_manual_serialize_matches_wire_contract() {
+        assert_eq!(
+            sonic_rs::to_string(&MessageData::String("hi".to_string())).unwrap(),
+            r#""hi""#
+        );
+        assert_eq!(
+            sonic_rs::to_string(&MessageData::Binary(vec![1, 2, 255])).unwrap(),
+            "[1,2,255]"
+        );
+
+        let mut extra = ahash::AHashMap::new();
+        extra.insert("z_key".to_string(), sonic_rs::json!(2));
+        extra.insert("a_key".to_string(), sonic_rs::json!(1));
+        let structured = MessageData::Structured {
+            channel_data: Some("{}".to_string()),
+            channel: Some("presence-1".to_string()),
+            user_data: None,
+            extra,
+        };
+        assert_eq!(
+            sonic_rs::to_string(&structured).unwrap(),
+            r#"{"channel_data":"{}","channel":"presence-1","a_key":1,"z_key":2}"#
+        );
     }
 }
