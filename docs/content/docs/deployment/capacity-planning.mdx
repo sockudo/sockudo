@@ -361,6 +361,10 @@ Each publish reaches `SUBSCRIBERS / CHANNELS` subscribers, so this run offers
 `1,000 × (900 / 100) = 9,000` deliveries/s. Use the same image, nodes, subscriber distribution,
 payload, warmup, and generator placement when comparing adapters.
 
+k6 spends more CPU per publish than the Sockudo nodes it drives. Above a few thousand publishes/s,
+run the same workload with `benches/horizontal-load`, which takes the same workload variables and
+writes the same summary (see `benches/adapter-horizontal.md`).
+
 ## Diagnose the first knee
 
 | Observation | Likely area | Next evidence |

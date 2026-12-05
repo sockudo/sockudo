@@ -49,6 +49,35 @@ Use `--profile redis` and `ADAPTER_DRIVER=redis` for Redis. Override
 `IGGY_POLL_INTERVAL_MS` or `IGGY_POLL_BATCH_SIZE` on the Compose command to
 test other Iggy settings.
 
+## Rust load generator
+
+`benches/horizontal-load` runs the same workload over plain HTTP and WebSocket
+and writes the same JSON summary. It reads the k6 script's workload, app and
+`RESULT_PATH` variables. `NODES` (`host:port` list) replaces `WS_URLS` and
+`HTTP_URLS`, `CONNECTIONS` sets the keep-alive publish connections (default
+48), and `WORKERS` the Tokio worker threads. Publishing starts once every
+subscriber has joined; `WARMUP_SECONDS` is unmeasured publishing. The summary
+reports `late_publishes` and `http_connections` instead of
+`dropped_iterations`, and counts failures by kind in
+`publish_failures_by_kind` and `websocket_errors_by_kind`. The first failure
+of each kind goes to stderr.
+
+With three nodes on three cores and the generator on three others, k6 needs
+700 to 1,000 µs of CPU per publish, more than the three nodes together, and
+tops out near 4,300 publishes/s. At 2,000 publishes/s it reports p99
+delivery latency of 91 ms; the Rust generator reports 1.8 ms against the same
+nodes. The Rust generator needs 230 to 310 µs per publish and stays under two
+cores while Sockudo saturates. Pin nodes and generator to separate cores:
+
+```bash
+cargo build --release --manifest-path benches/horizontal-load/Cargo.toml
+
+taskset -c 3-5 benches/horizontal-load/target/release/horizontal-load \
+  --workers 3 \
+  --rate 8000 \
+  --result-path /tmp/horizontal-8000.json
+```
+
 ## Iggy optimization results
 
 Measured on Docker Desktop for Apple Silicon with 18 CPUs and an 8 GiB Docker

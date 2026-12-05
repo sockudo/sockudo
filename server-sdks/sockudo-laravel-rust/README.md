@@ -1,6 +1,6 @@
 # sockudo-laravel-rust
 
-Sockudo for [Laravel Rust](https://github.com/laravel/rust-framework) (beta, `laravel-rust` 0.1).
+Sockudo for [Laravel Rust](https://github.com/laravel/rust-framework) (beta, `laravel-rust` 0.2).
 
 - A `sockudo` broadcast connection for `#[event(broadcast(..))]` events, `to_others()`,
   and the `/broadcasting/auth` route.
