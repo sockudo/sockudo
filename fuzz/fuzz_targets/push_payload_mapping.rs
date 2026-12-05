@@ -55,6 +55,10 @@ fuzz_target!(|data: &[u8]| {
             icon: None,
             sound: None,
             collapse_key: None,
+            // PushPayload gained subtitle/image/badge/thread_id/category/channel_id/tag/url/
+            // priority/content_available/mutable_content/interruption_level after this target
+            // was written; take their defaults so the target keeps compiling.
+            ..Default::default()
         };
         for provider in [
             PushProviderKind::Fcm,
