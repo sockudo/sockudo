@@ -1,6 +1,6 @@
 [package]
 name = "sockudo-laravel-rust"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.99"
 description = "Sockudo integration for Laravel Rust: a broadcast connection, Protocol V2 publishing, and capability tokens"
@@ -15,14 +15,14 @@ include = ["src/**", "Cargo.toml", "README.md", "CHANGELOG.md", "LICENSE"]
 name = "sockudo_laravel"
 
 [dependencies]
-base64 = "0.22"
+base64 = "0.23"
 hex = "0.4"
-hmac = "0.12"
-laravel-rust = { version = "0.1", default-features = false }
-rand = "0.9"
+hmac = "0.13"
+laravel-rust = { version = "0.2", default-features = false }
+rand = "0.10"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-sha2 = "0.10"
+sha2 = "0.11"
 sonic-rs = "0.5"
 sockudo-http = { version = "2.2.0", path = "../sockudo-http-rust" }
 thiserror = "2"
