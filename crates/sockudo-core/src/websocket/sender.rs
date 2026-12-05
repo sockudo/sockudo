@@ -3,7 +3,7 @@ use super::buffer::{
 };
 use super::state::{DisconnectCause, SocketTermination};
 use crate::error::{Error, Result};
-use crossfire::TrySendError;
+use crossfire::{TrySendError, mpsc};
 use sockudo_ws::Message;
 use sockudo_ws::axum_integration::WebSocketWriter;
 use std::sync::Arc;
@@ -77,8 +77,7 @@ impl MessageSender {
         byte_counter: Option<Arc<ByteCounter>>,
         shutdown_token: Option<CancellationToken>,
     ) -> Self {
-        let (outbound_sender, mut receiver) =
-            tokio::sync::mpsc::unbounded_channel::<OutboundFrame>();
+        let (outbound_sender, receiver) = mpsc::unbounded_async::<OutboundFrame>();
         let direct_pending = Arc::new(AtomicUsize::new(0));
         let broadcast_pending = Arc::new(AtomicUsize::new(0));
         let sender = MessageSenderHandle::new(
@@ -120,7 +119,7 @@ impl MessageSender {
                     _ = &mut cancelled => break,
                     frame = receiver.recv() => frame,
                 };
-                let Some(mut frame) = first else { break };
+                let Ok(mut frame) = first else { break };
 
                 // Coalesce whatever is already queued into one transport write.
                 // A Close (queued or as a direct message) ends the batch so it
@@ -216,9 +215,8 @@ impl MessageSender {
                 }
             }
 
-            // A queued Close cannot be written after this point. Dropping the
-            // receiver drops queued frames, so a Close waiter sees the
-            // acknowledgment sender go away instead of waiting on handles.
+            // A queued Close cannot be written after this point. The queue may
+            // retain its acknowledgment sender until all handles are dropped.
             drop(receiver);
             drop(exit_guard);
             if sent_close {

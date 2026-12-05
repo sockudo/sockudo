@@ -1,11 +1,10 @@
 use bytes::Bytes;
-use crossfire::TrySendError;
+use crossfire::{TrySendError, mpsc};
 use sockudo_protocol::WireFormat;
 use sockudo_protocol::messages::PusherMessage;
 use sockudo_ws::Message;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use tokio::sync::mpsc::error::SendError;
 use tokio::sync::oneshot;
 
 /// Buffer limit strategy for WebSocket connections
@@ -364,12 +363,12 @@ pub(super) struct CloseFrame {
     pub written: oneshot::Sender<crate::error::Result<()>>,
 }
 
-// The `pending` counters below enforce the configured limits, so the channel itself needs no
-// bound. A bounded channel would allocate every slot up front (~110 KiB per idle socket at the
-// default 1,000-message limit); Tokio's unbounded channel links 32-slot blocks and reuses them as
-// the writer drains them. Its receiver parks without spinning: crossfire's unbounded receiver
-// spun before parking on every wakeup, a cost paid once per frame at low per-socket rates.
-type OutboundSenderHandle = tokio::sync::mpsc::UnboundedSender<OutboundFrame>;
+// A bounded `Array` flavor allocates and initializes every slot up front: with the default
+// 1,000-message limit that is 2,000 slots, ~110 KiB resident per idle socket. The list flavor
+// allocates 31-slot blocks on demand and frees them as the writer drains them. The `pending`
+// counters below enforce the configured limits, so the channel itself needs no bound.
+pub(super) type OutboundChannelFlavor = mpsc::List<OutboundFrame>;
+type OutboundSenderHandle = crossfire::MTx<OutboundChannelFlavor>;
 
 #[derive(Debug, Clone)]
 pub(super) struct MessageSenderHandle {
@@ -413,9 +412,13 @@ impl MessageSenderHandle {
         if !try_reserve_message(&self.pending, self.limit) {
             return Err(TrySendError::Full(message));
         }
-        match self.sender.send(OutboundFrame::Direct(message)) {
+        match self.sender.try_send(OutboundFrame::Direct(message)) {
             Ok(()) => Ok(()),
-            Err(SendError(OutboundFrame::Direct(message))) => {
+            Err(TrySendError::Full(OutboundFrame::Direct(message))) => {
+                self.pending.fetch_sub(1, Ordering::Release);
+                Err(TrySendError::Full(message))
+            }
+            Err(TrySendError::Disconnected(OutboundFrame::Direct(message))) => {
                 self.pending.fetch_sub(1, Ordering::Release);
                 Err(TrySendError::Disconnected(message))
             }
@@ -434,17 +437,21 @@ impl MessageSenderHandle {
         if !try_reserve_message(&self.pending, self.limit) {
             return Err(Error::BufferFull("Message buffer is full".into()));
         }
-        if self
+        if let Err(error) = self
             .sender
-            .send(OutboundFrame::Close(Box::new(CloseFrame {
+            .try_send(OutboundFrame::Close(Box::new(CloseFrame {
                 message,
                 claimed,
                 written,
             })))
-            .is_err()
         {
             self.pending.fetch_sub(1, Ordering::Release);
-            return Err(Error::ConnectionClosed("Message channel closed".into()));
+            return Err(match error {
+                TrySendError::Full(_) => Error::BufferFull("Message buffer is full".into()),
+                TrySendError::Disconnected(_) => {
+                    Error::ConnectionClosed("Message channel closed".into())
+                }
+            });
         }
         Ok(())
     }
@@ -470,9 +477,13 @@ impl SizedMessageSenderHandle {
         if !try_reserve_message(&self.pending, self.limit) {
             return Err(TrySendError::Full(message));
         }
-        match self.sender.send(OutboundFrame::Broadcast(message)) {
+        match self.sender.try_send(OutboundFrame::Broadcast(message)) {
             Ok(()) => Ok(()),
-            Err(SendError(OutboundFrame::Broadcast(message))) => {
+            Err(TrySendError::Full(OutboundFrame::Broadcast(message))) => {
+                self.pending.fetch_sub(1, Ordering::Release);
+                Err(TrySendError::Full(message))
+            }
+            Err(TrySendError::Disconnected(OutboundFrame::Broadcast(message))) => {
                 self.pending.fetch_sub(1, Ordering::Release);
                 Err(TrySendError::Disconnected(message))
             }
