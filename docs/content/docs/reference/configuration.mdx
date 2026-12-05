@@ -59,7 +59,7 @@ Every other setting lives in a table. Use this index to find the section that ow
 
 | Group | Sections | Controls |
 | --- | --- | --- |
-| Listener and transport | `[ssl]`, `[unix_socket]`, `[cors]`, `[http_api]`, `[http_api.readiness]`, `[http_api.accept_traffic]`, `[websocket]`, `[instance]` | TLS, Unix socket listener, browser CORS, HTTP body limit and operator endpoints, probes and admission, per-connection buffers and heartbeats, and node identity. |
+| Listener and transport | `[ssl]`, `[unix_socket]`, `[cors]`, `[http_api]`, `[http_api.readiness]`, `[http_api.accept_traffic]`, `[websocket]`, `[instance]` | TLS, Unix socket listener, browser CORS, HTTP body limit, keep-alive, and operator endpoints, probes and admission, per-connection buffers and heartbeats, and node identity. |
 | Apps and limits | `[app_manager]`, `[channel_limits]`, `[event_limits]`, `[presence]` | Where apps are stored, plus global channel, event, and presence limits that apps inherit. |
 | Runtime backends | `[adapter]`, `[cache]`, `[queue]`, `[rate_limiter]`, `[database]`, `[database_pooling]`, `[cleanup]` | Cross-node fanout, shared cache, background work, rate limits, database connections, and disconnect cleanup. |
 | Protocol features | `[connection_recovery]`, `[history]`, `[presence_history]`, `[versioned_messages]`, `[annotations]`, `[delta_compression]`, `[tag_filtering]`, `[idempotency]`, `[ephemeral]`, `[echo_control]`, `[event_name_filtering]` | Protocol V2 continuity, durable state, and delivery controls. |
@@ -157,6 +157,20 @@ own subscription, and the node counts as unsubscribed while any of them is down,
 channels move to a new shard after a topology change. Redis Pub/Sub is at-most-once: messages
 other nodes publish in the moment before a listener has resubscribed still miss that node's
 sockets, and V2 clients only see the gap as a jump in `serial`.
+
+## HTTP keep-alive
+
+HTTP/1.1 clients can reuse one connection for many API requests. `[http_api]
+keep_alive_timeout_seconds` (default `75`, env `HTTP_API_KEEP_ALIVE_TIMEOUT_SECONDS`) closes a
+connection that sends no request, or no complete request head, for that long. Keep it above the
+idle timeout of any load balancer in front of Sockudo, or the balancer can reuse a connection
+Sockudo is closing. `0` disables the timeout and API responses send `connection: close`. The
+Unix socket listener always sends `connection: close` on API responses.
+
+```toml
+[http_api]
+keep_alive_timeout_seconds = 75
+```
 
 ## Memory-pressure connection admission
 

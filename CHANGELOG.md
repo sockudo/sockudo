@@ -44,6 +44,16 @@ every node runs this release.
 - Web Push collapse keys longer than 32 characters or outside the URL-safe alphabet are hashed into
   a valid `Topic` header, and the `headers` object is no longer included in the encrypted message.
 
+### Performance
+
+- HTTP API responses no longer send `connection: close`, so publishers reuse one connection
+  instead of opening a TCP connection per request. Idle HTTP/1.1 connections close after the new
+  `[http_api] keep_alive_timeout_seconds` (default `75`, env
+  `HTTP_API_KEEP_ALIVE_TIMEOUT_SECONDS`); `0` restores `connection: close`. With three local
+  nodes on three cores (900 subscribers, 100 channels), the publish ceiling rises from about
+  10,000 to 12,000 per second, and p99 delivery latency at 8,000 publishes per second drops from
+  about 10 ms to 3 ms. The Unix socket listener keeps `connection: close`.
+
 ## [5.3.0] - 2026-12-01
 
 Protocol V1 Pusher compatibility is unchanged. This release fixes four security advisories
