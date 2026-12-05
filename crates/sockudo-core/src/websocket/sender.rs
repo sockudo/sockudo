@@ -156,7 +156,7 @@ impl MessageSender {
                 }
 
                 if !batch.is_empty() {
-                    msg_count += batch.len();
+                    let frames = batch.len();
                     sent_close = matches!(batch.last(), Some(Message::Close(_)));
                     let result = if batch.len() == 1 {
                         socket.send(batch.pop().expect("batch has one frame")).await
@@ -178,6 +178,9 @@ impl MessageSender {
                         );
                         break;
                     }
+                    // Count only written frames so a failed first batch still
+                    // logs as an early connection error.
+                    msg_count += frames;
                     if sent_close {
                         break;
                     }

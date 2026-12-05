@@ -267,12 +267,18 @@ impl Namespace {
                 if !self.channels.contains_key(channel) {
                     return Some(Arc::default());
                 }
-                Arc::clone(
+                let slot = Arc::clone(
                     self.channel_snapshots
                         .entry(channel.to_string())
                         .or_default()
                         .value(),
-                )
+                );
+                // A concurrent vacate can drop the slot between the check above
+                // and this insert. Re-check so it is not orphaned.
+                if !self.channels.contains_key(channel) {
+                    self.channel_snapshots.remove(channel);
+                }
+                slot
             }
         };
 
