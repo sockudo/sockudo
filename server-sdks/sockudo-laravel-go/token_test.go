@@ -2,6 +2,8 @@ package sockudo
 
 import (
 	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"hash"
@@ -431,5 +433,78 @@ func TestCapabilityTokenHandler(t *testing.T) {
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status: got %d want %d", rec.Code, http.StatusOK)
+	}
+}
+
+func TestCapabilityTokenIssueSignedClaims(t *testing.T) {
+	tok, err := NewCapabilityToken("app-key", "app-secret").
+		Allow("orders", "subscribe", "publish").
+		WithClientID("user-1").
+		WithTTL(time.Hour).
+		WithJTI("fixed-jti").
+		WithIssuedAt(1700000000).
+		Issue()
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	parts := strings.Split(tok.Token, ".")
+	if len(parts) != 3 {
+		t.Fatalf("token parts: got %d want 3", len(parts))
+	}
+
+	decode := func(s string) []byte {
+		t.Helper()
+		b, err := base64.RawURLEncoding.DecodeString(s)
+		if err != nil {
+			t.Fatalf("decode: %v", err)
+		}
+		return b
+	}
+
+	var header map[string]string
+	if err := json.Unmarshal(decode(parts[0]), &header); err != nil {
+		t.Fatalf("decode header: %v", err)
+	}
+	if header["alg"] != "HS256" || header["typ"] != "JWT" || header["kid"] != "app-key" {
+		t.Fatalf("header: %#v", header)
+	}
+
+	var claims map[string]any
+	if err := json.Unmarshal(decode(parts[1]), &claims); err != nil {
+		t.Fatalf("decode claims: %v", err)
+	}
+	if claims["x-sockudo-client-id"] != "user-1" {
+		t.Fatalf("client id: %#v", claims["x-sockudo-client-id"])
+	}
+	if claims["jti"] != "fixed-jti" {
+		t.Fatalf("jti: %#v", claims["jti"])
+	}
+	if claims["iat"] != float64(1700000000) {
+		t.Fatalf("iat: %#v", claims["iat"])
+	}
+	if claims["exp"] != float64(1700003600) {
+		t.Fatalf("exp: %#v", claims["exp"])
+	}
+
+	cap, ok := claims["x-sockudo-capability"].(map[string]any)
+	if !ok {
+		t.Fatalf("capability type: %T", claims["x-sockudo-capability"])
+	}
+	ops, ok := cap["orders"].([]any)
+	if !ok || len(ops) != 2 || ops[0] != "subscribe" || ops[1] != "publish" {
+		t.Fatalf("capability: %#v", cap)
+	}
+
+	signing := parts[0] + "." + parts[1]
+	mac := hmac.New(sha256.New, []byte("app-secret"))
+	mac.Write([]byte(signing))
+	wantSig := base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+	if parts[2] != wantSig {
+		t.Fatalf("signature: got %s want %s", parts[2], wantSig)
+	}
+
+	if tok.ExpiresAt != 1700003600 {
+		t.Fatalf("expiresAt: got %d", tok.ExpiresAt)
 	}
 }
