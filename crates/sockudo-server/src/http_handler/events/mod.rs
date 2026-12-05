@@ -154,7 +154,13 @@ pub async fn events(
         ));
     }
 
-    let incoming_request_size_bytes = sonic_rs::to_vec(&event_payload)?.len();
+    // Sizes feed only the API metrics, so skip re-serializing when they are off.
+    let metrics_enabled = handler.metrics().is_some();
+    let incoming_request_size_bytes = if metrics_enabled {
+        sonic_rs::to_vec(&event_payload)?.len()
+    } else {
+        0
+    };
     let idempotency_config = app.resolved_idempotency(&handler.server_options().idempotency);
     let idempotency_key = resolve_idempotency_key(
         &event_payload.idempotency_key,
@@ -385,14 +391,16 @@ pub async fn events(
         }
     }
 
-    let outgoing_response_size_bytes = sonic_rs::to_vec(&response_payload)?.len();
-    record_api_metrics(
-        &handler,
-        &app_id,
-        incoming_request_size_bytes,
-        outgoing_response_size_bytes,
-    )
-    .await;
+    if metrics_enabled {
+        let outgoing_response_size_bytes = sonic_rs::to_vec(&response_payload)?.len();
+        record_api_metrics(
+            &handler,
+            &app_id,
+            incoming_request_size_bytes,
+            outgoing_response_size_bytes,
+        )
+        .await;
+    }
 
     Ok((StatusCode::OK, Json(response_payload)))
 }
