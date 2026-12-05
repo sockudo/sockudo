@@ -30,6 +30,7 @@ const lanes = [
   server("sockudo-http-node", "server-sdks/sockudo-http-node", ["bash", "-lc", "npm install && npm test"]),
   server("sockudo-http-dotnet", "server-sdks/sockudo-http-dotnet", ["dotnet", "test"]),
   server("sockudo-http-go", "server-sdks/sockudo-http-go", ["go", "test", "./..."]),
+  server("sockudo-laravel-go", "server-sdks/sockudo-laravel-go", ["go", "test", "./..."]),
   server("sockudo-http-java", "server-sdks/sockudo-http-java", ["./gradlew", "test"]),
   server("sockudo-http-php", "server-sdks/sockudo-http-php", ["bash", "-lc", "composer install && ./vendor/bin/phpunit"]),
   server("sockudo-http-python", "server-sdks/sockudo-http-python", ["bash", "-lc", "python3 -m pip install -e '.[dev]' && python3 -m pytest"]),
