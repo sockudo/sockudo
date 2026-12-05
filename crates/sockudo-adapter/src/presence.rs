@@ -44,14 +44,6 @@ struct PendingRemovalTask {
     retention: Option<PresenceHistoryRetentionPolicy>,
 }
 
-struct AtomicFlagGuard<'a>(&'a AtomicBool);
-
-impl Drop for AtomicFlagGuard<'_> {
-    fn drop(&mut self) {
-        self.0.store(false, Ordering::Release);
-    }
-}
-
 /// Centralized presence channel management functionality
 /// This module handles presence member removal logic that needs to be
 /// consistent across different disconnect paths (sync, async, direct unsubscribe)
@@ -59,7 +51,6 @@ pub struct PresenceManager {
     /// Per-user locks to prevent TOCTOU races during presence operations
     /// Maps "app_id:channel:user_id" -> async mutex for true per-key exclusivity
     presence_locks: Arc<PresenceLockMap>,
-    cleanup_in_progress: AtomicBool,
     pending_removal_deadlines: Arc<Mutex<BTreeMap<Instant, VecDeque<PendingRemovalTask>>>>,
     pending_removal_count: Arc<AtomicUsize>,
     pending_removal_worker_started: AtomicBool,
@@ -77,7 +68,6 @@ impl PresenceManager {
     pub fn new() -> Self {
         Self {
             presence_locks: Arc::new(DashMap::with_hasher(ahash::RandomState::new())),
-            cleanup_in_progress: AtomicBool::new(false),
             pending_removal_deadlines: Arc::new(Mutex::new(BTreeMap::new())),
             pending_removal_count: Arc::new(AtomicUsize::new(0)),
             pending_removal_worker_started: AtomicBool::new(false),
@@ -93,11 +83,14 @@ impl PresenceManager {
         self.pending_removals.wait().await;
     }
 
-    fn get_presence_lock_from(
+    fn get_presence_lock(
         presence_locks: &PresenceLockMap,
         lock_key: &CompactString,
     ) -> Arc<Mutex<()>> {
-        if let Some(existing) = presence_locks.get(lock_key) {
+        // Use `get_mut` rather than `get` or `entry`: it avoids cloning `lock_key`
+        // on cache hits while taking the shard write lock, preventing rwlock/Arc
+        // refcount ping-pong under multi-thread same-key contention.
+        if let Some(existing) = presence_locks.get_mut(lock_key) {
             return Arc::clone(existing.value());
         }
         Arc::clone(
@@ -106,10 +99,6 @@ impl PresenceManager {
                 .or_insert_with(|| Arc::new(Mutex::new(())))
                 .value(),
         )
-    }
-
-    fn get_presence_lock(&self, lock_key: &CompactString) -> Arc<Mutex<()>> {
-        Self::get_presence_lock_from(&self.presence_locks, lock_key)
     }
 
     fn ensure_pending_removal_worker(&self) {
@@ -203,7 +192,7 @@ impl PresenceManager {
 
     async fn process_pending_removal(presence_locks: &PresenceLockMap, task: PendingRemovalTask) {
         let lock_key = presence_lock_key(&task.app_config.id, &task.channel, &task.user_id);
-        let presence_lock = Self::get_presence_lock_from(presence_locks, &lock_key);
+        let presence_lock = Self::get_presence_lock(presence_locks, &lock_key);
 
         {
             let _lock_guard = presence_lock.lock().await;
@@ -376,7 +365,7 @@ impl PresenceManager {
         debug!(user_id = %user_id, channel = %channel, app_id = %app_config.id, "processing presence member addition");
 
         let lock_key = presence_lock_key(&app_config.id, channel, user_id);
-        let presence_lock = self.get_presence_lock(&lock_key);
+        let presence_lock = Self::get_presence_lock(&self.presence_locks, &lock_key);
 
         // TOCTOU check AND member_added broadcasts under the per-user lock.
         // The lock serializes the count check so two concurrent first-joins cannot
@@ -611,7 +600,7 @@ impl PresenceManager {
 
         let lock_key = presence_lock_key(&app_config.id, channel, user_id);
 
-        let presence_lock = self.get_presence_lock(&lock_key);
+        let presence_lock = Self::get_presence_lock(&self.presence_locks, &lock_key);
 
         // TOCTOU check AND member_removed broadcasts under the per-user lock.
         // The lock serializes the count check so a disconnect racing a same-user
@@ -880,7 +869,7 @@ impl PresenceManager {
         retention: Option<sockudo_core::presence_history::PresenceHistoryRetentionPolicy>,
     ) -> Result<()> {
         let lock_key = presence_lock_key(&app_config.id, channel, user_id);
-        let presence_lock = self.get_presence_lock(&lock_key);
+        let presence_lock = Self::get_presence_lock(&self.presence_locks, &lock_key);
         {
             let _lock_guard = presence_lock.lock().await;
 
@@ -1022,14 +1011,6 @@ impl PresenceManager {
         if lock_count <= 100_000 {
             return;
         }
-        if self
-            .cleanup_in_progress
-            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-            .is_err()
-        {
-            return;
-        }
-        let _flag_guard = AtomicFlagGuard(&self.cleanup_in_progress);
 
         let mut stale_count = 0usize;
         self.presence_locks.retain(|_, lock| {
@@ -1667,23 +1648,63 @@ mod tests {
         assert_eq!(page.items[1].cause, PresenceHistoryEventCause::Disconnect);
     }
 
+    struct BlockingPendingRemovalAdapter {
+        entered_tx: StdMutex<Option<tokio::sync::oneshot::Sender<()>>>,
+        release_rx: StdMutex<Option<tokio::sync::oneshot::Receiver<()>>>,
+    }
+
+    #[async_trait]
+    impl NoopConnectionManager for BlockingPendingRemovalAdapter {
+        fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+            self
+        }
+
+        async fn count_user_connections_in_channel(
+            &self,
+            _user_id: &str,
+            _app_id: &str,
+            _channel: &str,
+            _excluding_socket: Option<&SocketId>,
+        ) -> Result<usize> {
+            let release_rx = self.release_rx.lock().unwrap().take();
+            if let Some(tx) = self.entered_tx.lock().unwrap().take() {
+                let _ = tx.send(());
+            }
+            if let Some(rx) = release_rx {
+                let _ = rx.await;
+            }
+            Ok(0)
+        }
+
+        async fn remove_pending_presence_member(
+            &self,
+            _app_id: &str,
+            _channel: &str,
+            user_id: &str,
+            _generation: u64,
+        ) -> Result<Option<sockudo_core::channel::PresenceMemberInfo>> {
+            Ok(Some(sockudo_core::channel::PresenceMemberInfo {
+                user_id: user_id.to_string(),
+                user_info: None,
+            }))
+        }
+    }
+    delegate_connection_manager!(BlockingPendingRemovalAdapter);
+
     #[tokio::test]
     async fn process_pending_removal_serializes_with_presence_lock() {
         let manager = PresenceManager::new();
+        let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = tokio::sync::oneshot::channel();
         let connection_manager: Arc<dyn ConnectionManager + Send + Sync> =
-            Arc::new(crate::local_adapter::LocalAdapter::new());
+            Arc::new(BlockingPendingRemovalAdapter {
+                entered_tx: StdMutex::new(Some(entered_tx)),
+                release_rx: StdMutex::new(Some(release_rx)),
+            });
         let store = Arc::new(MemoryPresenceHistoryStore::new(Default::default()));
         let app = test_app();
 
-        connection_manager
-            .mark_presence_member_pending(&app.id, "presence-room", "user-lock", "sock-1", None, 42)
-            .await
-            .unwrap();
-
         let lock_key = presence_lock_key(&app.id, "presence-room", "user-lock");
-        let lock = manager.get_presence_lock(&lock_key);
-        let held_guard = lock.lock().await;
-
         let locks = Arc::clone(&manager.presence_locks);
         let task = PendingRemovalTask {
             _drain_guard: manager.pending_removals.token(),
@@ -1704,18 +1725,29 @@ mod tests {
             PresenceManager::process_pending_removal(&locks, task).await;
         });
 
-        // While the per-user presence lock is held, pending removal must wait.
-        tokio::time::sleep(Duration::from_millis(25)).await;
+        tokio::time::timeout(Duration::from_secs(2), entered_rx)
+            .await
+            .expect("process_pending_removal did not reach connection check")
+            .unwrap();
+
+        // While parked inside user_has_other_connections_in_presence_channel,
+        // the per-user presence lock must be held exclusively by the task.
+        let lock = PresenceManager::get_presence_lock(&manager.presence_locks, &lock_key);
         assert!(
-            !removal_handle.is_finished(),
-            "process_pending_removal bypassed the per-user presence_lock"
+            lock.try_lock().is_err(),
+            "process_pending_removal did not hold the per-user presence_lock"
         );
 
-        drop(held_guard);
+        release_tx.send(()).unwrap();
         tokio::time::timeout(Duration::from_secs(2), removal_handle)
             .await
-            .expect("process_pending_removal did not complete after lock release")
+            .expect("process_pending_removal did not complete after release")
             .unwrap();
+
+        assert!(
+            lock.try_lock().is_ok(),
+            "process_pending_removal did not release the per-user presence_lock"
+        );
 
         let page = store
             .read_page(PresenceHistoryReadRequest {
@@ -1741,12 +1773,12 @@ mod tests {
                 .insert(format_compact!("app:ch:idle-{i}"), Arc::new(Mutex::new(())));
         }
         let active_key = format_compact!("app:ch:active");
-        let active_lock = manager.get_presence_lock(&active_key);
+        let active_lock = PresenceManager::get_presence_lock(&manager.presence_locks, &active_key);
 
         manager.cleanup_stale_locks();
 
         assert_eq!(manager.presence_locks.len(), 1);
-        let retained = manager.get_presence_lock(&active_key);
+        let retained = PresenceManager::get_presence_lock(&manager.presence_locks, &active_key);
         assert!(
             Arc::ptr_eq(&active_lock, &retained),
             "cleanup_stale_locks evicted an in-use lock"

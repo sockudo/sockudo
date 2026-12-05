@@ -27,6 +27,10 @@ impl LeaseKey {
 
 /// Borrowed composite-key view so cache hits and waiter joins avoid allocating
 /// owned `LeaseKey` strings.
+///
+/// Invariant: `LeaseKey`'s `Hash`/`Eq` impls and the `dyn LeaseKeyRef` impls
+/// must all delegate to `parts()`, so a borrowed `(&str, &str)` lookup is
+/// equivalent to an owned `LeaseKey` key (the `Borrow` contract).
 trait LeaseKeyRef {
     fn parts(&self) -> (&str, &str);
 }
@@ -43,6 +47,8 @@ impl LeaseKeyRef for (&str, &str) {
     }
 }
 
+// `Borrow` invariant: `LeaseKey` and `dyn LeaseKeyRef` must both delegate `Eq`
+// and `Hash` to `parts()` so borrowed `(&str, &str)` lookups match owned keys.
 impl<'a> Borrow<dyn LeaseKeyRef + 'a> for LeaseKey {
     fn borrow(&self) -> &(dyn LeaseKeyRef + 'a) {
         self
@@ -236,6 +242,29 @@ impl LeasedVersionStore {
             }
         }
     }
+
+    async fn try_reserve_one(
+        &self,
+        app_id: &str,
+        channel: &str,
+        after_delivery_serial: Option<u64>,
+    ) -> Result<Option<VersionWriteReservation>> {
+        let guard = match self.acquire_or_join(app_id, channel, after_delivery_serial) {
+            LeaseAcquire::Reserved(reservation) => return Ok(Some(reservation)),
+            LeaseAcquire::Leader(guard) => guard,
+            LeaseAcquire::Waiter(waiter) => {
+                let _ = waiter.await;
+                return Ok(None);
+            }
+        };
+
+        let block = self
+            .inner
+            .reserve_delivery_positions(app_id, channel, self.block_size)
+            .await?;
+        guard.complete(block);
+        Ok(None)
+    }
 }
 
 #[async_trait]
@@ -254,20 +283,9 @@ impl VersionStore for LeasedVersionStore {
         }
 
         loop {
-            let guard = match self.acquire_or_join(app_id, channel, None) {
-                LeaseAcquire::Reserved(reservation) => return Ok(reservation),
-                LeaseAcquire::Leader(guard) => guard,
-                LeaseAcquire::Waiter(waiter) => {
-                    let _ = waiter.await;
-                    continue;
-                }
-            };
-
-            let block = self
-                .inner
-                .reserve_delivery_positions(app_id, channel, self.block_size)
-                .await?;
-            guard.complete(block);
+            if let Some(reservation) = self.try_reserve_one(app_id, channel, None).await? {
+                return Ok(reservation);
+            }
         }
     }
 
@@ -304,20 +322,12 @@ impl VersionStore for LeasedVersionStore {
     ) -> Result<VersionWriteReservation> {
         let max_attempts = self.block_size.saturating_mul(2).max(64);
         for _ in 0..max_attempts {
-            let guard = match self.acquire_or_join(app_id, channel, Some(after_delivery_serial)) {
-                LeaseAcquire::Reserved(reservation) => return Ok(reservation),
-                LeaseAcquire::Leader(guard) => guard,
-                LeaseAcquire::Waiter(waiter) => {
-                    let _ = waiter.await;
-                    continue;
-                }
-            };
-
-            let block = self
-                .inner
-                .reserve_delivery_positions(app_id, channel, self.block_size)
-                .await?;
-            guard.complete(block);
+            if let Some(reservation) = self
+                .try_reserve_one(app_id, channel, Some(after_delivery_serial))
+                .await?
+            {
+                return Ok(reservation);
+            }
         }
 
         Err(Error::Internal(format!(

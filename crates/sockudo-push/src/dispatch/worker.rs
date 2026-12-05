@@ -241,6 +241,7 @@ impl ProviderDispatchWorker {
             }
         }
 
+        // Release `permit_guard`'s `&mut self.rate_limiter` borrow before recording throttle/success.
         drop(permit_guard);
 
         if let Some(retry_after_ms) = saw_retry_after {

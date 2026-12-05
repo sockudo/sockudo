@@ -140,6 +140,15 @@ pub trait NoopConnectionManager: Send + Sync {
     ) -> Option<PresenceMemberInfo> {
         None
     }
+    async fn remove_pending_presence_member(
+        &self,
+        _app_id: &str,
+        _channel: &str,
+        _user_id: &str,
+        _generation: u64,
+    ) -> Result<Option<PresenceMemberInfo>> {
+        Ok(None)
+    }
     async fn terminate_user_connections(&self, _app_id: &str, _user_id: &str) -> Result<()> {
         Ok(())
     }
@@ -413,6 +422,19 @@ macro_rules! delegate_connection_manager {
             ) -> Option<sockudo_core::channel::PresenceMemberInfo> {
                 $crate::test_support::NoopConnectionManager::get_presence_member(
                     self, app_id, channel, socket_id,
+                )
+                .await
+            }
+            async fn remove_pending_presence_member(
+                &self,
+                app_id: &str,
+                channel: &str,
+                user_id: &str,
+                generation: u64,
+            ) -> sockudo_core::error::Result<Option<sockudo_core::channel::PresenceMemberInfo>>
+            {
+                $crate::test_support::NoopConnectionManager::remove_pending_presence_member(
+                    self, app_id, channel, user_id, generation,
                 )
                 .await
             }
