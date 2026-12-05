@@ -71,6 +71,34 @@ pub fn is_cache_channel(channel: &str) -> bool {
     false
 }
 
+std::thread_local! {
+    static JSON_LEN_SCRATCH: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Measure the serialized JSON byte length of `value` using `sonic_rs` without
+/// per-call heap allocations (reusing a bounded thread-local scratch buffer).
+///
+/// Returns `0` and logs a warning if serialization fails.
+#[inline]
+pub fn serialized_json_len<T: serde::Serialize>(value: &T) -> usize {
+    JSON_LEN_SCRATCH.with(|cell| {
+        let mut buf = cell.borrow_mut();
+        buf.clear();
+        let ok = sonic_rs::to_writer(&mut *buf, value).is_ok();
+        let len = buf.len();
+        buf.clear();
+        if buf.capacity() > 64 * 1024 {
+            buf.shrink_to(4096);
+        }
+        if ok {
+            len
+        } else {
+            warn!("failed to measure serialized json length");
+            0
+        }
+    })
+}
+
 pub fn data_to_bytes<T: AsRef<str> + serde::Serialize>(data: &[T]) -> usize {
     data.iter()
         .map(|element| {
@@ -781,6 +809,24 @@ mod tests {
         assert!(validate_wildcard_subscription_pattern("private-news.*").is_err());
         assert!(validate_wildcard_subscription_pattern("news.*.*").is_err());
         assert!(validate_wildcard_subscription_pattern("news.*#user-1").is_err());
+    }
+
+    #[test]
+    fn serialized_json_len_clears_and_shrinks_oversized_scratch_buffer() {
+        let large = json!({"blob": "x".repeat(128 * 1024)});
+        let len = serialized_json_len(&large);
+        assert_eq!(len, sonic_rs::to_vec(&large).unwrap().len());
+        assert!(len > 128 * 1024);
+
+        JSON_LEN_SCRATCH.with(|cell| {
+            let buf = cell.borrow();
+            assert!(buf.is_empty());
+            assert!(
+                buf.capacity() <= 64 * 1024,
+                "expected scratch capacity to shrink after oversized payload, got {}",
+                buf.capacity()
+            );
+        });
     }
 }
 

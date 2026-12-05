@@ -194,7 +194,7 @@ where
                 .send(channel, message, except, app_id, start_time_ms)
                 .await
             {
-                warn!(channel, %error, "Local send failed");
+                warn!(channel, %error, "local send failed");
             }
             return Ok(());
         }

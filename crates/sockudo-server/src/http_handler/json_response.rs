@@ -13,31 +13,7 @@ use tracing::warn;
 
 use super::AppError;
 
-std::thread_local! {
-    static JSON_LEN_SCRATCH: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
-}
-
-/// Measure the serialized JSON byte length of `value` using `sonic_rs` without
-/// per-call heap allocations (reusing a bounded thread-local scratch buffer).
-#[inline]
-pub(super) fn serialized_json_len<T: Serialize>(value: &T) -> usize {
-    JSON_LEN_SCRATCH.with(|cell| {
-        let mut buf = cell.borrow_mut();
-        buf.clear();
-        let ok = sonic_rs::to_writer(&mut *buf, value).is_ok();
-        let len = buf.len();
-        buf.clear();
-        if buf.capacity() > 64 * 1024 {
-            buf.shrink_to(4096);
-        }
-        if ok {
-            len
-        } else {
-            warn!("failed to measure serialized json length");
-            0
-        }
-    })
-}
+pub(super) use sockudo_core::utils::serialized_json_len;
 
 /// Compute incoming JSON request size for metrics, preferring the `Content-Length`
 /// header when present to avoid re-serializing the deserialized request body.
@@ -166,19 +142,10 @@ mod tests {
     }
 
     #[test]
-    fn serialized_json_len_clears_and_shrinks_oversized_scratch_buffer() {
+    fn serialized_json_len_matches_sonic_json_response_for_large_payload() {
         let large = json!({"blob": "x".repeat(128 * 1024)});
         let len = serialized_json_len(&large);
         assert!(len > 128 * 1024);
-
-        JSON_LEN_SCRATCH.with(|cell| {
-            let buf = cell.borrow();
-            assert!(buf.is_empty());
-            assert!(
-                buf.capacity() <= 64 * 1024,
-                "expected scratch capacity to shrink after oversized payload, got {}",
-                buf.capacity()
-            );
-        });
+        assert_eq!(len, SonicJsonResponse::ok(&large).unwrap().len());
     }
 }
