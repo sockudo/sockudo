@@ -80,7 +80,7 @@ const manifest = {
   profiles: profiles.map((profile) => ({ ...profile })),
   requiredCounts: {
     clientSdks: 5,
-    serverHttpSdks: 9,
+    serverHttpSdks: 10,
     canaries: 1,
   },
   counts: {
