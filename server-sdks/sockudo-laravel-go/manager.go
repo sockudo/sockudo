@@ -19,8 +19,9 @@ import (
 type Manager struct {
 	defaultName string
 
-	mu    sync.RWMutex
-	conns map[string]*Client
+	mu        sync.RWMutex
+	conns     map[string]*Client
+	newClient ClientFactory
 }
 
 // NewManager builds a manager from config.
@@ -30,13 +31,19 @@ func NewManager(cfg Config) (*Manager, error) {
 		return nil, err
 	}
 
+	factory := cfg.NewClient
+	if factory == nil {
+		factory = NewClient
+	}
+
 	m := &Manager{
 		defaultName: cfg.Default,
 		conns:       make(map[string]*Client, len(cfg.Connections)),
+		newClient:   factory,
 	}
 
 	for _, connCfg := range cfg.Connections {
-		client, err := NewClient(connCfg)
+		client, err := m.newClient(connCfg)
 		if err != nil {
 			return nil, err
 		}
@@ -57,6 +64,9 @@ func From(ctx context.Context) *Manager {
 
 // Default returns the default connection.
 func (m *Manager) Default() (*Client, error) {
+	if m == nil {
+		return nil, fmt.Errorf("sockudo: manager is not configured")
+	}
 	return m.Connection(m.defaultName)
 }
 
@@ -160,7 +170,7 @@ func (m *Manager) defaultClient() (*Client, error) {
 }
 
 // Trigger publishes an event using the default connection.
-func (m *Manager) Trigger(ctx context.Context, channel string, event string, data interface{}) error {
+func (m *Manager) Trigger(ctx context.Context, channel string, event string, data any) error {
 	c, err := m.defaultClient()
 	if err != nil {
 		return err
@@ -170,7 +180,7 @@ func (m *Manager) Trigger(ctx context.Context, channel string, event string, dat
 }
 
 // TriggerWithParams publishes an event using the default connection.
-func (m *Manager) TriggerWithParams(ctx context.Context, channel string, event string, data interface{}, params sdk.TriggerParams) (*sdk.TriggerChannelsList, error) {
+func (m *Manager) TriggerWithParams(ctx context.Context, channel string, event string, data any, params sdk.TriggerParams) (*sdk.TriggerChannelsList, error) {
 	c, err := m.defaultClient()
 	if err != nil {
 		return nil, err
@@ -180,7 +190,7 @@ func (m *Manager) TriggerWithParams(ctx context.Context, channel string, event s
 }
 
 // TriggerMulti publishes an event to multiple channels using the default connection.
-func (m *Manager) TriggerMulti(ctx context.Context, channels []string, event string, data interface{}) error {
+func (m *Manager) TriggerMulti(ctx context.Context, channels []string, event string, data any) error {
 	c, err := m.defaultClient()
 	if err != nil {
 		return err
@@ -190,7 +200,7 @@ func (m *Manager) TriggerMulti(ctx context.Context, channels []string, event str
 }
 
 // TriggerMultiWithParams publishes an event to multiple channels using the default connection.
-func (m *Manager) TriggerMultiWithParams(ctx context.Context, channels []string, event string, data interface{}, params sdk.TriggerParams) (*sdk.TriggerChannelsList, error) {
+func (m *Manager) TriggerMultiWithParams(ctx context.Context, channels []string, event string, data any, params sdk.TriggerParams) (*sdk.TriggerChannelsList, error) {
 	c, err := m.defaultClient()
 	if err != nil {
 		return nil, err
@@ -210,7 +220,7 @@ func (m *Manager) TriggerBatch(ctx context.Context, batch []sdk.Event) (*sdk.Tri
 }
 
 // SendToUser publishes an event to a user using the default connection.
-func (m *Manager) SendToUser(ctx context.Context, userID string, event string, data interface{}) error {
+func (m *Manager) SendToUser(ctx context.Context, userID string, event string, data any) error {
 	c, err := m.defaultClient()
 	if err != nil {
 		return err
@@ -250,7 +260,7 @@ func (m *Manager) AuthenticatePresenceChannel(params []byte, member sdk.MemberDa
 }
 
 // AuthenticateUser signs a user authentication response using the default connection.
-func (m *Manager) AuthenticateUser(params []byte, userData map[string]interface{}) ([]byte, error) {
+func (m *Manager) AuthenticateUser(params []byte, userData map[string]any) ([]byte, error) {
 	c, err := m.defaultClient()
 	if err != nil {
 		return nil, err

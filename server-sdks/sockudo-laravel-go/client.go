@@ -116,7 +116,7 @@ func (c *Client) Reverb() *broadcast.Reverb {
 }
 
 // Trigger publishes an event to a channel.
-func (c *Client) Trigger(ctx context.Context, channel string, event string, data interface{}) error {
+func (c *Client) Trigger(ctx context.Context, channel string, event string, data any) error {
 	_, err := c.TriggerWithParams(ctx, channel, event, data, sdk.TriggerParams{})
 	if err != nil {
 		return err
@@ -126,7 +126,7 @@ func (c *Client) Trigger(ctx context.Context, channel string, event string, data
 }
 
 // TriggerWithParams publishes an event to a channel with params.
-func (c *Client) TriggerWithParams(ctx context.Context, channel string, event string, data interface{}, params sdk.TriggerParams) (*sdk.TriggerChannelsList, error) {
+func (c *Client) TriggerWithParams(ctx context.Context, channel string, event string, data any, params sdk.TriggerParams) (*sdk.TriggerChannelsList, error) {
 	client, err := c.newSDKClient(ctx)
 	if err != nil {
 		return nil, err
@@ -136,7 +136,7 @@ func (c *Client) TriggerWithParams(ctx context.Context, channel string, event st
 }
 
 // TriggerMulti publishes an event to multiple channels.
-func (c *Client) TriggerMulti(ctx context.Context, channels []string, event string, data interface{}) error {
+func (c *Client) TriggerMulti(ctx context.Context, channels []string, event string, data any) error {
 	client, err := c.newSDKClient(ctx)
 	if err != nil {
 		return err
@@ -151,7 +151,7 @@ func (c *Client) TriggerMulti(ctx context.Context, channels []string, event stri
 }
 
 // TriggerMultiWithParams publishes an event to multiple channels with params.
-func (c *Client) TriggerMultiWithParams(ctx context.Context, channels []string, event string, data interface{}, params sdk.TriggerParams) (*sdk.TriggerChannelsList, error) {
+func (c *Client) TriggerMultiWithParams(ctx context.Context, channels []string, event string, data any, params sdk.TriggerParams) (*sdk.TriggerChannelsList, error) {
 	client, err := c.newSDKClient(ctx)
 	if err != nil {
 		return nil, err
@@ -171,7 +171,7 @@ func (c *Client) TriggerBatch(ctx context.Context, batch []sdk.Event) (*sdk.Trig
 }
 
 // SendToUser publishes an event to a specific user.
-func (c *Client) SendToUser(ctx context.Context, userID string, event string, data interface{}) error {
+func (c *Client) SendToUser(ctx context.Context, userID string, event string, data any) error {
 	client, err := c.newSDKClient(ctx)
 	if err != nil {
 		return err
@@ -213,7 +213,7 @@ func (c *Client) AuthenticatePresenceChannel(params []byte, member sdk.MemberDat
 }
 
 // AuthenticateUser signs a user authentication response.
-func (c *Client) AuthenticateUser(params []byte, userData map[string]interface{}) ([]byte, error) {
+func (c *Client) AuthenticateUser(params []byte, userData map[string]any) ([]byte, error) {
 	client, err := c.SDK()
 	if err != nil {
 		return nil, err
@@ -319,8 +319,8 @@ func (c *Client) CapabilityToken(capability map[string][]string, clientID string
 	}
 
 	return NewCapabilityToken(c.config.Key, c.config.Secret).
-		Capability(capability).
-		ClientID(clientID).
-		TTL(ttl).
+		WithCapability(capability).
+		WithClientID(clientID).
+		WithTTL(ttl).
 		Issue()
 }

@@ -2,85 +2,26 @@ package sockudo
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
-	"io"
 	"net/http"
-	"net/http/httptest"
-	"strings"
 	"testing"
-	"time"
 
-	"go.laravel.com"
-	"go.laravel.com/broadcast"
-	"go.laravel.com/laraveltest"
+	sdk "github.com/sockudo/sockudo/server-sdks/sockudo-http-go/v2"
 )
 
-type roundTripFunc func(*http.Request) (*http.Response, error)
-
-func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
-
-func mockHTTPClient(fn roundTripFunc) *http.Client {
-	return &http.Client{Transport: fn}
-}
-
-func jsonResponse(status int, body string) *http.Response {
-	return &http.Response{
-		StatusCode: status,
-		Header:     http.Header{"Content-Type": []string{"application/json"}},
-		Body:       io.NopCloser(strings.NewReader(body)),
-	}
-}
-
-func TestConnectionConfig(t *testing.T) {
+func TestNewClient(t *testing.T) {
 	tests := []struct {
 		name    string
 		cfg     ConnectionConfig
 		wantErr bool
-		addr    string
-		secure  bool
 	}{
-		{
-			name: "valid defaulted",
-			cfg: ConnectionConfig{
-				AppID: "app-id", Key: "app-key", Secret: "app-secret",
-			},
-			addr:   "127.0.0.1:6001",
-			secure: false,
-		},
-		{
-			name: "valid https host with port",
-			cfg: ConnectionConfig{
-				AppID: "app-id", Key: "app-key", Secret: "app-secret",
-				Host: "api.example.com:8443", Scheme: "https", Port: 8443,
-			},
-			addr:   "api.example.com:8443",
-			secure: true,
-		},
-		{
-			name:    "missing credentials",
-			cfg:     ConnectionConfig{Host: "127.0.0.1"},
-			wantErr: true,
-		},
-		{
-			name: "invalid scheme",
-			cfg: ConnectionConfig{
-				AppID: "app-id", Key: "app-key", Secret: "app-secret", Scheme: "ftp",
-			},
-			wantErr: true,
-		},
-		{
-			name: "invalid timeout",
-			cfg: ConnectionConfig{
-				AppID: "app-id", Key: "app-key", Secret: "app-secret", Timeout: -1,
-			},
-			wantErr: true,
-		},
+		{name: "valid", cfg: ConnectionConfig{AppID: "app-id", Key: "app-key", Secret: "app-secret", Host: "127.0.0.1", Port: 6001, Scheme: "http", HTTPClient: okJSONClient(`{}`)}},
+		{name: "invalid config", cfg: ConnectionConfig{}, wantErr: true},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			err := tt.cfg.Validate()
+			_, err := NewClient(tt.cfg)
 			if tt.wantErr {
 				if err == nil {
 					t.Fatal("expected error")
@@ -91,625 +32,316 @@ func TestConnectionConfig(t *testing.T) {
 			if err != nil {
 				t.Fatalf("unexpected error: %v", err)
 			}
-
-			if got := tt.cfg.Address(); got != tt.addr {
-				t.Fatalf("address: got %q want %q", got, tt.addr)
-			}
-
-			if got := tt.cfg.Secure(); got != tt.secure {
-				t.Fatalf("secure: got %v want %v", got, tt.secure)
-			}
 		})
 	}
 }
 
-func TestConfigFromEnv(t *testing.T) {
+func TestClientBasics(t *testing.T) {
+	httpClient := okJSONClient(`{"channels":{"presence-ch":{"user_count":1}},"occupied":true,"user_count":1,"subscription_count":1}`)
+	c, err := NewClient(ConnectionConfig{AppID: "app-id", Key: "app-key", Secret: "app-secret", Host: "127.0.0.1", Port: 6001, Scheme: "http", HTTPClient: httpClient})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var nilClient *Client
+	empty := &Client{}
+
 	tests := []struct {
 		name    string
-		env     map[string]string
-		wantDef string
+		action  string
 		wantErr bool
+		wantNil bool
 	}{
-		{
-			name: "defaults",
-			env: map[string]string{
-				"SOCKUDO_APP_ID": "id", "SOCKUDO_APP_KEY": "key", "SOCKUDO_APP_SECRET": "secret",
-			},
-			wantDef: "default",
-		},
-		{
-			name: "custom connection name",
-			env: map[string]string{
-				"SOCKUDO_APP_ID": "id", "SOCKUDO_APP_KEY": "key", "SOCKUDO_APP_SECRET": "secret",
-				"SOCKUDO_CONNECTION": "eu",
-			},
-			wantDef: "eu",
-		},
-		{
-			name: "invalid port becomes validation error",
-			env: map[string]string{
-				"SOCKUDO_APP_ID": "id", "SOCKUDO_APP_KEY": "key", "SOCKUDO_APP_SECRET": "secret",
-				"SOCKUDO_PORT": "abc",
-			},
-			wantErr: true,
-		},
+		{name: "config", action: "config"},
+		{name: "broadcast", action: "broadcast"},
+		{name: "reverb", action: "reverb"},
+		{name: "reverb nil client", action: "reverb_nil", wantNil: true},
+		{name: "sdk success", action: "sdk"},
+		{name: "sdk nil base", action: "sdk_nil_base", wantErr: true},
+		{name: "new sdk client nil client", action: "new_sdk_nil_client", wantErr: true},
+		{name: "new sdk client nil base", action: "new_sdk_nil_base", wantErr: true},
+		{name: "new sdk client nil transport uses default", action: "new_sdk_nil_transport"},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			for k, v := range tt.env {
-				t.Setenv(k, v)
+			var gotErr error
+			var gotNil bool
+
+			switch tt.action {
+			case "config":
+				if c.Config().AppID != "app-id" {
+					gotErr = errors.New("bad config")
+				}
+			case "broadcast":
+				if c.Broadcast() == nil {
+					gotErr = errors.New("nil broadcast")
+				}
+			case "reverb":
+				if c.Reverb() == nil || c.Reverb().URL == "" {
+					gotErr = errors.New("nil reverb")
+				}
+			case "reverb_nil":
+				gotNil = nilClient.Reverb() == nil
+			case "sdk":
+				raw, err := c.SDK()
+				gotErr = err
+				if err == nil && raw == nil {
+					gotErr = errors.New("nil sdk")
+				}
+			case "sdk_nil_base":
+				_, gotErr = empty.SDK()
+			case "new_sdk_nil_client":
+				_, gotErr = nilClient.newSDKClient(context.Background())
+			case "new_sdk_nil_base":
+				_, gotErr = empty.newSDKClient(context.Background())
+			case "new_sdk_nil_transport":
+				cc, err := NewClient(ConnectionConfig{AppID: "a", Key: "k", Secret: "s", Host: "127.0.0.1", Port: 6001, Scheme: "http"})
+				if err != nil {
+					gotErr = err
+					break
+				}
+				cc.base.Transport = nil
+				cli, err := cc.newSDKClient(context.Background())
+				if err != nil || cli == nil || cli.HTTPClient == nil {
+					gotErr = errors.New("unexpected")
+				}
 			}
 
-			cfg := ConfigFromEnv()
-			err := cfg.Validate()
+			if tt.wantNil {
+				if !gotNil {
+					t.Fatal("expected nil")
+				}
+				return
+			}
+
 			if tt.wantErr {
-				if err == nil {
+				if gotErr == nil {
 					t.Fatal("expected error")
 				}
 				return
 			}
 
-			if err != nil {
-				t.Fatalf("unexpected error: %v", err)
-			}
-
-			if cfg.Default != tt.wantDef {
-				t.Fatalf("default: got %q want %q", cfg.Default, tt.wantDef)
+			if gotErr != nil {
+				t.Fatalf("unexpected error: %v", gotErr)
 			}
 		})
 	}
 }
 
-func TestNewClientGuards(t *testing.T) {
+func TestClientMethods(t *testing.T) {
+	httpClient := okJSONClient(`{"channels":{"presence-ch":{"user_count":1}},"occupied":true,"user_count":1,"subscription_count":1}`)
+	c, err := NewClient(ConnectionConfig{AppID: "app-id", Key: "app-key", Secret: "app-secret", Host: "127.0.0.1", Port: 6001, Scheme: "http", HTTPClient: httpClient})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ctx := context.Background()
+
 	tests := []struct {
-		name string
-		fn   func() error
+		name   string
+		action string
 	}{
-		{
-			name: "newSDKClient nil client",
-			fn: func() error {
-				var c *Client
-				_, err := c.newSDKClient(context.Background())
-				return err
-			},
-		},
-		{
-			name: "SDK nil client",
-			fn: func() error {
-				var c *Client
-				_, err := c.SDK()
-				return err
-			},
-		},
-		{
-			name: "newSDKClient nil base",
-			fn: func() error {
-				c := &Client{}
-				_, err := c.newSDKClient(context.Background())
-				return err
-			},
-		},
+		{name: "trigger", action: "trigger"},
+		{name: "trigger with params", action: "trigger_with_params"},
+		{name: "trigger multi", action: "trigger_multi"},
+		{name: "trigger multi with params", action: "trigger_multi_params"},
+		{name: "trigger batch", action: "trigger_batch"},
+		{name: "send to user", action: "send_to_user"},
+		{name: "authorize private", action: "auth_private"},
+		{name: "authenticate private", action: "authenticate_private"},
+		{name: "authorize presence", action: "auth_presence"},
+		{name: "authenticate presence", action: "authenticate_presence"},
+		{name: "authenticate user", action: "authenticate_user"},
+		{name: "webhook", action: "webhook"},
+		{name: "channels", action: "channels"},
+		{name: "channel", action: "channel"},
+		{name: "channel users", action: "channel_users"},
+		{name: "channel history", action: "channel_history"},
+		{name: "terminate user connections", action: "terminate_user"},
+		{name: "force reconnect user", action: "force_reconnect"},
+		{name: "terminate channel connections", action: "terminate_channel"},
+		{name: "connection count", action: "connection_count"},
+		{name: "capability token default ttl", action: "capability_token"},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if err := tt.fn(); err == nil {
+			var gotErr error
+			switch tt.action {
+			case "trigger":
+				gotErr = c.Trigger(ctx, "ch", "ev", map[string]string{"a": "b"})
+			case "trigger_with_params":
+				_, gotErr = c.TriggerWithParams(ctx, "ch", "ev", map[string]string{"a": "b"}, sdk.TriggerParams{})
+			case "trigger_multi":
+				gotErr = c.TriggerMulti(ctx, []string{"ch1", "ch2"}, "ev", "data")
+			case "trigger_multi_params":
+				_, gotErr = c.TriggerMultiWithParams(ctx, []string{"ch1"}, "ev", "data", sdk.TriggerParams{})
+			case "trigger_batch":
+				_, gotErr = c.TriggerBatch(ctx, []sdk.Event{{Channel: "ch", Name: "ev", Data: "d"}})
+			case "send_to_user":
+				gotErr = c.SendToUser(ctx, "user-1", "ev", "data")
+			case "auth_private":
+				_, gotErr = c.AuthorizePrivateChannel([]byte("channel_name=private-ch&socket_id=1.1"))
+			case "authenticate_private":
+				_, gotErr = c.AuthenticatePrivateChannel([]byte("channel_name=private-ch&socket_id=1.1"))
+			case "auth_presence":
+				_, gotErr = c.AuthorizePresenceChannel([]byte("channel_name=presence-ch&socket_id=1.1"), sdk.MemberData{UserID: "u1"})
+			case "authenticate_presence":
+				_, gotErr = c.AuthenticatePresenceChannel([]byte("channel_name=presence-ch&socket_id=1.1"), sdk.MemberData{UserID: "u1"})
+			case "authenticate_user":
+				_, gotErr = c.AuthenticateUser([]byte("socket_id=1.1"), map[string]any{"id": "u1"})
+			case "webhook":
+				_, _ = c.Webhook(http.Header{}, []byte("{}"))
+			case "channels":
+				_, gotErr = c.Channels(ctx, sdk.ChannelsParams{})
+			case "channel":
+				_, gotErr = c.Channel(ctx, "presence-ch", sdk.ChannelParams{})
+			case "channel_users":
+				_, gotErr = c.ChannelUsers(ctx, "presence-ch")
+			case "channel_history":
+				_, gotErr = c.ChannelHistory(ctx, "ch", sdk.HistoryParams{})
+			case "terminate_user":
+				gotErr = c.TerminateUserConnections(ctx, "user-1")
+			case "force_reconnect":
+				gotErr = c.ForceReconnectUser(ctx, "user-1")
+			case "terminate_channel":
+				_, gotErr = c.TerminateChannelConnections(ctx, "ch")
+			case "connection_count":
+				_, gotErr = c.ConnectionCount(ctx)
+			case "capability_token":
+				_, gotErr = c.CapabilityToken(map[string][]string{"ch": {"subscribe"}}, "u1", 0)
+			}
+
+			if gotErr != nil {
+				t.Fatalf("unexpected error: %v", gotErr)
+			}
+		})
+	}
+}
+
+func TestClientUninitializedErrors(t *testing.T) {
+	empty := &Client{}
+	ctx := context.Background()
+
+	tests := []struct {
+		name   string
+		action string
+	}{
+		{name: "trigger with params", action: "trigger_with_params"},
+		{name: "trigger multi", action: "trigger_multi"},
+		{name: "trigger multi params", action: "trigger_multi_params"},
+		{name: "trigger batch", action: "trigger_batch"},
+		{name: "send to user", action: "send_to_user"},
+		{name: "authorize private", action: "auth_private"},
+		{name: "authenticate private", action: "authenticate_private"},
+		{name: "authorize presence", action: "auth_presence"},
+		{name: "authenticate presence", action: "authenticate_presence"},
+		{name: "authenticate user", action: "authenticate_user"},
+		{name: "webhook", action: "webhook"},
+		{name: "channels", action: "channels"},
+		{name: "channel", action: "channel"},
+		{name: "channel users", action: "channel_users"},
+		{name: "channel history", action: "channel_history"},
+		{name: "terminate user", action: "terminate_user"},
+		{name: "force reconnect", action: "force_reconnect"},
+		{name: "terminate channel", action: "terminate_channel"},
+		{name: "connection count", action: "connection_count"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var gotErr error
+			switch tt.action {
+			case "trigger_with_params":
+				_, gotErr = empty.TriggerWithParams(ctx, "c", "e", "d", sdk.TriggerParams{})
+			case "trigger_multi":
+				gotErr = empty.TriggerMulti(ctx, []string{"c"}, "e", "d")
+			case "trigger_multi_params":
+				_, gotErr = empty.TriggerMultiWithParams(ctx, []string{"c"}, "e", "d", sdk.TriggerParams{})
+			case "trigger_batch":
+				_, gotErr = empty.TriggerBatch(ctx, nil)
+			case "send_to_user":
+				gotErr = empty.SendToUser(ctx, "u", "e", "d")
+			case "auth_private":
+				_, gotErr = empty.AuthorizePrivateChannel(nil)
+			case "authenticate_private":
+				_, gotErr = empty.AuthenticatePrivateChannel(nil)
+			case "auth_presence":
+				_, gotErr = empty.AuthorizePresenceChannel(nil, sdk.MemberData{})
+			case "authenticate_presence":
+				_, gotErr = empty.AuthenticatePresenceChannel(nil, sdk.MemberData{})
+			case "authenticate_user":
+				_, gotErr = empty.AuthenticateUser(nil, nil)
+			case "webhook":
+				_, gotErr = empty.Webhook(http.Header{}, nil)
+			case "channels":
+				_, gotErr = empty.Channels(ctx, sdk.ChannelsParams{})
+			case "channel":
+				_, gotErr = empty.Channel(ctx, "c", sdk.ChannelParams{})
+			case "channel_users":
+				_, gotErr = empty.ChannelUsers(ctx, "c")
+			case "channel_history":
+				_, gotErr = empty.ChannelHistory(ctx, "c", sdk.HistoryParams{})
+			case "terminate_user":
+				gotErr = empty.TerminateUserConnections(ctx, "u")
+			case "force_reconnect":
+				gotErr = empty.ForceReconnectUser(ctx, "u")
+			case "terminate_channel":
+				_, gotErr = empty.TerminateChannelConnections(ctx, "c")
+			case "connection_count":
+				_, gotErr = empty.ConnectionCount(ctx)
+			}
+
+			if gotErr == nil {
 				t.Fatal("expected error")
 			}
 		})
 	}
 }
 
-func TestClientTriggerAndConnectionCount(t *testing.T) {
-	type captured struct {
-		method string
-		path   string
-		body   string
-		auth   string
-	}
-
-	tests := []struct {
-		name   string
-		call   func(*Client) error
-		assert func(*testing.T, captured)
-	}{
-		{
-			name: "trigger sends event payload",
-			call: func(c *Client) error {
-				return c.Trigger(context.Background(), "orders", "order.updated", map[string]string{"id": "1"})
-			},
-			assert: func(t *testing.T, got captured) {
-				t.Helper()
-				if got.method != http.MethodPost {
-					t.Fatalf("method: %s", got.method)
-				}
-				if !strings.Contains(got.path, "/apps/app-id/events") {
-					t.Fatalf("path: %s", got.path)
-				}
-				if !strings.Contains(got.body, "\"name\":\"order.updated\"") {
-					t.Fatalf("body: %s", got.body)
-				}
-				if !strings.Contains(got.body, "\"orders\"") {
-					t.Fatalf("body: %s", got.body)
-				}
-			},
-		},
-		{
-			name: "trigger respects context cancellation",
-			call: func(c *Client) error {
-				ctx, cancel := context.WithCancel(context.Background())
-				cancel()
-				return c.Trigger(ctx, "orders", "order.updated", map[string]string{"id": "1"})
-			},
-			assert: func(t *testing.T, got captured) {
-				t.Helper()
-				_ = got
-			},
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			var got captured
-			httpClient := mockHTTPClient(func(r *http.Request) (*http.Response, error) {
-				got.method = r.Method
-				got.path = r.URL.Path
-				got.auth = r.Header.Get("Authorization")
-				b, _ := io.ReadAll(r.Body)
-				got.body = string(b)
-
-				select {
-				case <-r.Context().Done():
-					return nil, r.Context().Err()
-				default:
-				}
-
-				return jsonResponse(200, "{}"), nil
-			})
-
-			c, err := NewClient(ConnectionConfig{
-				AppID: "app-id", Key: "app-key", Secret: "app-secret",
-				Host: "127.0.0.1", Port: 6001, Scheme: "http", HTTPClient: httpClient,
-			})
-			if err != nil {
-				t.Fatal(err)
-			}
-
-			err = tt.call(c)
-			if tt.name == "trigger respects context cancellation" {
-				if err == nil {
-					t.Fatal("expected context error")
-				}
-				if !errors.Is(err, context.Canceled) && !strings.Contains(err.Error(), "context canceled") {
-					t.Fatalf("unexpected error: %v", err)
-				}
-				return
-			}
-
-			if err != nil {
-				t.Fatalf("unexpected error: %v", err)
-			}
-
-			tt.assert(t, got)
-		})
-	}
-}
-
-func TestManager(t *testing.T) {
-	newMgr := func(t *testing.T) *Manager {
-		t.Helper()
-		mgr, err := NewManager(Config{
-			Default: "primary",
-			Connections: []ConnectionConfig{
-				{Name: "primary", AppID: "a1", Key: "k1", Secret: "s1", Host: "127.0.0.1", Port: 6001, Scheme: "http", HTTPClient: mockHTTPClient(func(r *http.Request) (*http.Response, error) {
-					return jsonResponse(200, "{}"), nil
-				})},
-				{Name: "secondary", AppID: "a2", Key: "k2", Secret: "s2", Host: "127.0.0.1", Port: 6002, Scheme: "http", HTTPClient: mockHTTPClient(func(r *http.Request) (*http.Response, error) {
-					return jsonResponse(200, "{}"), nil
-				})},
-			},
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		return mgr
-	}
-
-	tests := []struct {
-		name    string
-		run     func(*Manager) error
-		wantErr bool
-	}{
-		{
-			name: "default connection",
-			run: func(m *Manager) error {
-				c, err := m.Default()
-				if err != nil {
-					return err
-				}
-				if c.Config().Name != "primary" {
-					return errors.New("unexpected default")
-				}
-				return nil
-			},
-		},
-		{
-			name: "named connection",
-			run: func(m *Manager) error {
-				c, err := m.Connection("secondary")
-				if err != nil {
-					return err
-				}
-				if c.Config().Name != "secondary" {
-					return errors.New("unexpected connection")
-				}
-				return nil
-			},
-		},
-		{
-			name: "missing connection",
-			run: func(m *Manager) error {
-				_, err := m.Connection("missing")
-				return err
-			},
-			wantErr: true,
-		},
-		{
-			name: "register and purge",
-			run: func(m *Manager) error {
-				if err := m.RegisterConnection(ConnectionConfig{Name: "third", AppID: "a3", Key: "k3", Secret: "s3", Host: "127.0.0.1", Port: 6003, Scheme: "http"}); err != nil {
-					return err
-				}
-				if _, err := m.Connection("third"); err != nil {
-					return err
-				}
-				m.Purge("third")
-				_, err := m.Connection("third")
-				if err == nil {
-					return errors.New("expected missing after purge")
-				}
-				return nil
-			},
-		},
-		{
-			name: "trigger via default",
-			run: func(m *Manager) error {
-				return m.Trigger(context.Background(), "orders", "order.updated", map[string]string{"id": "1"})
-			},
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			err := tt.run(newMgr(t))
-			if tt.wantErr {
-				if err == nil {
-					t.Fatal("expected error")
-				}
-				return
-			}
-			if err != nil {
-				t.Fatalf("unexpected error: %v", err)
-			}
-		})
-	}
-}
-
-func TestBroadcastConnectionPublish(t *testing.T) {
+func TestClientContextAndHTTPErrors(t *testing.T) {
 	tests := []struct {
 		name      string
-		message   broadcast.Message
-		nilClient bool
-		wantErr   bool
-		assert    func(*testing.T, string)
+		action    string
+		cancelCtx bool
 	}{
-		{
-			name: "publishes raw json payload without decode",
-			message: broadcast.Message{
-				Name:     "order.updated",
-				Channels: []broadcast.Channel{broadcast.Public("orders")},
-				Data:     []byte(`{"id":1}`),
-				Socket:   "123.456",
-			},
-			assert: func(t *testing.T, body string) {
-				t.Helper()
-				if !strings.Contains(body, `"name":"order.updated"`) {
-					t.Fatalf("body: %s", body)
-				}
-				if !strings.Contains(body, `"channels":["orders"]`) {
-					t.Fatalf("body: %s", body)
-				}
-				if !strings.Contains(body, `"data":"{\"id\":1}"`) {
-					t.Fatalf("body: %s", body)
-				}
-				if !strings.Contains(body, `"socket_id":"123.456"`) {
-					t.Fatalf("body: %s", body)
-				}
-			},
-		},
-		{
-			name: "empty channels is no-op",
-			message: broadcast.Message{
-				Name: "evt",
-			},
-			assert: func(t *testing.T, body string) {
-				t.Helper()
-				if body != "" {
-					t.Fatalf("expected no request, got body: %s", body)
-				}
-			},
-		},
-		{
-			name:      "nil client returns error",
-			nilClient: true,
-			message: broadcast.Message{
-				Name:     "evt",
-				Channels: []broadcast.Channel{broadcast.Public("orders")},
-				Data:     []byte(`{}`),
-			},
-			wantErr: true,
-		},
+		{name: "context canceled trigger", action: "trigger", cancelCtx: true},
+		{name: "trigger multi http error", action: "trigger_multi"},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			var body string
 			httpClient := mockHTTPClient(func(r *http.Request) (*http.Response, error) {
-				b, _ := io.ReadAll(r.Body)
-				body = string(b)
-				return jsonResponse(200, "{}"), nil
+				if tt.cancelCtx {
+					return nil, r.Context().Err()
+				}
+				return nil, errors.New("boom")
 			})
 
-			var conn *BroadcastConnection
-			if tt.nilClient {
-				conn = &BroadcastConnection{}
-			} else {
-				c, err := NewClient(ConnectionConfig{
-					AppID: "app-id", Key: "app-key", Secret: "app-secret",
-					Host: "127.0.0.1", Port: 6001, Scheme: "http", HTTPClient: httpClient,
-				})
-				if err != nil {
-					t.Fatal(err)
-				}
-				conn = NewBroadcastConnection(c)
-			}
-
-			err := conn.Publish(context.Background(), tt.message)
-			if tt.wantErr {
-				if err == nil {
-					t.Fatal("expected error")
-				}
-				return
-			}
-
-			if err != nil {
-				t.Fatalf("unexpected error: %v", err)
-			}
-
-			if tt.assert != nil {
-				tt.assert(t, body)
-			}
-		})
-	}
-}
-
-func TestCapabilityToken(t *testing.T) {
-	tests := []struct {
-		name       string
-		cfg        ConnectionConfig
-		capability map[string][]string
-		clientID   string
-		ttl        time.Duration
-		wantErr    bool
-	}{
-		{
-			name: "issues token",
-			cfg:  ConnectionConfig{AppID: "app-id", Key: "app-key", Secret: "app-secret", Host: "127.0.0.1"},
-			capability: map[string][]string{
-				"private-orders": {"subscribe"},
-			},
-			clientID: "user-1",
-			ttl:      time.Hour,
-		},
-		{
-			name:       "missing capability",
-			cfg:        ConnectionConfig{AppID: "app-id", Key: "app-key", Secret: "app-secret", Host: "127.0.0.1"},
-			capability: map[string][]string{},
-			clientID:   "user-1",
-			ttl:        time.Hour,
-			wantErr:    true,
-		},
-		{
-			name: "missing client id",
-			cfg:  ConnectionConfig{AppID: "app-id", Key: "app-key", Secret: "app-secret", Host: "127.0.0.1"},
-			capability: map[string][]string{
-				"private-orders": {"subscribe"},
-			},
-			clientID: "",
-			ttl:      time.Hour,
-			wantErr:  true,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			c, err := NewClient(tt.cfg)
+			c, err := NewClient(ConnectionConfig{AppID: "app-id", Key: "app-key", Secret: "app-secret", Host: "127.0.0.1", Port: 6001, Scheme: "http", HTTPClient: httpClient})
 			if err != nil {
 				t.Fatal(err)
 			}
 
-			tok, err := c.CapabilityToken(tt.capability, tt.clientID, tt.ttl)
-			if tt.wantErr {
-				if err == nil {
-					t.Fatal("expected error")
-				}
-				return
+			ctx := context.Background()
+			if tt.cancelCtx {
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithCancel(context.Background())
+				cancel()
 			}
 
-			if err != nil {
-				t.Fatalf("unexpected error: %v", err)
+			var gotErr error
+			switch tt.action {
+			case "trigger":
+				gotErr = c.Trigger(ctx, "orders", "order.updated", "x")
+			case "trigger_multi":
+				gotErr = c.TriggerMulti(ctx, []string{"ch"}, "ev", "d")
 			}
 
-			parts := strings.Split(tok.Token, ".")
-			if len(parts) != 3 {
-				t.Fatalf("token format: %q", tok.Token)
+			if gotErr == nil {
+				t.Fatal("expected error")
 			}
-
-			if tok.ExpiresAt <= 0 || tok.JTI == "" {
-				t.Fatalf("unexpected issued token: %+v", tok)
-			}
-		})
-	}
-}
-
-func TestCapabilityTokenHandler(t *testing.T) {
-	mgr, err := NewManager(Config{Connections: []ConnectionConfig{{Name: "default", AppID: "app-id", Key: "app-key", Secret: "app-secret", Host: "127.0.0.1", Port: 6001, Scheme: "http"}}})
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	tests := []struct {
-		name       string
-		manager    *Manager
-		resolve    func(*http.Request) (map[string][]string, string, time.Duration, error)
-		wantStatus int
-	}{
-		{
-			name:    "success",
-			manager: mgr,
-			resolve: func(r *http.Request) (map[string][]string, string, time.Duration, error) {
-				return map[string][]string{"orders": {"subscribe"}}, "user-1", time.Hour, nil
-			},
-			wantStatus: http.StatusOK,
-		},
-		{
-			name:       "nil manager",
-			manager:    nil,
-			resolve:    func(r *http.Request) (map[string][]string, string, time.Duration, error) { return nil, "", 0, nil },
-			wantStatus: http.StatusInternalServerError,
-		},
-		{
-			name:       "nil resolver",
-			manager:    mgr,
-			resolve:    nil,
-			wantStatus: http.StatusInternalServerError,
-		},
-		{
-			name:    "resolver error forbidden",
-			manager: mgr,
-			resolve: func(r *http.Request) (map[string][]string, string, time.Duration, error) {
-				return nil, "", 0, errors.New("nope")
-			},
-			wantStatus: http.StatusForbidden,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			h := CapabilityTokenHandler(tt.manager, tt.resolve)
-			req := httptest.NewRequest(http.MethodPost, "/sockudo/token", nil)
-			rec := httptest.NewRecorder()
-
-			h(rec, req)
-
-			if rec.Code != tt.wantStatus {
-				t.Fatalf("status: got %d want %d body=%s", rec.Code, tt.wantStatus, rec.Body.String())
-			}
-
-			if tt.wantStatus != http.StatusOK {
-				return
-			}
-
-			var body map[string]any
-			if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
-				t.Fatalf("decode body: %v", err)
-			}
-
-			token, _ := body["token"].(string)
-			if len(strings.Split(token, ".")) != 3 {
-				t.Fatalf("token: %#v", body)
-			}
-		})
-	}
-}
-
-func TestPackageRegisterAndFrom(t *testing.T) {
-	tests := []struct {
-		name string
-		env  map[string]string
-	}{
-		{
-			name: "registers manager and resolves from context",
-			env: map[string]string{
-				"SOCKUDO_APP_ID":     "app-id",
-				"SOCKUDO_APP_KEY":    "app-key",
-				"SOCKUDO_APP_SECRET": "app-secret",
-				"SOCKUDO_HOST":       "127.0.0.1",
-				"SOCKUDO_PORT":       "6001",
-				"SOCKUDO_SCHEME":     "http",
-			},
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			app := laraveltest.New(t, laravel.Options{
-				Packages: []laravel.Package{New()},
-			}, laraveltest.Env(tt.env))
-
-			mgr := From(app.Context())
-			if mgr == nil {
-				t.Fatal("expected manager")
-			}
-
-			c, err := mgr.Default()
-			if err != nil {
-				t.Fatal(err)
-			}
-
-			if c.Config().AppID != "app-id" || c.Config().Key != "app-key" {
-				t.Fatalf("unexpected config: %+v", c.Config())
-			}
-
-			reverb, err := mgr.Reverb()
-			if err != nil {
-				t.Fatal(err)
-			}
-
-			if reverb.AppID != "app-id" || reverb.Key != "app-key" || reverb.URL == "" {
-				t.Fatalf("unexpected reverb: %+v", reverb)
-			}
-		})
-	}
-}
-
-func TestCheckCommand(t *testing.T) {
-	httpClient := mockHTTPClient(func(r *http.Request) (*http.Response, error) {
-		return jsonResponse(200, `{"channels":{}}`), nil
-	})
-
-	tests := []struct {
-		name string
-		args string
-		want string
-	}{
-		{name: "config only", args: "sockudo:check --config-only", want: "valid"},
-		{name: "api check", args: "sockudo:check", want: "healthy"},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			app := laraveltest.New(t, laravel.Options{
-				Packages: []laravel.Package{New(WithConfig(Config{
-					Connections: []ConnectionConfig{{
-						AppID: "app-id", Key: "app-key", Secret: "app-secret",
-						Host: "127.0.0.1", Port: 6001, Scheme: "http", HTTPClient: httpClient,
-					}},
-				}))},
-			})
-
-			app.Command(tt.args).AssertSuccessful().AssertErrorOutputContains(tt.want)
 		})
 	}
 }

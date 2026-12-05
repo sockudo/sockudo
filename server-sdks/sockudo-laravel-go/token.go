@@ -9,7 +9,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash"
 	"net/http"
+	"slices"
 	"sort"
 	"time"
 )
@@ -18,7 +20,8 @@ const (
 	maxTokenTTLSeconds = 86_400
 	maxTokenPatterns   = 100
 	maxIdentifierBytes = 128
-	maxTokenBytes      = 8 * 1024
+
+	defaultMaxTokenBytes = 8 * 1024
 )
 
 // CapabilityToken builds a signed Protocol V2 capability token.
@@ -31,6 +34,12 @@ type CapabilityToken struct {
 	jti        string
 	now        int64
 	hasNow     bool
+
+	randRead func([]byte) (int, error)
+	marshal  func(any) ([]byte, error)
+	maxBytes int
+	sign     func(secret, data []byte) ([]byte, error)
+	hashNew  func(func() hash.Hash, []byte) hash.Hash
 }
 
 // IssuedToken is a signed capability token.
@@ -41,13 +50,80 @@ type IssuedToken struct {
 }
 
 // NewCapabilityToken starts a token builder for an app key/secret.
-func NewCapabilityToken(key, secret string) *CapabilityToken {
-	return &CapabilityToken{
+// CapabilityTokenOption configures a CapabilityToken builder.
+type CapabilityTokenOption func(*CapabilityToken)
+
+// WithRandRead sets the random source used to generate token IDs.
+func WithRandRead(fn func([]byte) (int, error)) CapabilityTokenOption {
+	return func(t *CapabilityToken) {
+		if fn != nil {
+			t.randRead = fn
+		}
+	}
+}
+
+// WithMarshal sets the JSON marshal function.
+func WithMarshal(fn func(any) ([]byte, error)) CapabilityTokenOption {
+	return func(t *CapabilityToken) {
+		if fn != nil {
+			t.marshal = fn
+		}
+	}
+}
+
+// WithMaxBytes sets the maximum encoded token size.
+func WithMaxBytes(n int) CapabilityTokenOption {
+	return func(t *CapabilityToken) {
+		if n > 0 {
+			t.maxBytes = n
+		}
+	}
+}
+
+// WithHashNew sets the HMAC hash constructor.
+func WithHashNew(fn func(func() hash.Hash, []byte) hash.Hash) CapabilityTokenOption {
+	return func(t *CapabilityToken) {
+		if fn != nil {
+			t.hashNew = fn
+		}
+	}
+}
+
+// WithSigner sets the signing function.
+func WithSigner(fn func(secret, data []byte) ([]byte, error)) CapabilityTokenOption {
+	return func(t *CapabilityToken) {
+		if fn != nil {
+			t.sign = fn
+		}
+	}
+}
+
+func (t *CapabilityToken) defaultSigner(secret, data []byte) ([]byte, error) {
+	mac := t.hashNew(sha256.New, secret)
+	if _, err := mac.Write(data); err != nil {
+		return nil, err
+	}
+	return mac.Sum(nil), nil
+}
+
+func NewCapabilityToken(key, secret string, opts ...CapabilityTokenOption) *CapabilityToken {
+	t := &CapabilityToken{
 		key:        key,
 		secret:     secret,
 		capability: map[string][]string{},
 		ttl:        time.Hour,
+		randRead:   rand.Read,
+		marshal:    json.Marshal,
+		maxBytes:   defaultMaxTokenBytes,
+		hashNew:    hmac.New,
 	}
+	t.sign = t.defaultSigner
+	for _, opt := range opts {
+		if opt != nil {
+			opt(t)
+		}
+	}
+	return t
 }
 
 func (t *CapabilityToken) Allow(pattern string, operations ...string) *CapabilityToken {
@@ -55,27 +131,27 @@ func (t *CapabilityToken) Allow(pattern string, operations ...string) *Capabilit
 	return t
 }
 
-func (t *CapabilityToken) Capability(capability map[string][]string) *CapabilityToken {
+func (t *CapabilityToken) WithCapability(capability map[string][]string) *CapabilityToken {
 	t.capability = capability
 	return t
 }
 
-func (t *CapabilityToken) ClientID(clientID string) *CapabilityToken {
+func (t *CapabilityToken) WithClientID(clientID string) *CapabilityToken {
 	t.clientID = clientID
 	return t
 }
 
-func (t *CapabilityToken) TTL(ttl time.Duration) *CapabilityToken {
+func (t *CapabilityToken) WithTTL(ttl time.Duration) *CapabilityToken {
 	t.ttl = ttl
 	return t
 }
 
-func (t *CapabilityToken) JTI(jti string) *CapabilityToken {
+func (t *CapabilityToken) WithJTI(jti string) *CapabilityToken {
 	t.jti = jti
 	return t
 }
 
-func (t *CapabilityToken) IssuedAt(now int64) *CapabilityToken {
+func (t *CapabilityToken) WithIssuedAt(now int64) *CapabilityToken {
 	t.now = now
 	t.hasNow = true
 	return t
@@ -112,10 +188,8 @@ func (t *CapabilityToken) Issue() (IssuedToken, error) {
 			return IssuedToken{}, fmt.Errorf("sockudo: channel pattern %q needs a name and at least one operation", p)
 		}
 
-		for _, op := range ops {
-			if op == "" {
-				return IssuedToken{}, fmt.Errorf("sockudo: channel pattern %q needs a name and at least one operation", p)
-			}
+		if slices.Contains(ops, "") {
+			return IssuedToken{}, fmt.Errorf("sockudo: channel pattern %q needs a name and at least one operation", p)
 		}
 
 		ordered[p] = ops
@@ -128,7 +202,7 @@ func (t *CapabilityToken) Issue() (IssuedToken, error) {
 	jti := t.jti
 	if jti == "" {
 		var b [16]byte
-		if _, err := rand.Read(b[:]); err != nil {
+		if _, err := t.randRead(b[:]); err != nil {
 			return IssuedToken{}, fmt.Errorf("sockudo: generate token id: %w", err)
 		}
 
@@ -145,12 +219,12 @@ func (t *CapabilityToken) Issue() (IssuedToken, error) {
 	}
 	exp := now + ttl
 
-	headerJSON, err := json.Marshal(map[string]string{"alg": "HS256", "typ": "JWT", "kid": t.key})
+	headerJSON, err := t.marshal(map[string]string{"alg": "HS256", "typ": "JWT", "kid": t.key})
 	if err != nil {
 		return IssuedToken{}, err
 	}
 
-	claimsJSON, err := json.Marshal(map[string]any{
+	claimsJSON, err := t.marshal(map[string]any{
 		"x-sockudo-capability": ordered,
 		"x-sockudo-client-id":  t.clientID,
 		"iat":                  now,
@@ -164,54 +238,77 @@ func (t *CapabilityToken) Issue() (IssuedToken, error) {
 	enc := base64.RawURLEncoding.EncodeToString
 	signing := enc(headerJSON) + "." + enc(claimsJSON)
 
-	mac := hmac.New(sha256.New, []byte(t.secret))
-	if _, err := mac.Write([]byte(signing)); err != nil {
+	sig, err := t.sign([]byte(t.secret), []byte(signing))
+	if err != nil {
 		return IssuedToken{}, fmt.Errorf("sockudo: sign token: %w", err)
 	}
 
-	token := signing + "." + enc(mac.Sum(nil))
-	if len(token) > maxTokenBytes {
+	token := signing + "." + enc(sig)
+	if len(token) > t.maxBytes {
 		return IssuedToken{}, errors.New("sockudo: token is larger than 8 KiB")
 	}
 
 	return IssuedToken{Token: token, ExpiresAt: exp, JTI: jti}, nil
 }
 
+// TokenIssuer issues capability tokens.
+type TokenIssuer interface {
+	CapabilityToken(capability map[string][]string, clientID string, ttl time.Duration) (IssuedToken, error)
+}
+
+// CapabilityTokenHTTPHandler issues Protocol V2 capability tokens over HTTP.
+type CapabilityTokenHTTPHandler struct {
+	Issuer  TokenIssuer
+	Resolve func(*http.Request) (map[string][]string, string, time.Duration, error)
+	Marshal func(any) ([]byte, error)
+}
+
+func (h CapabilityTokenHTTPHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if h.Issuer == nil {
+		http.Error(w, "sockudo: token issuer is not configured", http.StatusInternalServerError)
+		return
+	}
+	if v, ok := h.Issuer.(*Manager); ok && v == nil {
+		http.Error(w, "sockudo: token issuer is not configured", http.StatusInternalServerError)
+		return
+	}
+
+	if h.Resolve == nil {
+		http.Error(w, "sockudo: capability resolver is required", http.StatusInternalServerError)
+		return
+	}
+
+	capability, clientID, ttl, err := h.Resolve(r)
+	if err != nil {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+
+	token, err := h.Issuer.CapabilityToken(capability, clientID, ttl)
+	if err != nil {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+
+	marshal := h.Marshal
+	if marshal == nil {
+		marshal = json.Marshal
+	}
+
+	payload, err := marshal(token)
+	if err != nil {
+		http.Error(w, "sockudo: encode token response", http.StatusInternalServerError)
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	if _, err := w.Write(payload); err != nil {
+		return
+	}
+}
+
 // CapabilityTokenHandler returns an HTTP handler that issues Protocol V2 capability tokens.
 // The resolver returns the granted capability, client ID, and TTL. Return an error to reject.
-func CapabilityTokenHandler(m *Manager, resolve func(*http.Request) (map[string][]string, string, time.Duration, error)) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		if m == nil {
-			http.Error(w, "sockudo: manager is not configured", http.StatusInternalServerError)
-			return
-		}
-
-		if resolve == nil {
-			http.Error(w, "sockudo: capability resolver is required", http.StatusInternalServerError)
-			return
-		}
-
-		capability, clientID, ttl, err := resolve(r)
-		if err != nil {
-			http.Error(w, "forbidden", http.StatusForbidden)
-			return
-		}
-
-		token, err := m.CapabilityToken(capability, clientID, ttl)
-		if err != nil {
-			http.Error(w, "forbidden", http.StatusForbidden)
-			return
-		}
-
-		payload, err := json.Marshal(token)
-		if err != nil {
-			http.Error(w, "sockudo: encode token response", http.StatusInternalServerError)
-			return
-		}
-
-		w.Header().Set("Content-Type", "application/json")
-		if _, err := w.Write(payload); err != nil {
-			return
-		}
-	}
+func CapabilityTokenHandler(issuer TokenIssuer, resolve func(*http.Request) (map[string][]string, string, time.Duration, error)) http.HandlerFunc {
+	return CapabilityTokenHTTPHandler{Issuer: issuer, Resolve: resolve}.ServeHTTP
 }

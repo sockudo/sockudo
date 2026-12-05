@@ -130,6 +130,9 @@ func (c ConnectionConfig) httpClient() *http.Client {
 	return &http.Client{Timeout: c.withDefaults().Timeout}
 }
 
+// ClientFactory creates a Client from a connection config.
+type ClientFactory func(ConnectionConfig) (*Client, error)
+
 // Config configures the Sockudo package.
 type Config struct {
 	// Default is the connection name used by From(ctx) when no name is selected.
@@ -139,6 +142,10 @@ type Config struct {
 	// Connections contains named Sockudo connections.
 	// When empty, a single default connection is read from environment variables.
 	Connections []ConnectionConfig
+
+	// NewClient optionally overrides how clients are constructed.
+	// When nil, NewClient is used.
+	NewClient ClientFactory
 }
 
 func (c Config) withDefaults() Config {
