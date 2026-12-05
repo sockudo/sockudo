@@ -89,12 +89,18 @@ impl ConnectionHandler {
             .presence
             .update_rate_limit_per_member_per_second;
         let key = presence_update_rate_key(&app_config.id, channel, user_id);
-        let limiter = self
-            .presence_update_limiters
-            .entry(*socket_id)
-            .or_insert_with(|| Arc::new(MemoryRateLimiter::new(limit, 1)));
+        let limiter = if let Some(existing) = self.presence_update_limiters.get(socket_id) {
+            Arc::clone(existing.value())
+        } else {
+            Arc::clone(
+                self.presence_update_limiters
+                    .entry(*socket_id)
+                    .or_insert_with(|| Arc::new(MemoryRateLimiter::new(limit, 1)))
+                    .value(),
+            )
+        };
 
-        let result = limiter.value().increment(&key).await?;
+        let result = limiter.increment(&key).await?;
         if result.allowed {
             return Ok(());
         }

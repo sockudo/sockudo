@@ -4,11 +4,13 @@ use crate::error::{Error, Result};
 use crate::versioned_messages::MessageSerial;
 use ahash::AHashMap;
 use async_trait::async_trait;
+use std::borrow::Borrow;
 use std::collections::BTreeMap;
+use std::hash::{Hash, Hasher};
 use std::sync::{Arc, Mutex};
 use tokio::sync::oneshot;
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone)]
 struct LeaseKey {
     app_id: String,
     channel: String,
@@ -20,6 +22,64 @@ impl LeaseKey {
             app_id: app_id.to_string(),
             channel: channel.to_string(),
         }
+    }
+}
+
+/// Borrowed composite-key view so cache hits and waiter joins avoid allocating
+/// owned `LeaseKey` strings.
+///
+/// Invariant: `LeaseKey`'s `Hash`/`Eq` impls and the `dyn LeaseKeyRef` impls
+/// must all delegate to `parts()`, so a borrowed `(&str, &str)` lookup is
+/// equivalent to an owned `LeaseKey` key (the `Borrow` contract).
+trait LeaseKeyRef {
+    fn parts(&self) -> (&str, &str);
+}
+
+impl LeaseKeyRef for LeaseKey {
+    fn parts(&self) -> (&str, &str) {
+        (&self.app_id, &self.channel)
+    }
+}
+
+impl LeaseKeyRef for (&str, &str) {
+    fn parts(&self) -> (&str, &str) {
+        *self
+    }
+}
+
+// `Borrow` invariant: `LeaseKey` and `dyn LeaseKeyRef` must both delegate `Eq`
+// and `Hash` to `parts()` so borrowed `(&str, &str)` lookups match owned keys.
+impl<'a> Borrow<dyn LeaseKeyRef + 'a> for LeaseKey {
+    fn borrow(&self) -> &(dyn LeaseKeyRef + 'a) {
+        self
+    }
+}
+
+impl PartialEq for LeaseKey {
+    fn eq(&self, other: &Self) -> bool {
+        self.parts() == other.parts()
+    }
+}
+
+impl Eq for LeaseKey {}
+
+impl Hash for LeaseKey {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.parts().hash(state);
+    }
+}
+
+impl PartialEq for dyn LeaseKeyRef + '_ {
+    fn eq(&self, other: &Self) -> bool {
+        self.parts() == other.parts()
+    }
+}
+
+impl Eq for dyn LeaseKeyRef + '_ {}
+
+impl Hash for dyn LeaseKeyRef + '_ {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.parts().hash(state);
     }
 }
 
@@ -58,6 +118,40 @@ struct LeaseState {
     in_flight: AHashMap<LeaseKey, Vec<oneshot::Sender<()>>>,
 }
 
+enum LeaseAcquire<'a> {
+    Reserved(VersionWriteReservation),
+    Leader(InFlightReservationGuard<'a>),
+    Waiter(oneshot::Receiver<()>),
+}
+
+struct InFlightReservationGuard<'a> {
+    store: &'a LeasedVersionStore,
+    key: Option<LeaseKey>,
+}
+
+impl<'a> InFlightReservationGuard<'a> {
+    fn new(store: &'a LeasedVersionStore, key: LeaseKey) -> Self {
+        Self {
+            store,
+            key: Some(key),
+        }
+    }
+
+    fn complete(mut self, block: VersionWriteReservationBlock) {
+        if let Some(key) = self.key.take() {
+            self.store.finish_reservation(key, block);
+        }
+    }
+}
+
+impl Drop for InFlightReservationGuard<'_> {
+    fn drop(&mut self) {
+        if let Some(key) = self.key.take() {
+            self.store.fail_reservation(&key);
+        }
+    }
+}
+
 /// Caches contiguous delivery-position blocks from an underlying [`VersionStore`].
 ///
 /// The wrapper keeps the publish hot path at one store round-trip per lease
@@ -79,25 +173,16 @@ impl LeasedVersionStore {
         }
     }
 
-    fn take_cached(&self, key: &LeaseKey) -> Option<VersionWriteReservation> {
-        let mut state = self.state.lock().unwrap_or_else(|err| err.into_inner());
-        let cursor = state.leases.get_mut(key)?;
-        let reservation = cursor.take_next();
-        if cursor.next_delivery_serial >= cursor.end_exclusive {
-            state.leases.remove(key);
-        }
-        reservation
-    }
-
-    fn take_cached_after(
-        &self,
-        key: &LeaseKey,
-        after_delivery_serial: u64,
+    fn take_cached_locked(
+        state: &mut LeaseState,
+        key: &(dyn LeaseKeyRef + '_),
+        after_delivery_serial: Option<u64>,
     ) -> Option<VersionWriteReservation> {
-        let mut state = self.state.lock().unwrap_or_else(|err| err.into_inner());
         let cursor = state.leases.get_mut(key)?;
-        if cursor.next_delivery_serial <= after_delivery_serial {
-            let next_after = after_delivery_serial.saturating_add(1);
+        if let Some(after) = after_delivery_serial
+            && cursor.next_delivery_serial <= after
+        {
+            let next_after = after.saturating_add(1);
             if next_after >= cursor.end_exclusive {
                 state.leases.remove(key);
                 return None;
@@ -112,24 +197,37 @@ impl LeasedVersionStore {
         reservation
     }
 
-    fn start_or_join_reservation(&self, key: LeaseKey) -> Option<oneshot::Receiver<()>> {
+    fn acquire_or_join(
+        &self,
+        app_id: &str,
+        channel: &str,
+        after_delivery_serial: Option<u64>,
+    ) -> LeaseAcquire<'_> {
+        let lookup = (app_id, channel);
+        let key_ref: &dyn LeaseKeyRef = &lookup;
+
         let mut state = self.state.lock().unwrap_or_else(|err| err.into_inner());
-        if let Some(waiters) = state.in_flight.get_mut(&key) {
+        if let Some(reservation) =
+            Self::take_cached_locked(&mut state, key_ref, after_delivery_serial)
+        {
+            return LeaseAcquire::Reserved(reservation);
+        }
+        if let Some(waiters) = state.in_flight.get_mut(key_ref) {
             let (tx, rx) = oneshot::channel();
             waiters.push(tx);
-            Some(rx)
+            LeaseAcquire::Waiter(rx)
         } else {
-            state.in_flight.insert(key, Vec::new());
-            None
+            let key = LeaseKey::new(app_id, channel);
+            state.in_flight.insert(key.clone(), Vec::new());
+            LeaseAcquire::Leader(InFlightReservationGuard::new(self, key))
         }
     }
 
     fn finish_reservation(&self, key: LeaseKey, block: VersionWriteReservationBlock) {
         let mut state = self.state.lock().unwrap_or_else(|err| err.into_inner());
-        state
-            .leases
-            .insert(key.clone(), LeaseCursor::from_block(block));
-        if let Some(waiters) = state.in_flight.remove(&key) {
+        let waiters = state.in_flight.remove(&key);
+        state.leases.insert(key, LeaseCursor::from_block(block));
+        if let Some(waiters) = waiters {
             for waiter in waiters {
                 let _ = waiter.send(());
             }
@@ -143,6 +241,29 @@ impl LeasedVersionStore {
                 let _ = waiter.send(());
             }
         }
+    }
+
+    async fn try_reserve_one(
+        &self,
+        app_id: &str,
+        channel: &str,
+        after_delivery_serial: Option<u64>,
+    ) -> Result<Option<VersionWriteReservation>> {
+        let guard = match self.acquire_or_join(app_id, channel, after_delivery_serial) {
+            LeaseAcquire::Reserved(reservation) => return Ok(Some(reservation)),
+            LeaseAcquire::Leader(guard) => guard,
+            LeaseAcquire::Waiter(waiter) => {
+                let _ = waiter.await;
+                return Ok(None);
+            }
+        };
+
+        let block = self
+            .inner
+            .reserve_delivery_positions(app_id, channel, self.block_size)
+            .await?;
+        guard.complete(block);
+        Ok(None)
     }
 }
 
@@ -161,27 +282,9 @@ impl VersionStore for LeasedVersionStore {
             return self.inner.reserve_delivery_position(app_id, channel).await;
         }
 
-        let key = LeaseKey::new(app_id, channel);
         loop {
-            if let Some(reservation) = self.take_cached(&key) {
+            if let Some(reservation) = self.try_reserve_one(app_id, channel, None).await? {
                 return Ok(reservation);
-            }
-
-            if let Some(waiter) = self.start_or_join_reservation(key.clone()) {
-                let _ = waiter.await;
-                continue;
-            }
-
-            match self
-                .inner
-                .reserve_delivery_positions(app_id, channel, self.block_size)
-                .await
-            {
-                Ok(block) => self.finish_reservation(key.clone(), block),
-                Err(err) => {
-                    self.fail_reservation(&key);
-                    return Err(err);
-                }
             }
         }
     }
@@ -219,26 +322,11 @@ impl VersionStore for LeasedVersionStore {
     ) -> Result<VersionWriteReservation> {
         let max_attempts = self.block_size.saturating_mul(2).max(64);
         for _ in 0..max_attempts {
-            let key = LeaseKey::new(app_id, channel);
-            if let Some(reservation) = self.take_cached_after(&key, after_delivery_serial) {
-                return Ok(reservation);
-            }
-
-            if let Some(waiter) = self.start_or_join_reservation(key.clone()) {
-                let _ = waiter.await;
-                continue;
-            }
-
-            match self
-                .inner
-                .reserve_delivery_positions(app_id, channel, self.block_size)
-                .await
+            if let Some(reservation) = self
+                .try_reserve_one(app_id, channel, Some(after_delivery_serial))
+                .await?
             {
-                Ok(block) => self.finish_reservation(key.clone(), block),
-                Err(err) => {
-                    self.fail_reservation(&key);
-                    return Err(err);
-                }
+                return Ok(reservation);
             }
         }
 

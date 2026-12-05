@@ -223,5 +223,69 @@ fn bench_shared_delta_state(c: &mut Criterion) {
     group.finish();
 }
 
-criterion_group!(benches, bench_fossil_delta, bench_shared_delta_state);
+fn bench_channel_enabled_lookup(c: &mut Criterion) {
+    const SOCKETS: usize = 64;
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let (manager, sockets) = delta_state_fixture(SOCKETS);
+    let payload = make_payload("BTC-USD", 1, 100.0, 1.0).into_bytes();
+
+    runtime.block_on(async {
+        for socket_id in &sockets {
+            manager
+                .store_sent_message(
+                    socket_id,
+                    "bench-channel",
+                    "bench-event",
+                    payload.clone(),
+                    true,
+                    None,
+                )
+                .await
+                .unwrap();
+        }
+    });
+
+    let mut group = c.benchmark_group("delta_channel_enabled_lookup");
+    group.bench_function("is_enabled_for_socket_channel_empty_settings", |b| {
+        b.iter(|| {
+            black_box(
+                manager.is_enabled_for_socket_channel(
+                    black_box(&sockets[0]),
+                    black_box("bench-channel"),
+                ),
+            )
+        });
+    });
+    group.bench_function("is_enabled_for_socket", |b| {
+        b.iter(|| black_box(manager.is_enabled_for_socket(black_box(&sockets[0]))));
+    });
+    group.bench_function("compress_message_below_min_size_64_sockets", |b| {
+        b.iter(|| {
+            runtime.block_on(async {
+                for socket_id in &sockets {
+                    black_box(
+                        manager
+                            .compress_message(
+                                socket_id,
+                                "bench-channel",
+                                "bench-event",
+                                black_box(&payload),
+                                None,
+                            )
+                            .await
+                            .unwrap(),
+                    );
+                }
+            })
+        });
+    });
+    group.finish();
+}
+
+criterion_group!(
+    benches,
+    bench_fossil_delta,
+    bench_shared_delta_state,
+    bench_channel_enabled_lookup
+);
 criterion_main!(benches);

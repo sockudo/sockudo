@@ -38,15 +38,16 @@ impl ConnectionHandler {
         socket_id: &SocketId,
         app_config: &App,
     ) -> Result<()> {
-        if let Some(limiter_arc) = self.message_limiters.get(socket_id) {
+        let limiter_arc = self
+            .message_limiters
+            .get(socket_id)
+            .map(|entry| Arc::clone(entry.value()));
+        if let Some(limiter_arc) = limiter_arc {
             if let Some(ref metrics) = self.metrics {
                 metrics.mark_rate_limit_check(&app_config.id, "messages");
             }
 
-            let limit_result = limiter_arc
-                .value()
-                .increment(&socket_id.to_string())
-                .await?;
+            let limit_result = limiter_arc.increment(&socket_id.to_string()).await?;
 
             if !limit_result.allowed {
                 if let Some(ref metrics) = self.metrics {
@@ -92,12 +93,15 @@ impl ConnectionHandler {
         app_config: &App,
         event_name: &str,
     ) -> Result<()> {
-        if let Some(limiter_arc) = self.client_event_limiters.get(socket_id) {
+        let limiter = self
+            .client_event_limiters
+            .get(socket_id)
+            .map(|entry| Arc::clone(entry.value()));
+        if let Some(limiter) = limiter {
             if let Some(ref metrics) = self.metrics {
                 metrics.mark_rate_limit_check(&app_config.id, "client_events");
             }
 
-            let limiter = limiter_arc.value();
             let limit_result = limiter.increment(&socket_id.to_string()).await?;
 
             if !limit_result.allowed {

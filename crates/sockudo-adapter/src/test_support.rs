@@ -140,6 +140,15 @@ pub trait NoopConnectionManager: Send + Sync {
     ) -> Option<PresenceMemberInfo> {
         None
     }
+    async fn remove_pending_presence_member(
+        &self,
+        _app_id: &str,
+        _channel: &str,
+        _user_id: &str,
+        _generation: u64,
+    ) -> Result<Option<PresenceMemberInfo>> {
+        Ok(None)
+    }
     async fn terminate_user_connections(&self, _app_id: &str, _user_id: &str) -> Result<()> {
         Ok(())
     }
@@ -416,6 +425,19 @@ macro_rules! delegate_connection_manager {
                 )
                 .await
             }
+            async fn remove_pending_presence_member(
+                &self,
+                app_id: &str,
+                channel: &str,
+                user_id: &str,
+                generation: u64,
+            ) -> sockudo_core::error::Result<Option<sockudo_core::channel::PresenceMemberInfo>>
+            {
+                $crate::test_support::NoopConnectionManager::remove_pending_presence_member(
+                    self, app_id, channel, user_id, generation,
+                )
+                .await
+            }
             async fn terminate_user_connections(
                 &self,
                 app_id: &str,
@@ -520,4 +542,38 @@ macro_rules! delegate_connection_manager {
             }
         }
     };
+}
+
+/// Test `QueueInterface` that forwards every enqueued webhook event onto an
+/// unbounded channel without running a background HTTP delivery worker.
+pub struct CapturingWebhookQueue(pub tokio::sync::mpsc::UnboundedSender<sonic_rs::Value>);
+
+#[async_trait]
+impl sockudo_core::queue::QueueInterface for CapturingWebhookQueue {
+    async fn add_to_queue(
+        &self,
+        _: &str,
+        data: sockudo_core::webhook_types::JobData,
+    ) -> Result<()> {
+        for event in data.payload.events {
+            self.0.send(event).unwrap();
+        }
+        Ok(())
+    }
+
+    async fn process_queue(
+        &self,
+        _: &str,
+        _: sockudo_core::webhook_types::JobProcessorFnAsync,
+    ) -> Result<()> {
+        Ok(())
+    }
+
+    async fn disconnect(&self) -> Result<()> {
+        Ok(())
+    }
+
+    async fn check_health(&self) -> Result<()> {
+        Ok(())
+    }
 }

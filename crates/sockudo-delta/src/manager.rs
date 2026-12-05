@@ -160,16 +160,8 @@ impl DeltaCompressionManager {
     pub fn has_channel_delta_settings(&self, socket_id: &SocketId, channel: &str) -> bool {
         self.socket_states
             .get(socket_id)
-            .map(|s| s.channel_delta_settings.contains_key(channel))
+            .map(|s| s.has_channel_delta_settings(channel))
             .unwrap_or(false)
-    }
-
-    /// Get the algorithm to use for a specific socket and channel
-    pub fn get_algorithm_for_channel(&self, socket_id: &SocketId, channel: &str) -> DeltaAlgorithm {
-        self.socket_states
-            .get(socket_id)
-            .map(|s| s.get_algorithm_for_channel(channel, self.config.algorithm))
-            .unwrap_or(self.config.algorithm)
     }
 
     /// Check if a socket has delta compression enabled
@@ -305,6 +297,18 @@ pub struct DeltaCompressionStats {
 mod tests {
     use super::*;
 
+    fn socket_algorithm_for_channel(
+        manager: &DeltaCompressionManager,
+        socket_id: &SocketId,
+        channel: &str,
+    ) -> DeltaAlgorithm {
+        manager
+            .socket_states
+            .get(socket_id)
+            .expect("socket delta state should exist")
+            .get_algorithm_for_channel(channel, manager.config.algorithm)
+    }
+
     #[tokio::test]
     async fn test_delta_compression_manager_enable_disable() {
         let config = DeltaCompressionConfig::default();
@@ -396,11 +400,11 @@ mod tests {
         );
 
         assert_eq!(
-            manager.get_algorithm_for_channel(&socket_id, "ticker:BTC"),
+            socket_algorithm_for_channel(&manager, &socket_id, "ticker:BTC"),
             DeltaAlgorithm::Xdelta3
         );
         assert_eq!(
-            manager.get_algorithm_for_channel(&socket_id, "price:BTC"),
+            socket_algorithm_for_channel(&manager, &socket_id, "price:BTC"),
             DeltaAlgorithm::Fossil
         );
     }
@@ -465,7 +469,7 @@ mod tests {
 
         // Default algorithm
         assert_eq!(
-            manager.get_algorithm_for_channel(&socket_id, "channel-a"),
+            socket_algorithm_for_channel(&manager, &socket_id, "channel-a"),
             DeltaAlgorithm::Fossil
         );
 
@@ -479,13 +483,13 @@ mod tests {
 
         // Channel A uses Xdelta3
         assert_eq!(
-            manager.get_algorithm_for_channel(&socket_id, "channel-a"),
+            socket_algorithm_for_channel(&manager, &socket_id, "channel-a"),
             DeltaAlgorithm::Xdelta3
         );
 
         // Channel B still uses global default
         assert_eq!(
-            manager.get_algorithm_for_channel(&socket_id, "channel-b"),
+            socket_algorithm_for_channel(&manager, &socket_id, "channel-b"),
             DeltaAlgorithm::Fossil
         );
     }
@@ -610,7 +614,7 @@ mod tests {
         // Socket should now be enabled (auto-enabled by per-channel request)
         assert!(manager.is_enabled_for_socket_channel(&socket_id, "channel-a"));
         assert_eq!(
-            manager.get_algorithm_for_channel(&socket_id, "channel-a"),
+            socket_algorithm_for_channel(&manager, &socket_id, "channel-a"),
             DeltaAlgorithm::Xdelta3
         );
 
@@ -622,7 +626,7 @@ mod tests {
         // No set_channel_delta_settings call needed
         assert!(manager.is_enabled_for_socket_channel(&socket_id, "channel-c"));
         assert_eq!(
-            manager.get_algorithm_for_channel(&socket_id, "channel-c"),
+            socket_algorithm_for_channel(&manager, &socket_id, "channel-c"),
             DeltaAlgorithm::Fossil // Global default
         );
 

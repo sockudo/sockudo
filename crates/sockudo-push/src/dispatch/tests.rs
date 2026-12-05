@@ -1136,6 +1136,144 @@ async fn provider_worker_bounds_outbound_dispatch_batch_size() {
     );
 }
 
+#[tokio::test]
+async fn provider_dispatch_worker_releases_rate_limiter_permit_on_produce_error() {
+    struct FailResultsProduceQueue {
+        inner: Arc<MemoryPushQueue>,
+        fail_results: Arc<std::sync::atomic::AtomicBool>,
+    }
+
+    #[async_trait]
+    impl PushQueue for FailResultsProduceQueue {
+        fn backend(&self) -> crate::pipeline::PushQueueBackendKind {
+            self.inner.backend()
+        }
+
+        async fn produce(
+            &self,
+            stage: PushQueueStage,
+            key: String,
+            payload: PushQueuePayload,
+        ) -> crate::pipeline::PushQueueResult<String> {
+            if stage == PushQueueStage::DeliveryResults
+                && self.fail_results.load(std::sync::atomic::Ordering::Relaxed)
+            {
+                return Err(crate::pipeline::PushQueueError::Backend(
+                    "injected delivery results produce failure".to_owned(),
+                ));
+            }
+            self.inner.produce(stage, key, payload).await
+        }
+
+        async fn retry_at(
+            &self,
+            stage: PushQueueStage,
+            key: String,
+            payload: PushQueuePayload,
+            not_before_ms: u64,
+        ) -> crate::pipeline::PushQueueResult<String> {
+            self.inner
+                .retry_at(stage, key, payload, not_before_ms)
+                .await
+        }
+
+        async fn consume(
+            &self,
+            stage: PushQueueStage,
+            consumer_group: &str,
+            max_messages: usize,
+            lease_timeout_ms: u64,
+        ) -> crate::pipeline::PushQueueResult<Vec<QueueMessage>> {
+            self.inner
+                .consume(stage, consumer_group, max_messages, lease_timeout_ms)
+                .await
+        }
+
+        async fn ack(
+            &self,
+            token: crate::pipeline::QueueAckToken,
+        ) -> crate::pipeline::PushQueueResult<()> {
+            self.inner.ack(token).await
+        }
+
+        async fn nack(
+            &self,
+            token: crate::pipeline::QueueAckToken,
+            retry_at_ms: Option<u64>,
+        ) -> crate::pipeline::PushQueueResult<()> {
+            self.inner.nack(token, retry_at_ms).await
+        }
+
+        async fn dead_letter(
+            &self,
+            token: crate::pipeline::QueueAckToken,
+            reason: String,
+        ) -> crate::pipeline::PushQueueResult<()> {
+            self.inner.dead_letter(token, reason).await
+        }
+
+        async fn health(&self) -> crate::pipeline::PushQueueResult<crate::pipeline::QueueHealth> {
+            self.inner.health().await
+        }
+
+        async fn lag(
+            &self,
+            stage: PushQueueStage,
+        ) -> crate::pipeline::PushQueueResult<crate::pipeline::QueueLagMetrics> {
+            self.inner.lag(stage).await
+        }
+    }
+
+    let inner_queue = Arc::new(MemoryPushQueue::new());
+    let fail_results = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let queue: crate::pipeline::DynPushQueue = Arc::new(FailResultsProduceQueue {
+        inner: Arc::clone(&inner_queue),
+        fail_results: Arc::clone(&fail_results),
+    });
+    let dispatcher = Arc::new(RecordingDispatcher::default());
+
+    let mut worker = ProviderDispatchWorker::new(PushProviderKind::Fcm, queue.clone(), dispatcher);
+
+    // Default AdaptiveRateLimiter limit is 100. Fail 105 times; without the RAII
+    // permit guard, the lane wedges permanently after 100 errors.
+    for index in 0..105 {
+        let mut failing_batch = batch(PushProviderKind::Fcm);
+        failing_batch.batch_id = format!("fail-batch-{index}");
+        inner_queue
+            .produce(
+                PushQueueStage::DeliveryJobs(PushProviderKind::Fcm),
+                failing_batch.queue_key(),
+                PushQueuePayload::DeliveryBatch(Box::new(failing_batch)),
+            )
+            .await
+            .unwrap();
+        let err = worker.run_once("fcm").await.unwrap_err();
+        assert!(err.to_string().contains("injected delivery results"));
+    }
+
+    fail_results.store(false, std::sync::atomic::Ordering::Relaxed);
+    let mut recovery_batch = batch(PushProviderKind::Fcm);
+    recovery_batch.batch_id = "recovery-batch".to_owned();
+    inner_queue
+        .produce(
+            PushQueueStage::DeliveryJobs(PushProviderKind::Fcm),
+            recovery_batch.queue_key(),
+            PushQueuePayload::DeliveryBatch(Box::new(recovery_batch)),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(worker.run_once("fcm").await.unwrap(), 1);
+    assert_eq!(
+        inner_queue
+            .lag(PushQueueStage::DeliveryResults)
+            .await
+            .unwrap()
+            .ready_depth,
+        1
+    );
+}
+
 #[test]
 fn provider_request_debug_redacts_credentials_and_tokens() {
     let request = ProviderHttpRequest {

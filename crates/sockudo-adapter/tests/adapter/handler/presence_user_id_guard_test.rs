@@ -1,16 +1,15 @@
 use crate::mocks::connection_handler_mock::MockCacheManager;
-use async_trait::async_trait;
 use futures_util::StreamExt;
 use sockudo_adapter::ConnectionManager;
 use sockudo_adapter::handler::ConnectionHandler;
 use sockudo_adapter::handler::types::SubscriptionRequest;
 use sockudo_adapter::local_adapter::LocalAdapter;
+use sockudo_adapter::test_support::CapturingWebhookQueue;
 use sockudo_app::memory_app_manager::MemoryAppManager;
 use sockudo_core::app::{App, AppManager, AppPolicy};
 use sockudo_core::options::ServerOptions;
-use sockudo_core::queue::QueueInterface;
 use sockudo_core::token::Token;
-use sockudo_core::webhook_types::{JobData, JobProcessorFnAsync, Webhook};
+use sockudo_core::webhook_types::Webhook;
 use sockudo_core::websocket::{SocketId, UserInfo, WebSocket, WebSocketBufferConfig, WebSocketRef};
 use sockudo_protocol::messages::{MessageData, PusherMessage};
 use sockudo_protocol::{ProtocolVersion, WireFormat};
@@ -82,34 +81,6 @@ struct PresenceHarness {
     app_manager: Arc<MemoryAppManager>,
     app: App,
     webhook_events: tokio::sync::mpsc::UnboundedReceiver<sonic_rs::Value>,
-}
-
-struct CapturingWebhookQueue(tokio::sync::mpsc::UnboundedSender<sonic_rs::Value>);
-
-#[async_trait]
-impl QueueInterface for CapturingWebhookQueue {
-    async fn add_to_queue(&self, _: &str, data: JobData) -> sockudo_core::error::Result<()> {
-        for event in data.payload.events {
-            self.0.send(event).unwrap();
-        }
-        Ok(())
-    }
-
-    async fn process_queue(
-        &self,
-        _: &str,
-        _: JobProcessorFnAsync,
-    ) -> sockudo_core::error::Result<()> {
-        Ok(())
-    }
-
-    async fn disconnect(&self) -> sockudo_core::error::Result<()> {
-        Ok(())
-    }
-
-    async fn check_health(&self) -> sockudo_core::error::Result<()> {
-        Ok(())
-    }
 }
 
 async fn make_presence_harness() -> PresenceHarness {

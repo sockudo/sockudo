@@ -5,7 +5,7 @@ use sockudo_core::delta_types::{DeltaAlgorithm, DeltaCompressionConfig};
 use sockudo_core::error::Result;
 use sockudo_core::utils::{is_wildcard_subscription_pattern, wildcard_pattern_matches};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Instant;
 
 use crate::messages::CachedMessage;
@@ -216,7 +216,11 @@ pub(crate) struct SocketDeltaState {
     /// only holds per-channel opt-outs.
     pub(crate) enabled: AtomicBool,
     pub(crate) channel_states: DashMap<String, Arc<ChannelState>>,
-    pub(crate) channel_delta_settings: DashMap<String, PerChannelDeltaSettings>,
+    channel_delta_settings: DashMap<String, PerChannelDeltaSettings>,
+    /// Upper-bound count of entries in `channel_delta_settings` (exact when idle).
+    /// Lets hot-path lookups skip the map entirely when no per-channel overrides
+    /// exist without calling `DashMap::is_empty()`/`len()` (which lock every shard).
+    channel_settings_count: AtomicUsize,
 }
 
 impl SocketDeltaState {
@@ -224,7 +228,10 @@ impl SocketDeltaState {
         Self {
             enabled: AtomicBool::new(enabled),
             channel_states: DashMap::new(),
-            channel_delta_settings: DashMap::new(),
+            // `dashmap` 6 requires power-of-two shard_amount > 1; 2 keeps wildcard
+            // scans and per-socket footprint minimal when overrides are present.
+            channel_delta_settings: DashMap::with_shard_amount(2),
+            channel_settings_count: AtomicUsize::new(0),
         }
     }
 
@@ -236,9 +243,18 @@ impl SocketDeltaState {
         self.enabled.store(true, Ordering::Release);
     }
 
+    pub(crate) fn has_channel_delta_settings(&self, channel: &str) -> bool {
+        self.channel_settings_count.load(Ordering::Acquire) != 0
+            && self.channel_delta_settings.contains_key(channel)
+    }
+
     pub(crate) fn is_enabled_for_channel(&self, channel: &str) -> bool {
         if !self.is_enabled() {
             return false;
+        }
+
+        if self.channel_settings_count.load(Ordering::Acquire) == 0 {
+            return true;
         }
 
         if let Some(settings) = self.channel_delta_settings.get(channel) {
@@ -270,6 +286,10 @@ impl SocketDeltaState {
         channel: &str,
         default: DeltaAlgorithm,
     ) -> DeltaAlgorithm {
+        if self.channel_settings_count.load(Ordering::Acquire) == 0 {
+            return default;
+        }
+
         if let Some(settings) = self.channel_delta_settings.get(channel)
             && let Some(algorithm) = settings.algorithm
         {
@@ -294,11 +314,22 @@ impl SocketDeltaState {
         channel: String,
         settings: PerChannelDeltaSettings,
     ) {
-        self.channel_delta_settings.insert(channel, settings);
+        // Increment before insert and roll back on overwrite so the counter never
+        // drops to 0 while an entry is present and never underflows on concurrent remove.
+        self.channel_settings_count.fetch_add(1, Ordering::AcqRel);
+        if self
+            .channel_delta_settings
+            .insert(channel, settings)
+            .is_some()
+        {
+            self.channel_settings_count.fetch_sub(1, Ordering::Release);
+        }
     }
 
     pub(crate) fn remove_channel_delta_settings(&self, channel: &str) {
-        self.channel_delta_settings.remove(channel);
+        if self.channel_delta_settings.remove(channel).is_some() {
+            self.channel_settings_count.fetch_sub(1, Ordering::Release);
+        }
     }
 
     pub(crate) fn get_channel_state(&self, channel: &str) -> Option<Arc<ChannelState>> {
@@ -470,5 +501,61 @@ mod tests {
 
         // Back to default (enabled follows global)
         assert!(state.is_enabled_for_channel("channel"));
+        assert_eq!(state.channel_settings_count.load(Ordering::Acquire), 0);
+    }
+
+    #[test]
+    fn test_channel_settings_count_tracks_overwrite_and_precedence() {
+        let state = SocketDeltaState::new(true);
+        assert_eq!(state.channel_settings_count.load(Ordering::Acquire), 0);
+
+        state.set_channel_delta_settings(
+            "ticker:*".to_string(),
+            PerChannelDeltaSettings {
+                enabled: false,
+                algorithm: Some(DeltaAlgorithm::Xdelta3),
+            },
+        );
+        // Overwriting the same key must keep the count at 1.
+        state.set_channel_delta_settings(
+            "ticker:*".to_string(),
+            PerChannelDeltaSettings {
+                enabled: false,
+                algorithm: Some(DeltaAlgorithm::Xdelta3),
+            },
+        );
+        assert_eq!(state.channel_settings_count.load(Ordering::Acquire), 1);
+
+        // Exact setting takes precedence over wildcard.
+        state.set_channel_delta_settings(
+            "ticker:BTC".to_string(),
+            PerChannelDeltaSettings {
+                enabled: true,
+                algorithm: Some(DeltaAlgorithm::Fossil),
+            },
+        );
+        assert_eq!(state.channel_settings_count.load(Ordering::Acquire), 2);
+        assert!(state.is_enabled_for_channel("ticker:BTC"));
+        assert!(!state.is_enabled_for_channel("ticker:ETH"));
+        assert_eq!(
+            state.get_algorithm_for_channel("ticker:BTC", DeltaAlgorithm::Xdelta3),
+            DeltaAlgorithm::Fossil
+        );
+        assert_eq!(
+            state.get_algorithm_for_channel("ticker:ETH", DeltaAlgorithm::Fossil),
+            DeltaAlgorithm::Xdelta3
+        );
+
+        // Removing a missing key is a no-op; removing both entries returns count to 0.
+        state.remove_channel_delta_settings("nonexistent");
+        assert_eq!(state.channel_settings_count.load(Ordering::Acquire), 2);
+        state.remove_channel_delta_settings("ticker:BTC");
+        state.remove_channel_delta_settings("ticker:*");
+        assert_eq!(state.channel_settings_count.load(Ordering::Acquire), 0);
+        assert!(state.is_enabled_for_channel("ticker:ETH"));
+        assert_eq!(
+            state.get_algorithm_for_channel("ticker:ETH", DeltaAlgorithm::Fossil),
+            DeltaAlgorithm::Fossil
+        );
     }
 }
