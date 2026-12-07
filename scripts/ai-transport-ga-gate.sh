@@ -150,8 +150,8 @@ if (sdk.schema !== "sockudo.ai-transport.sdk-compat-matrix.v1") {
 if (sdk.status !== "passed") {
   fail(`sdk-compat-full-matrix.json: status must be passed, got ${sdk.status}`);
 }
-if (sdk.counts?.clientSdks !== 5 || sdk.counts?.serverHttpSdks !== 9 || sdk.counts?.canaries !== 1) {
-  fail("sdk-compat-full-matrix.json: expected 5 client SDKs, 9 server HTTP SDKs, and 1 canary");
+if (sdk.counts?.clientSdks !== 5 || sdk.counts?.serverHttpSdks !== 10 || sdk.counts?.canaries !== 1) {
+  fail("sdk-compat-full-matrix.json: expected 5 client SDKs, 10 server HTTP SDKs, and 1 canary");
 }
 if ((sdk.counts?.failed ?? 1) !== 0 || (sdk.counts?.planned ?? 1) !== 0) {
   fail("sdk-compat-full-matrix.json: all lanes must be executed and passed");

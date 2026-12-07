@@ -1,0 +1,195 @@
+---
+title: Laravel Go
+description: Use Sockudo from Laravel Go with native package registration, DI, Reverb-compatible broadcasting, channel auth, and capability tokens.
+icon: RadioTower
+---
+
+`sockudo-laravel-go` connects a [Laravel Go](https://github.com/laravel/go-framework)
+application to Sockudo. It builds on the official [Go server SDK](/docs/server-sdks/go) and provides:
+
+- A Laravel Go package (`laravel.Package`) registered via `Options.Packages`.
+- A `*sockudo.Manager` service in the container, accessible with `sockudo.From(ctx)`.
+- Native Laravel Go `*broadcast.Reverb` connection for Pusher-compatible publish/channel auth.
+- A publish-only `broadcast.Connection` adapter.
+- Channel/user auth helpers and webhook validation.
+- Protocol V2 capability token issuing and a `sockudo:check` command.
+
+## Install
+
+```bash title="Terminal"
+go get github.com/sockudo/sockudo/server-sdks/sockudo-laravel-go
+```
+
+## Register
+
+```go title="bootstrap/app.go"
+package bootstrap
+
+import (
+	sockudo "github.com/sockudo/sockudo/server-sdks/sockudo-laravel-go"
+	"go.laravel.com"
+)
+
+func Options() laravel.Options {
+	return laravel.Options{
+		Packages: []laravel.Package{sockudo.New()},
+	}
+}
+```
+
+## Configure
+
+```bash title=".env"
+SOCKUDO_APP_ID=app-id
+SOCKUDO_APP_KEY=app-key
+SOCKUDO_APP_SECRET=app-secret
+SOCKUDO_HOST=127.0.0.1
+SOCKUDO_PORT=6001
+SOCKUDO_SCHEME=http
+SOCKUDO_TIMEOUT=10
+SOCKUDO_CONNECTION=default
+```
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `SOCKUDO_APP_ID`, `SOCKUDO_APP_KEY`, `SOCKUDO_APP_SECRET` | — | Required. Keep the secret server-side. |
+| `SOCKUDO_HOST` | `127.0.0.1` | Sockudo HTTP API host. |
+| `SOCKUDO_PORT` | `6001`, or `443` for `https` | Sockudo HTTP API port. |
+| `SOCKUDO_SCHEME` | `http` | `http` or `https`. |
+| `SOCKUDO_TIMEOUT` | `10` | Seconds each API request may take. |
+| `SOCKUDO_CONNECTION` | `default` | Default connection name. |
+
+For multiple connections, pass `sockudo.WithConfig(...)` to `sockudo.New()`.
+
+## Publish events
+
+```go
+client := sockudo.From(ctx)
+err := client.Trigger(ctx, "orders", "order.updated", map[string]any{"id": 42})
+```
+
+Named connection:
+
+```go
+eu, err := sockudo.From(ctx).Connection("eu")
+if err != nil {
+	return err
+}
+_ = eu.Trigger(ctx, "orders", "order.updated", payload)
+```
+
+## Laravel Go broadcasting
+
+Sockudo is Pusher-protocol compatible. Use the native Reverb connection for Laravel Go broadcaster
+and channel-authorization integration:
+
+```go
+reverb, err := sockudo.From(ctx).Reverb() // *broadcast.Reverb
+_ = reverb
+```
+
+For publish-only integration, use the `broadcast.Connection` adapter:
+
+```go
+conn, err := sockudo.From(ctx).BroadcastConnection() // implements broadcast.Connection
+_ = conn
+```
+
+`BroadcastConnection` publishes to the named channels and forwards the event name and payload. When
+no channels are provided, `Publish` is a no-op.
+
+## Authenticate channels and users
+
+For private/presence channel auth endpoints (and user auth), use the SDK helpers:
+
+```go
+resp, err := sockudo.From(ctx).AuthorizePrivateChannel(params)
+resp, err := sockudo.From(ctx).AuthorizePresenceChannel(params, sdk.MemberData{UserID: "u1"})
+resp, err := sockudo.From(ctx).AuthenticateUser(params, map[string]any{"id": "u1"})
+```
+
+`params` contains the raw form-encoded Echo request body: `channel_name` and `socket_id` for
+channel auth, or only `socket_id` for user auth. For presence auth, the backend supplies the member
+identity through `sdk.MemberData`; Echo does not send `user_data`.
+
+Validate incoming Sockudo webhooks with:
+
+```go
+hook, err := sockudo.From(ctx).Webhook(r.Header, body)
+_ = hook
+```
+
+## Capability tokens (Protocol V2)
+
+Protocol V2 clients can authenticate the connection with one short-lived capability token instead of
+per-channel auth calls:
+
+```go
+token, err := sockudo.From(ctx).CapabilityToken(map[string][]string{
+	"private-orders.*": {"subscribe", "publish"},
+}, "user-1", time.Hour)
+```
+
+`CapabilityToken` returns an `IssuedToken` (`token`, `expiresAt`). Return it from an authenticated
+endpoint and point the client's `authUrl`/token flow at it. The token must include a client ID
+(`user-1` above); Sockudo rejects tokens without `x-sockudo-client-id`.
+
+For full control, build the token directly:
+
+```go
+token, err := sockudo.NewCapabilityToken(appKey, appSecret).
+	Allow("private-orders.*", "subscribe", "publish").
+	WithClientID("user-1").
+	WithTTL(time.Hour).
+	Issue()
+```
+
+Patterns and operations follow the
+[capability token rules](/docs/getting-started/authentication#protocol-v2-capability-tokens).
+
+## Connect Laravel Echo
+
+Use the Protocol V2 connector from `@sockudo/client` with Laravel Echo:
+
+```bash title="Terminal"
+npm install laravel-echo @sockudo/client
+```
+
+```ts title="resources/js/echo.ts"
+import Echo from "laravel-echo";
+import { SockudoConnector } from "@sockudo/client/echo";
+
+export const echo = new Echo({
+  broadcaster: SockudoConnector,
+  key: import.meta.env.VITE_SOCKUDO_APP_KEY,
+  wsHost: import.meta.env.VITE_SOCKUDO_HOST,
+  wsPort: Number(import.meta.env.VITE_SOCKUDO_PORT ?? 6001),
+  wssPort: Number(import.meta.env.VITE_SOCKUDO_PORT ?? 443),
+  forceTLS: (import.meta.env.VITE_SOCKUDO_SCHEME ?? "https") === "https",
+  connectionRecovery: true,
+});
+
+echo.private("orders.42").listen(".order.updated", (event, meta) => {
+  console.log(event.id, meta.serial);
+});
+```
+
+Private and presence channels still need a server auth endpoint unless you authenticate the
+connection with a capability token. The [Laravel guide](/docs/server-sdks/laravel#connect-laravel-echo)
+lists the V2 features the connector adds (recovery, rewind, filters, deltas, versioned messages).
+
+## Command
+
+```bash
+go run . artisan sockudo:check
+go run . artisan sockudo:check --config-only
+go run . artisan sockudo:check --connection=eu
+```
+
+## Next steps
+
+<Cards>
+  <Card title="Go server SDK" href="/docs/server-sdks/go" description="The HTTP SDK this package builds on." />
+  <Card title="Laravel" href="/docs/server-sdks/laravel" description="The PHP Laravel package and the Echo connector's V2 features." />
+  <Card title="Protocol V2" href="/docs/clients/protocol-v2" description="Recovery, rewind, filters, deltas, and versioned messages." />
+</Cards>
