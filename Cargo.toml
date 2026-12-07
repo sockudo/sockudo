@@ -131,7 +131,7 @@ oxidelta = "0.1.4"
 parking_lot = "0.13.0"
 papaya = "0.2.4"
 metrics = "0.24.6"
-metrics-exporter-prometheus = { version = "0.18.3", default-features = false }
+metrics-exporter-prometheus = { version = "0.19.0", default-features = false }
 metrics-exporter-tcp = "0.11.2"
 metrics-util = "0.20.4"
 opentelemetry = { version = "0.33.1", default-features = false, features = ["logs", "metrics", "trace"] }
