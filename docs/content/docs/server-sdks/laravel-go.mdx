@@ -108,8 +108,9 @@ resp, err := sockudo.From(ctx).AuthorizePresenceChannel(params, sdk.MemberData{U
 resp, err := sockudo.From(ctx).AuthenticateUser(params, map[string]any{"id": "u1"})
 ```
 
-`params` is the raw request body bytes from the Echo auth request (`channel_name` and `socket_id`,
-plus `user_data` for presence auth as expected by the underlying SDK).
+`params` contains the raw form-encoded Echo request body: `channel_name` and `socket_id` for
+channel auth, or only `socket_id` for user auth. For presence auth, the backend supplies the member
+identity through `sdk.MemberData`; Echo does not send `user_data`.
 
 Validate incoming Sockudo webhooks with:
 
