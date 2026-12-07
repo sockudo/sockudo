@@ -168,7 +168,7 @@ export const echo = new Echo({
   connectionRecovery: true,
 });
 
-echo.private("orders.42").listen("order.updated", (event, meta) => {
+echo.private("orders.42").listen(".order.updated", (event, meta) => {
   console.log(event.id, meta.serial);
 });
 ```
