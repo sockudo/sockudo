@@ -1,8 +1,8 @@
 ---
-import { Menu, Moon, Search, Sun } from '@lucide/astro';
+import { Coffee, Menu, Moon, Search, Sun } from '@lucide/astro';
 import Stars from './Stars.astro';
 import SocialIcon from './SocialIcon.astro';
-import { discordUrl, xUrl } from '@/lib/social';
+import { coffeeUrl, discordUrl, xUrl } from '@/lib/social';
 
 interface Props {
   solid?: boolean;
@@ -47,6 +47,9 @@ const links = [
       </a>
       <a class="icon-btn social-link" href={xUrl} target="_blank" rel="noreferrer" aria-label="Follow Sockudo on X">
         <SocialIcon name="x" />
+      </a>
+      <a class="coffee-link" href={coffeeUrl} target="_blank" rel="noreferrer" aria-label="Buy me a coffee">
+        <Coffee size={16} /><span>Buy me a coffee</span>
       </a>
       <Stars />
       <button class="icon-btn theme-toggle" type="button" aria-label="Toggle color theme" data-theme-toggle>

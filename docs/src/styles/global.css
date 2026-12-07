@@ -380,6 +380,42 @@ kbd {
   width: 18px;
   height: 18px;
 }
+.coffee-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 38px;
+  padding: 0 13px;
+  border-radius: 12px;
+  font-size: 0.84rem;
+  font-weight: 650;
+  white-space: nowrap;
+  color: #1a1300;
+  background: #ffdd00;
+  box-shadow: 0 6px 18px -8px rgb(255 200 0 / 0.8);
+  transition:
+    transform 0.2s var(--ease-spring),
+    background 0.2s,
+    box-shadow 0.2s;
+}
+.coffee-link:hover {
+  background: #ffe94d;
+  transform: translateY(-1px);
+  box-shadow: 0 10px 24px -8px rgb(255 200 0 / 0.9);
+}
+.coffee-link:active {
+  transform: scale(0.95);
+}
+@media (max-width: 1180px) {
+  .coffee-link {
+    width: 38px;
+    padding: 0;
+    justify-content: center;
+  }
+  .coffee-link span {
+    display: none;
+  }
+}
 .theme-toggle .sun {
   display: none;
 }
