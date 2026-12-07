@@ -1,7 +1,8 @@
 ---
-import { ArrowRight, Star } from '@lucide/astro';
+import { ArrowRight, Coffee, Heart, Star } from '@lucide/astro';
 import GithubIcon from '../GithubIcon.astro';
 import { getStars, repoUrl } from '@/lib/github';
+import { coffeeUrl } from '@/lib/social';
 
 const stars = await getStars();
 ---
@@ -21,6 +22,14 @@ const stars = await getStars();
       <a class="btn btn-primary" href="/docs/getting-started/installation">Get started <ArrowRight class="arrow" /></a>
       <a class="btn btn-glass" href="/docs">Browse the docs</a>
     </div>
+    <a class="coffee glass" href={coffeeUrl} target="_blank" rel="noreferrer">
+      <span class="coffee-cup" aria-hidden="true"><Coffee size={22} /><i></i><i></i><i></i></span>
+      <span class="coffee-text">
+        <strong>Sockudo is free, MIT-licensed and built in the open.</strong>
+        <span>If it saved you a Pusher bill, fuel the next release <Heart size={13} /></span>
+      </span>
+      <span class="coffee-btn">Buy me a coffee</span>
+    </a>
   </div>
 </section>
 
@@ -103,5 +112,120 @@ const stars = await getStars();
     justify-content: center;
     flex-wrap: wrap;
     gap: 12px;
+  }
+  .coffee {
+    display: flex;
+    align-items: center;
+    gap: 16px;
+    margin: 44px auto 0;
+    max-width: 620px;
+    padding: 14px 14px 14px 18px;
+    border-radius: 20px;
+    text-align: left;
+    border-color: rgb(255 221 0 / 0.22);
+    transition:
+      transform 0.3s var(--ease-spring),
+      box-shadow 0.3s,
+      border-color 0.2s;
+  }
+  .coffee:hover {
+    transform: translateY(-2px);
+    border-color: rgb(255 221 0 / 0.5);
+    box-shadow: 0 24px 60px -24px rgb(255 200 0 / 0.45);
+  }
+  .coffee-cup {
+    position: relative;
+    flex: none;
+    display: grid;
+    place-items: center;
+    width: 48px;
+    height: 48px;
+    border-radius: 14px;
+    color: #1a1300;
+    background: linear-gradient(135deg, #ffe45c, #ffc800);
+    box-shadow: 0 8px 24px -8px rgb(255 200 0 / 0.7);
+  }
+  .coffee-cup i {
+    position: absolute;
+    top: 3px;
+    width: 2px;
+    height: 7px;
+    border-radius: 2px;
+    background: rgb(255 255 255 / 0.7);
+    opacity: 0;
+    animation: steam 2.4s ease-out infinite;
+  }
+  .coffee-cup i:nth-of-type(1) {
+    left: 18px;
+  }
+  .coffee-cup i:nth-of-type(2) {
+    left: 23px;
+    animation-delay: 0.8s;
+  }
+  .coffee-cup i:nth-of-type(3) {
+    left: 28px;
+    animation-delay: 1.6s;
+  }
+  .coffee-text {
+    display: grid;
+    gap: 3px;
+    font-size: 0.86rem;
+    line-height: 1.4;
+    color: var(--fg-muted);
+  }
+  .coffee-text strong {
+    color: var(--fg);
+    font-weight: 600;
+  }
+  .coffee-text svg {
+    display: inline;
+    vertical-align: -2px;
+    color: #ff5c8a;
+    fill: #ff5c8a;
+  }
+  .coffee-btn {
+    flex: none;
+    margin-left: auto;
+    padding: 11px 16px;
+    border-radius: 12px;
+    font-weight: 650;
+    font-size: 0.9rem;
+    white-space: nowrap;
+    color: #1a1300;
+    background: #ffdd00;
+    transition: background 0.2s;
+  }
+  .coffee:hover .coffee-btn {
+    background: #ffe94d;
+  }
+  @keyframes steam {
+    0% {
+      transform: translateY(0);
+      opacity: 0;
+    }
+    30% {
+      opacity: 0.9;
+    }
+    100% {
+      transform: translateY(-14px);
+      opacity: 0;
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .coffee-cup i {
+      animation: none;
+    }
+  }
+  @media (max-width: 560px) {
+    .coffee {
+      flex-wrap: wrap;
+    }
+    .coffee-text {
+      flex: 1 1 200px;
+    }
+    .coffee-btn {
+      width: 100%;
+      text-align: center;
+    }
   }
 </style>
