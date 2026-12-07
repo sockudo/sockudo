@@ -8,6 +8,11 @@
 //! caller reconnects to it, and [`MasterChanges`] wakes long-lived listeners
 //! (Pub/Sub) so they can resubscribe.
 //!
+//! Standalone clients check the role of the server behind their cached
+//! connections instead. A failover that moves a DNS endpoint leaves open
+//! connections on the demoted primary; when one answers `ROLE` as a replica,
+//! the same reconnect and [`MasterChanges`] notification happen.
+//!
 //! Cluster connections do not retry initial node discovery on their own;
 //! use [`cluster_connect_with_retry`] at startup.
 
@@ -21,7 +26,7 @@ use redis::{
     ClientTlsConfig, ConnectionAddr, IntoConnectionInfo, RedisConnectionInfo, TlsCertificates,
     TlsMode,
 };
-use tokio::sync::watch;
+use tokio::sync::{Notify, watch};
 use tracing::{debug, info, warn};
 
 use crate::error::{Error, Result};
@@ -44,6 +49,20 @@ const SENTINEL_MASTER_CHECK_INTERVAL: Duration = Duration::from_secs(1);
 
 /// Upper bound on a single Sentinel primary lookup, including connecting.
 const SENTINEL_QUERY_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// How often a standalone client checks that its cached connections still
+/// reach a primary.
+const ROLE_CHECK_INTERVAL: Duration = Duration::from_secs(1);
+
+/// Upper bound on a single `ROLE` probe.
+const ROLE_QUERY_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// Minimum spacing between role checks requested by failed commands.
+const ROLE_WAKE_MIN_INTERVAL: Duration = Duration::from_millis(250);
+
+/// Upper bound on the delay between reconnects while the endpoint keeps
+/// answering as a replica (for example until DNS moves to the new primary).
+const REPLICA_RECONNECT_MAX_DELAY: Duration = Duration::from_secs(10);
 
 pub fn connection_manager_config() -> ConnectionManagerConfig {
     ConnectionManagerConfig::new()
@@ -79,8 +98,14 @@ struct Inner {
     health_connection: Mutex<Option<ConnectionManager>>,
     /// Primary the most recent Sentinel resolution returned.
     master_addr: Mutex<Option<MasterAddr>>,
-    /// Incremented each time the Sentinel primary moves.
+    /// Incremented each time the primary moves: a Sentinel promotion, or a
+    /// standalone connection found on a replica.
     master_changes: watch::Sender<u64>,
+    /// Wakes the standalone role watch ahead of its next poll.
+    role_check: Arc<Notify>,
+    /// When a `READONLY` reply last dropped the cached connections, so a burst
+    /// of failing commands reconnects at most once per [`ROLE_CHECK_INTERVAL`].
+    last_read_only_reset: Mutex<Option<tokio::time::Instant>>,
 }
 
 impl Inner {
@@ -88,6 +113,44 @@ impl Inner {
         *self.connection.lock() = None;
         *self.events_connection.lock() = None;
         *self.health_connection.lock() = None;
+    }
+
+    fn notify_primary_change(&self) {
+        self.master_changes
+            .send_modify(|generation| *generation = generation.wrapping_add(1));
+    }
+
+    /// Drops cached connections after one of them reached a replica and wakes
+    /// listeners, so every consumer reconnects through the configured endpoint.
+    fn replica_detected(&self) {
+        self.clear_slots();
+        self.notify_primary_change();
+    }
+
+    /// Drops the cached connections after a `READONLY` reply, unless that
+    /// already happened less than [`ROLE_CHECK_INTERVAL`] before `now`.
+    /// Returns whether it did.
+    fn reset_after_read_only(&self, now: tokio::time::Instant) -> bool {
+        // Held through the clear, so a concurrent caller that sees the cooldown
+        // can't fetch the rejected connection before it is dropped.
+        let mut last = self.last_read_only_reset.lock();
+        if last.is_some_and(|at| now.duration_since(at) < ROLE_CHECK_INTERVAL) {
+            return false;
+        }
+        *last = Some(now);
+        self.clear_slots();
+        true
+    }
+
+    fn cached_managers(&self) -> Vec<ConnectionManager> {
+        [
+            &self.connection,
+            &self.events_connection,
+            &self.health_connection,
+        ]
+        .into_iter()
+        .filter_map(|slot| slot.lock().clone())
+        .collect()
     }
 
     /// Records the primary Sentinel currently reports. When it differs from the
@@ -110,18 +173,18 @@ impl Inner {
             "redis sentinel primary changed, reconnecting"
         );
         self.clear_slots();
-        self.master_changes
-            .send_modify(|generation| *generation = generation.wrapping_add(1));
+        self.notify_primary_change();
         true
     }
 }
 
-/// Wakes a long-lived listener when the Sentinel primary moves.
+/// Wakes a long-lived listener when the primary moves: a Sentinel promotion,
+/// or a standalone endpoint whose connections reached a replica.
 pub struct MasterChanges(watch::Receiver<u64>);
 
 impl MasterChanges {
-    /// Resolves after the next primary change. Never resolves for standalone
-    /// clients, so it is safe to `select!` on unconditionally.
+    /// Resolves after the next primary change and stays pending until then,
+    /// so it is safe to `select!` on unconditionally.
     pub async fn changed(&mut self) {
         if self.0.changed().await.is_err() {
             std::future::pending::<()>().await;
@@ -216,12 +279,18 @@ impl RedisClient {
                 health_connection: Mutex::new(None),
                 master_addr: Mutex::new(None),
                 master_changes: watch::Sender::new(0),
+                role_check: Arc::new(Notify::new()),
+                last_read_only_reset: Mutex::new(None),
             }),
         };
         let _ = client.command_connection().await?;
         let _ = client.events_connection().await?;
-        if client.inner.sentinel_watch.is_some() {
-            spawn_master_watch(Arc::downgrade(&client.inner));
+        match &client.inner.source {
+            ClientSource::Sentinel(_) => spawn_master_watch(Arc::downgrade(&client.inner)),
+            ClientSource::Standalone(_) => spawn_role_watch(
+                Arc::downgrade(&client.inner),
+                client.inner.role_check.clone(),
+            ),
         }
         Ok(client)
     }
@@ -308,15 +377,44 @@ impl RedisClient {
         self.build_manager_with_config(manager_config).await
     }
 
-    /// Invalidates cached data-plane connections after a Sentinel failover.
+    /// Called after a failed command. A Sentinel client drops its cached
+    /// connections so the next caller re-resolves the primary. A standalone
+    /// client keeps them (the connection manager reconnects after I/O errors)
+    /// and checks their role right away instead of at the next poll: a
+    /// `READONLY` reply means a connection reached a replica, typically a
+    /// primary demoted by failover, and is then rebuilt.
     pub fn invalidate(&self) {
-        if matches!(self.inner.source, ClientSource::Sentinel(_)) {
-            self.inner.clear_slots();
+        match self.inner.source {
+            ClientSource::Sentinel(_) => self.inner.clear_slots(),
+            ClientSource::Standalone(_) => self.inner.role_check.notify_one(),
         }
     }
 
-    /// Subscribes to Sentinel primary changes. Long-lived connections that are
-    /// not rebuilt per call, such as Pub/Sub, should reconnect when it fires.
+    /// Like [`invalidate`](Self::invalidate), for a caller that has the
+    /// command error. A Sentinel client drops its cached connections on every
+    /// error, as `invalidate` does, because each rebuild re-resolves the
+    /// primary. For a standalone client, `READONLY` means the connection
+    /// reached a replica, so the cached connections are dropped right away
+    /// without waiting for the role check to confirm it (it may be unable to,
+    /// for example when `ROLE` is denied by ACLs). A rebuild there goes through
+    /// the same endpoint, which can still lead to the replica, so this happens
+    /// at most once per second.
+    pub fn invalidate_for(&self, error: &redis::RedisError) {
+        match self.inner.source {
+            ClientSource::Sentinel(_) => self.inner.clear_slots(),
+            ClientSource::Standalone(_) => {
+                if is_read_only(error) {
+                    self.inner
+                        .reset_after_read_only(tokio::time::Instant::now());
+                }
+                self.inner.role_check.notify_one();
+            }
+        }
+    }
+
+    /// Subscribes to primary changes: Sentinel promotions, and standalone
+    /// connections found on a replica. Long-lived connections that are not
+    /// rebuilt per call, such as Pub/Sub, should reconnect when it fires.
     #[must_use]
     pub fn master_changes(&self) -> MasterChanges {
         MasterChanges(self.inner.master_changes.subscribe())
@@ -555,6 +653,215 @@ fn spawn_master_watch(inner: Weak<Inner>) {
     });
 }
 
+/// Whether a command failed with `READONLY`: it reached a replica, such as a
+/// primary demoted by failover.
+#[must_use]
+pub fn is_read_only(error: &redis::RedisError) -> bool {
+    error.kind() == redis::ErrorKind::Server(redis::ServerErrorKind::ReadOnly)
+}
+
+/// Replication role a server reports in its `ROLE` reply.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ServerRole {
+    Primary,
+    Replica,
+    /// A Sentinel, or a role this client does not know.
+    Other,
+}
+
+fn parse_role(reply: &redis::Value) -> Option<ServerRole> {
+    let redis::Value::Array(items) = reply else {
+        return None;
+    };
+    let role = match items.first()? {
+        redis::Value::BulkString(bytes) => std::str::from_utf8(bytes).ok()?,
+        redis::Value::SimpleString(text) => text.as_str(),
+        _ => return None,
+    };
+    Some(match role {
+        "master" | "primary" => ServerRole::Primary,
+        "slave" | "replica" => ServerRole::Replica,
+        _ => ServerRole::Other,
+    })
+}
+
+enum RoleProbe {
+    Primary,
+    Replica,
+    /// No usable answer this time, with a bounded cause for logs: `timeout`,
+    /// `error` (I/O or transient server error), or `unexpected reply`.
+    Unknown(&'static str),
+    /// The server or a proxy in front of it does not offer `ROLE` to this
+    /// client, so asking again will not help. Holds a bounded reason for logs.
+    Unsupported(&'static str),
+}
+
+/// Why `ROLE` can never succeed for this client, if the error says so. Other
+/// `ERR` replies, such as a proxy reporting its upstream as unavailable during
+/// the failover itself, are transient.
+fn role_unsupported_reason(error: &redis::RedisError) -> Option<&'static str> {
+    match error.kind() {
+        redis::ErrorKind::Server(redis::ServerErrorKind::NoPerm) => Some("permission denied"),
+        redis::ErrorKind::Server(redis::ServerErrorKind::ResponseError) => {
+            let message = error.to_string().to_ascii_lowercase();
+            (message.contains("unknown command") || message.contains("unsupported command"))
+                .then_some("unknown command")
+        }
+        _ => None,
+    }
+}
+
+async fn probe_role(mut connection: ConnectionManager) -> RoleProbe {
+    let reply = tokio::time::timeout(
+        ROLE_QUERY_TIMEOUT,
+        redis::cmd("ROLE").query_async::<redis::Value>(&mut connection),
+    )
+    .await;
+    match reply {
+        Ok(Ok(reply)) => match parse_role(&reply) {
+            Some(ServerRole::Primary) => RoleProbe::Primary,
+            Some(ServerRole::Replica) => RoleProbe::Replica,
+            Some(ServerRole::Other) | None => RoleProbe::Unknown("unexpected reply"),
+        },
+        // The connection manager reconnects after I/O errors on its own.
+        Ok(Err(error)) => role_unsupported_reason(&error)
+            .map_or(RoleProbe::Unknown("error"), RoleProbe::Unsupported),
+        Err(_) => RoleProbe::Unknown("timeout"),
+    }
+}
+
+/// Standalone counterpart of [`spawn_master_watch`]. A failover that moves a
+/// DNS endpoint (for example a managed primary endpoint) can leave open
+/// connections on the demoted primary. Writes there fail with `READONLY`, and
+/// `PUBLISH` still succeeds but reaches only that server's own subscribers, so
+/// nothing drops the connection. Every interval, or when
+/// [`RedisClient::invalidate`] asks (at most every [`ROLE_WAKE_MIN_INTERVAL`]),
+/// sends `ROLE` on each cached connection.
+///
+/// When one answers as a replica, drops them all and notifies listeners, so new
+/// connections go through the endpoint again; while the endpoint keeps
+/// answering as a replica, reconnects back off up to
+/// [`REPLICA_RECONNECT_MAX_DELAY`]. A listener that resubscribed during that
+/// time may still sit on the replica, so listeners are notified once more when
+/// the endpoint answers as a primary again. Stops when every [`RedisClient`]
+/// handle is dropped (only a [`Weak`] reference is held) or the server rejects
+/// `ROLE`.
+fn spawn_role_watch(inner: Weak<Inner>, wake: Arc<Notify>) {
+    tokio::spawn(async move {
+        let mut ticker = tokio::time::interval(ROLE_CHECK_INTERVAL);
+        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        ticker.tick().await;
+        let mut on_replica = false;
+        let mut degraded = false;
+        let mut reconnect_delay = ROLE_CHECK_INTERVAL;
+        let mut next_reconnect = tokio::time::Instant::now();
+        let mut last_sweep = tokio::time::Instant::now();
+
+        loop {
+            tokio::select! {
+                _ = ticker.tick() => {}
+                () = wake.notified() => {
+                    // A burst of failed commands must not become a burst of probes.
+                    tokio::time::sleep_until(last_sweep + ROLE_WAKE_MIN_INTERVAL).await;
+                }
+            }
+            let Some((managers, open_failure)) = sweep_targets(&inner, on_replica).await else {
+                break;
+            };
+            let probed = !managers.is_empty();
+            let mut primary = false;
+            let mut replica = false;
+            let mut no_answer = open_failure;
+            for manager in managers {
+                match probe_role(manager).await {
+                    RoleProbe::Primary => primary = true,
+                    RoleProbe::Replica => {
+                        replica = true;
+                        break;
+                    }
+                    RoleProbe::Unknown(cause) => no_answer = Some(cause),
+                    RoleProbe::Unsupported(reason) => {
+                        warn!(
+                            reason,
+                            "redis role unavailable, standalone replica detection disabled"
+                        );
+                        return;
+                    }
+                }
+            }
+            last_sweep = tokio::time::Instant::now();
+            let Some(inner) = inner.upgrade() else {
+                break;
+            };
+
+            // A connection whose role is unknown may be the one that reached the
+            // replica, so a sweep only counts as healthy when every probe answered.
+            match no_answer {
+                Some(cause) if !replica && !degraded => {
+                    warn!(
+                        cause,
+                        "redis role check got no answer, replica detection degraded"
+                    );
+                    degraded = true;
+                }
+                None if probed && degraded => {
+                    info!("redis role check recovered");
+                    degraded = false;
+                }
+                _ => {}
+            }
+
+            if replica {
+                let now = tokio::time::Instant::now();
+                if now < next_reconnect {
+                    continue;
+                }
+                if on_replica {
+                    debug!(
+                        retry_in_ms = reconnect_delay.as_millis() as u64,
+                        "redis endpoint still answers as a replica, reconnecting"
+                    );
+                } else {
+                    warn!("redis connection reached a replica, reconnecting to the primary");
+                    on_replica = true;
+                }
+                inner.replica_detected();
+                next_reconnect = now + reconnect_delay;
+                reconnect_delay = (reconnect_delay * 2).min(REPLICA_RECONNECT_MAX_DELAY);
+            } else if primary && no_answer.is_none() && on_replica {
+                info!("redis endpoint answers as a primary again, resubscribing");
+                inner.notify_primary_change();
+                on_replica = false;
+                reconnect_delay = ROLE_CHECK_INTERVAL;
+                next_reconnect = tokio::time::Instant::now();
+            }
+        }
+        debug!("redis role watch stopped");
+    });
+}
+
+/// Connections the role watch probes this round, or `None` once every
+/// [`RedisClient`] handle is gone. After a replica was detected the cache may
+/// stay empty, for example on a node that only listens on Pub/Sub, so the
+/// watch then opens the health connection itself to see when the endpoint
+/// answers as a primary again; the second value says why that failed.
+async fn sweep_targets(
+    inner: &Weak<Inner>,
+    on_replica: bool,
+) -> Option<(Vec<ConnectionManager>, Option<&'static str>)> {
+    let inner = inner.upgrade()?;
+    let managers = inner.cached_managers();
+    if !managers.is_empty() || !on_replica {
+        return Some((managers, None));
+    }
+    let client = RedisClient { inner };
+    match tokio::time::timeout(ROLE_QUERY_TIMEOUT, client.health_connection()).await {
+        Ok(Ok(manager)) => Some((vec![manager], None)),
+        Ok(Err(_)) => Some((Vec::new(), Some("connect failed"))),
+        Err(_) => Some((Vec::new(), Some("connect timeout"))),
+    }
+}
+
 /// Asks the configured Sentinels, starting with the last one that answered,
 /// for the primary address. Rotates to the next Sentinel on any failure.
 async fn query_master_addr(
@@ -740,7 +1047,225 @@ mod tests {
             health_connection: Mutex::new(None),
             master_addr: Mutex::new(None),
             master_changes: watch::Sender::new(0),
+            role_check: Arc::new(Notify::new()),
+            last_read_only_reset: Mutex::new(None),
         }
+    }
+
+    #[test]
+    fn parse_role_reads_primary_and_replica_replies() {
+        let bulk = |role: &str| {
+            redis::Value::Array(vec![
+                redis::Value::BulkString(role.as_bytes().to_vec()),
+                redis::Value::Int(0),
+            ])
+        };
+        assert_eq!(parse_role(&bulk("master")), Some(ServerRole::Primary));
+        assert_eq!(parse_role(&bulk("slave")), Some(ServerRole::Replica));
+        assert_eq!(parse_role(&bulk("sentinel")), Some(ServerRole::Other));
+        assert_eq!(
+            parse_role(&redis::Value::Array(vec![redis::Value::SimpleString(
+                "replica".to_string()
+            )])),
+            Some(ServerRole::Replica)
+        );
+        assert_eq!(parse_role(&redis::Value::Array(vec![])), None);
+        assert_eq!(parse_role(&redis::Value::Okay), None);
+    }
+
+    #[test]
+    fn is_read_only_matches_only_readonly_replies() {
+        let read_only = redis::RedisError::from((
+            redis::ErrorKind::Server(redis::ServerErrorKind::ReadOnly),
+            "You can't write against a read only replica.",
+        ));
+        assert!(is_read_only(&read_only));
+
+        let response = redis::RedisError::from((
+            redis::ErrorKind::Server(redis::ServerErrorKind::ResponseError),
+            "unknown command",
+        ));
+        assert!(!is_read_only(&response));
+        let dropped =
+            redis::RedisError::from(std::io::Error::from(std::io::ErrorKind::ConnectionReset));
+        assert!(!is_read_only(&dropped));
+    }
+
+    #[test]
+    fn role_check_stops_only_when_role_can_never_succeed() {
+        let error = |kind, detail: &'static str| {
+            redis::RedisError::from((redis::ErrorKind::Server(kind), detail))
+        };
+        assert_eq!(
+            role_unsupported_reason(&error(
+                redis::ServerErrorKind::ResponseError,
+                "unknown command 'ROLE', with args beginning with: "
+            )),
+            Some("unknown command")
+        );
+        assert_eq!(
+            role_unsupported_reason(&error(
+                redis::ServerErrorKind::NoPerm,
+                "this user has no permissions to run the 'role' command"
+            )),
+            Some("permission denied")
+        );
+        // A proxy can answer ERR while its upstream fails over: keep probing.
+        assert_eq!(
+            role_unsupported_reason(&error(
+                redis::ServerErrorKind::ResponseError,
+                "upstream unavailable"
+            )),
+            None
+        );
+        assert_eq!(
+            role_unsupported_reason(&error(redis::ServerErrorKind::BusyLoading, "loading")),
+            None
+        );
+    }
+
+    #[tokio::test]
+    async fn replica_detection_wakes_listeners() {
+        let inner = offline_inner();
+        let mut changes = MasterChanges(inner.master_changes.subscribe());
+
+        inner.replica_detected();
+        assert_eq!(*inner.master_changes.borrow(), 1);
+        tokio::time::timeout(Duration::from_secs(1), changes.changed())
+            .await
+            .expect("listeners resubscribe after a replica is detected");
+        assert!(inner.cached_managers().is_empty());
+    }
+
+    #[tokio::test]
+    async fn invalidate_wakes_the_role_check_only_for_standalone_clients() {
+        let standalone = RedisClient {
+            inner: Arc::new(offline_inner()),
+        };
+        standalone.invalidate();
+        tokio::time::timeout(
+            Duration::from_millis(50),
+            standalone.inner.role_check.notified(),
+        )
+        .await
+        .expect("a failed command asks for an immediate role check");
+
+        let read_only = redis::RedisError::from((
+            redis::ErrorKind::Server(redis::ServerErrorKind::ReadOnly),
+            "You can't write against a read only replica.",
+        ));
+        standalone.invalidate_for(&read_only);
+        assert!(standalone.inner.last_read_only_reset.lock().is_some());
+        tokio::time::timeout(
+            Duration::from_millis(50),
+            standalone.inner.role_check.notified(),
+        )
+        .await
+        .expect("a READONLY reply asks for an immediate role check");
+
+        let mut sentinel_inner = offline_inner();
+        sentinel_inner.source = ClientSource::Sentinel(tokio::sync::Mutex::new(
+            build_sentinel_client(&spec()).await.unwrap(),
+        ));
+        let sentinel = RedisClient {
+            inner: Arc::new(sentinel_inner),
+        };
+        sentinel.invalidate();
+        assert!(
+            tokio::time::timeout(
+                Duration::from_millis(50),
+                sentinel.inner.role_check.notified()
+            )
+            .await
+            .is_err()
+        );
+    }
+
+    /// Fills every connection slot with a lazy manager, which never connects.
+    fn fill_slots(inner: &Inner) {
+        for slot in [
+            &inner.connection,
+            &inner.events_connection,
+            &inner.health_connection,
+        ] {
+            let client = redis::Client::open("redis://127.0.0.1:1/").expect("client metadata");
+            *slot.lock() = Some(
+                ConnectionManager::new_lazy_with_config(client, connection_manager_config())
+                    .expect("lazy connection manager"),
+            );
+        }
+    }
+
+    fn read_only_error() -> redis::RedisError {
+        redis::RedisError::from((
+            redis::ErrorKind::Server(redis::ServerErrorKind::ReadOnly),
+            "You can't write against a read only replica.",
+        ))
+    }
+
+    #[tokio::test]
+    async fn read_only_resets_cached_connections_at_most_once_per_second() {
+        let inner = offline_inner();
+        let start = tokio::time::Instant::now();
+
+        fill_slots(&inner);
+        assert!(inner.reset_after_read_only(start));
+        assert!(inner.cached_managers().is_empty());
+
+        // Late errors from the old connections keep their replacements.
+        fill_slots(&inner);
+        assert!(!inner.reset_after_read_only(start + Duration::from_millis(999)));
+        assert_eq!(inner.cached_managers().len(), 3);
+
+        assert!(inner.reset_after_read_only(start + ROLE_CHECK_INTERVAL));
+        assert!(inner.cached_managers().is_empty());
+    }
+
+    #[tokio::test]
+    async fn invalidate_for_resets_standalone_connections_only_on_read_only() {
+        let client = RedisClient {
+            inner: Arc::new(offline_inner()),
+        };
+        fill_slots(&client.inner);
+
+        // The connection manager reconnects after I/O errors on its own, so a
+        // standalone cache survives them (checked before any READONLY cooldown).
+        let dropped =
+            redis::RedisError::from(std::io::Error::from(std::io::ErrorKind::ConnectionReset));
+        client.invalidate_for(&dropped);
+        assert_eq!(client.inner.cached_managers().len(), 3);
+
+        client.invalidate_for(&read_only_error());
+        assert!(
+            client.inner.cached_managers().is_empty(),
+            "READONLY drops every cached connection"
+        );
+    }
+
+    #[tokio::test]
+    async fn invalidate_for_resets_sentinel_connections_on_every_error() {
+        let mut inner = offline_inner();
+        inner.source = ClientSource::Sentinel(tokio::sync::Mutex::new(
+            build_sentinel_client(&spec()).await.unwrap(),
+        ));
+        let client = RedisClient {
+            inner: Arc::new(inner),
+        };
+
+        // Each rebuild re-resolves the primary through Sentinel, so READONLY
+        // replies in a row each drop the cache, without the standalone cooldown.
+        for _ in 0..2 {
+            fill_slots(&client.inner);
+            client.invalidate_for(&read_only_error());
+            assert!(client.inner.cached_managers().is_empty());
+        }
+        assert!(client.inner.last_read_only_reset.lock().is_none());
+
+        fill_slots(&client.inner);
+        let dropped =
+            redis::RedisError::from(std::io::Error::from(std::io::ErrorKind::ConnectionReset));
+        client.invalidate_for(&dropped);
+        assert!(client.inner.cached_managers().is_empty());
     }
 
     #[tokio::test]
