@@ -783,7 +783,7 @@ fn spawn_role_watch(inner: Weak<Inner>, wake: Arc<Notify>) {
                     RoleProbe::Unsupported(reason) => {
                         warn!(
                             reason,
-                            "redis ROLE unavailable, standalone replica detection disabled"
+                            "redis role unavailable, standalone replica detection disabled"
                         );
                         return;
                     }
