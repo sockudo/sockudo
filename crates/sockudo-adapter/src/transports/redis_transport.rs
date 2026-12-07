@@ -296,9 +296,11 @@ impl HorizontalTransport for RedisTransport {
             const MAX_RETRY_DELAY: u64 = PUBSUB_MAX_RETRY_DELAY_MS;
             // Whether a subscription was established and has since been lost.
             let mut subscription_lost = false;
-            // Fires when the Sentinel primary moves. A subscription on the old
-            // primary can stay silently open (its host may vanish without a TCP
-            // reset), so the listener resubscribes instead of waiting on it.
+            // Fires when the Sentinel primary moves, or when a standalone client
+            // finds its connections on a replica (a demoted primary behind a DNS
+            // endpoint). A subscription on the old primary can stay silently open
+            // (its host may vanish without a TCP reset), so the listener
+            // resubscribes instead of waiting on it.
             let mut master_changes = sub_client.master_changes();
 
             loop {
@@ -496,10 +498,17 @@ impl HorizontalTransport for RedisTransport {
                     if let Some(metrics) = metrics.get() {
                         metrics.mark_horizontal_transport_reconnection("redis");
                     }
-                    info!(
-                        adapter = "redis",
-                        "redis sentinel primary changed, resubscribing"
-                    );
+                    if sub_client.is_sentinel() {
+                        info!(
+                            adapter = "redis",
+                            "redis sentinel primary changed, resubscribing"
+                        );
+                    } else {
+                        info!(
+                            adapter = "redis",
+                            "redis endpoint primary changed, resubscribing"
+                        );
+                    }
                 } else if let Some(failure) = probe_failure {
                     if let Some(metrics) = metrics.get() {
                         metrics.mark_horizontal_transport_reconnection("redis");
