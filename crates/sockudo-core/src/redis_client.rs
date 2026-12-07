@@ -391,19 +391,24 @@ impl RedisClient {
     }
 
     /// Like [`invalidate`](Self::invalidate), for a caller that has the
-    /// command error. `READONLY` means the connection reached a replica, so the
-    /// cached connections are dropped right away, at most once per second, for
-    /// standalone clients too and without waiting for the role check to confirm
-    /// it (it may be unable to, for example when `ROLE` is denied by ACLs).
+    /// command error. A Sentinel client drops its cached connections on every
+    /// error, as `invalidate` does, because each rebuild re-resolves the
+    /// primary. For a standalone client, `READONLY` means the connection
+    /// reached a replica, so the cached connections are dropped right away
+    /// without waiting for the role check to confirm it (it may be unable to,
+    /// for example when `ROLE` is denied by ACLs). A rebuild there goes through
+    /// the same endpoint, which can still lead to the replica, so this happens
+    /// at most once per second.
     pub fn invalidate_for(&self, error: &redis::RedisError) {
-        if !is_read_only(error) {
-            self.invalidate();
-            return;
-        }
-        self.inner
-            .reset_after_read_only(tokio::time::Instant::now());
-        if matches!(self.inner.source, ClientSource::Standalone(_)) {
-            self.inner.role_check.notify_one();
+        match self.inner.source {
+            ClientSource::Sentinel(_) => self.inner.clear_slots(),
+            ClientSource::Standalone(_) => {
+                if is_read_only(error) {
+                    self.inner
+                        .reset_after_read_only(tokio::time::Instant::now());
+                }
+                self.inner.role_check.notify_one();
+            }
         }
     }
 
@@ -1235,6 +1240,32 @@ mod tests {
             client.inner.cached_managers().is_empty(),
             "READONLY drops every cached connection"
         );
+    }
+
+    #[tokio::test]
+    async fn invalidate_for_resets_sentinel_connections_on_every_error() {
+        let mut inner = offline_inner();
+        inner.source = ClientSource::Sentinel(tokio::sync::Mutex::new(
+            build_sentinel_client(&spec()).await.unwrap(),
+        ));
+        let client = RedisClient {
+            inner: Arc::new(inner),
+        };
+
+        // Each rebuild re-resolves the primary through Sentinel, so READONLY
+        // replies in a row each drop the cache, without the standalone cooldown.
+        for _ in 0..2 {
+            fill_slots(&client.inner);
+            client.invalidate_for(&read_only_error());
+            assert!(client.inner.cached_managers().is_empty());
+        }
+        assert!(client.inner.last_read_only_reset.lock().is_none());
+
+        fill_slots(&client.inner);
+        let dropped =
+            redis::RedisError::from(std::io::Error::from(std::io::ErrorKind::ConnectionReset));
+        client.invalidate_for(&dropped);
+        assert!(client.inner.cached_managers().is_empty());
     }
 
     #[tokio::test]

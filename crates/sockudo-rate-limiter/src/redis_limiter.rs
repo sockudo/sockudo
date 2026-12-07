@@ -156,16 +156,20 @@ impl RedisRateLimiter {
                     })
             }
             Err(error) => {
-                // READONLY: the cached connection reached a replica, such as a primary
-                // demoted by failover. The client replaces it with its reconnect backoff
-                // rather than one reconnect per rate-limit check.
-                if is_read_only(&error) {
-                    self.client.invalidate_for(&error);
-                }
+                self.replace_read_only_connection(&error);
                 Err(Error::Redis(format!(
                     "redis sliding-window command failed: {error}"
                 )))
             }
+        }
+    }
+
+    /// READONLY: the cached connection reached a replica, such as a primary
+    /// demoted by failover. The client replaces it; a standalone client does so
+    /// at most once per second rather than once per rate-limit check.
+    fn replace_read_only_connection(&self, error: &redis::RedisError) {
+        if is_read_only(error) {
+            self.client.invalidate_for(error);
         }
     }
 }
@@ -195,10 +199,10 @@ impl RateLimiter for RedisRateLimiter {
         let redis_key = self.get_key(key);
         let mut conn = self.client.command_connection().await?;
 
-        let _: () = conn
-            .del(&redis_key)
-            .await
-            .map_err(|e| Error::Redis(format!("Failed to delete Redis key: {e}")))?;
+        let _: () = conn.del(&redis_key).await.map_err(|e| {
+            self.replace_read_only_connection(&e);
+            Error::Redis(format!("Failed to delete Redis key: {e}"))
+        })?;
 
         Ok(())
     }
