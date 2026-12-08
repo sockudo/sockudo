@@ -94,16 +94,21 @@ ENV CARGO_PROFILE_RELEASE_LTO=${CARGO_PROFILE_RELEASE_LTO}
 ENV CARGO_PROFILE_RELEASE_CODEGEN_UNITS=${CARGO_PROFILE_RELEASE_CODEGEN_UNITS}
 ENV CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS}
 
-# Set jemalloc's page size to 4KB (use 16 for 64KB-page hosts)
-ARG JEMALLOC_SYS_WITH_LG_PAGE=12
-ENV JEMALLOC_SYS_WITH_LG_PAGE=${JEMALLOC_SYS_WITH_LG_PAGE}
+# jemalloc fixes its page size at compile time and refuses to start on a kernel
+# with larger pages. x86_64 kernels use 4 KiB pages (2^12). arm64 kernels use
+# 4 KiB, 16 KiB (Raspberry Pi 5, Asahi Linux) or 64 KiB pages, and 2^16 runs on
+# all three, as rustc's own aarch64 jemalloc does. The build argument still
+# forces a value.
+ARG TARGETARCH
+ARG JEMALLOC_SYS_WITH_LG_PAGE
+RUN echo "${JEMALLOC_SYS_WITH_LG_PAGE:-$([ "$TARGETARCH" = arm64 ] && echo 16 || echo 12)}" > /tmp/jemalloc-lg-page
 
 # Build dependencies only (this layer is cached unless Cargo.toml files change).
 # The stub sources use none of the server's dependencies, so silence the
 # unused-dependency lint for this layer only; the real build below copies the
 # pristine crates/ back over and keeps the lint enabled.
 RUN printf '\n[lints.cargo]\nunused_dependencies = "allow"\n' >> crates/sockudo-server/Cargo.toml
-RUN cargo build -p sockudo --release --features "${SOCKUDO_FEATURES}"
+RUN JEMALLOC_SYS_WITH_LG_PAGE="$(cat /tmp/jemalloc-lg-page)" cargo build -p sockudo --release --features "${SOCKUDO_FEATURES}"
 # Clean up dummy sources but keep compiled deps
 RUN for dir in protocol filter core app cache queue rate-limiter metrics webhook delta push ai-transport ably-compat adapter mcp server simulator; do \
         rm -rf crates/sockudo-$dir/src; \
@@ -123,7 +128,7 @@ COPY crates/ ./crates/
 RUN find crates -name '*.rs' -exec touch {} +
 
 # Build the real binary
-RUN cargo build -p sockudo --release --features "${SOCKUDO_FEATURES}"
+RUN JEMALLOC_SYS_WITH_LG_PAGE="$(cat /tmp/jemalloc-lg-page)" cargo build -p sockudo --release --features "${SOCKUDO_FEATURES}"
 
 # Strip the binary to reduce size
 RUN strip target/release/sockudo
