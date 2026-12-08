@@ -49,6 +49,9 @@ jobs:
       CARGO_PROFILE_RELEASE_LTO: thin
       CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "8"
       CARGO_BUILD_JOBS: "2"
+      # jemalloc fixes its page size at compile time. 2^16 also runs on the
+      # 16 KiB and 64 KiB page kernels of arm64; see the Dockerfile.
+      JEMALLOC_SYS_WITH_LG_PAGE: ${{ startsWith(inputs.target_triple, 'aarch64') && '16' || '12' }}
 
     steps:
       - name: Checkout repository
@@ -93,6 +96,7 @@ jobs:
             -e CARGO_PROFILE_RELEASE_LTO \
             -e CARGO_PROFILE_RELEASE_CODEGEN_UNITS \
             -e CARGO_BUILD_JOBS \
+            -e JEMALLOC_SYS_WITH_LG_PAGE \
             -v "$PWD":/src \
             -v "$HOME/.cargo/registry":/root/.cargo/registry \
             -v "$HOME/.cargo/git":/root/.cargo/git \
