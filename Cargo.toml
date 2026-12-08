@@ -130,7 +130,7 @@ num_cpus = "1.17.0"
 oxidelta = "0.1.4"
 parking_lot = "0.13.0"
 papaya = "0.2.4"
-metrics = "0.24.6"
+metrics = "0.25.1"
 metrics-exporter-prometheus = { version = "0.18.3", default-features = false }
 metrics-exporter-tcp = "0.11.2"
 metrics-util = "0.20.4"

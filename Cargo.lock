@@ -4287,6 +4287,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "metrics"
+version = "0.25.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "eb1b882a87a42420c952fbb7173ff4fa5d380b51eb26c95bf77435811201db7a"
+dependencies = [
+ "portable-atomic",
+ "rapidhash",
+]
+
+[[package]]
 name = "metrics-exporter-prometheus"
 version = "0.18.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4295,7 +4305,7 @@ dependencies = [
  "base64 0.22.1",
  "evmap",
  "indexmap 2.14.2",
- "metrics",
+ "metrics 0.24.6",
  "metrics-util",
  "quanta 0.12.6",
  "thiserror",
@@ -4309,7 +4319,7 @@ checksum = "50825597f119340818c4f3c9ab3804c21794118d2542bece331ecff3634de9ff"
 dependencies = [
  "bytes",
  "crossbeam-channel",
- "metrics",
+ "metrics 0.24.6",
  "mio",
  "prost 0.14.6",
  "prost-build 0.14.4",
@@ -4328,7 +4338,7 @@ dependencies = [
  "crossbeam-utils",
  "hashbrown 0.16.1",
  "indexmap 2.14.2",
- "metrics",
+ "metrics 0.24.6",
  "ordered-float 5.5.0",
  "quanta 0.12.6",
  "radix_trie",
@@ -7226,7 +7236,7 @@ dependencies = [
  "hyper-util",
  "jsonwebtoken 12.0.0",
  "md5",
- "metrics",
+ "metrics 0.25.1",
  "num_cpus",
  "opentelemetry",
  "opentelemetry-appender-tracing",
@@ -7453,7 +7463,7 @@ dependencies = [
  "jsonwebtoken 12.0.0",
  "md5",
  "memchr",
- "metrics",
+ "metrics 0.25.1",
  "papaya",
  "parking_lot 0.13.0",
  "rand 0.10.4",
@@ -7546,7 +7556,7 @@ dependencies = [
  "async-trait",
  "chrono",
  "libc",
- "metrics",
+ "metrics 0.25.1",
  "metrics-exporter-prometheus",
  "metrics-exporter-tcp",
  "metrics-util",
@@ -7589,7 +7599,7 @@ dependencies = [
  "hmac 0.13.0",
  "httpdate",
  "jsonwebtoken 12.0.0",
- "metrics",
+ "metrics 0.25.1",
  "opentelemetry",
  "p256",
  "rand 0.10.4",
@@ -7628,7 +7638,7 @@ dependencies = [
  "google-cloud-pubsub",
  "iggy",
  "lapin",
- "metrics",
+ "metrics 0.25.1",
  "parking_lot 0.13.0",
  "pulsar",
  "rdkafka",
