@@ -149,6 +149,13 @@ impl RedisClusterCoordinator {
             self.prefix, app_id, channel, conflation_key
         )
     }
+
+    fn invalidate_and_wrap_write_error(&self, context: &str, error: redis::RedisError) -> Error {
+        if let Some(client) = &self.client {
+            client.invalidate_if_read_only(&error);
+        }
+        Error::Redis(format!("{context}: {error}"))
+    }
 }
 
 #[async_trait]
@@ -170,14 +177,14 @@ impl ClusterCoordinator for RedisClusterCoordinator {
         let count: u32 = conn
             .incr(&key, 1)
             .await
-            .map_err(|e| Error::Redis(format!("Failed to increment counter: {}", e)))?;
+            .map_err(|e| self.invalidate_and_wrap_write_error("Failed to increment counter", e))?;
 
         // Set TTL on first increment
         if count == 1 {
             let _: () = conn
                 .expire(&key, self.ttl_seconds as i64)
                 .await
-                .map_err(|e| Error::Redis(format!("Failed to set TTL: {}", e)))?;
+                .map_err(|e| self.invalidate_and_wrap_write_error("Failed to set TTL", e))?;
         }
 
         let should_send_full = count >= interval;
@@ -195,12 +202,12 @@ impl ClusterCoordinator for RedisClusterCoordinator {
             let _: () = conn
                 .set(&key, 0)
                 .await
-                .map_err(|e| Error::Redis(format!("Failed to reset counter: {}", e)))?;
+                .map_err(|e| self.invalidate_and_wrap_write_error("Failed to reset counter", e))?;
 
             let _: () = conn
                 .expire(&key, self.ttl_seconds as i64)
                 .await
-                .map_err(|e| Error::Redis(format!("Failed to refresh TTL: {}", e)))?;
+                .map_err(|e| self.invalidate_and_wrap_write_error("Failed to refresh TTL", e))?;
 
             Ok((true, interval))
         } else {
@@ -223,7 +230,7 @@ impl ClusterCoordinator for RedisClusterCoordinator {
         let _: () = conn
             .del(&key)
             .await
-            .map_err(|e| Error::Redis(format!("Failed to delete counter: {}", e)))?;
+            .map_err(|e| self.invalidate_and_wrap_write_error("Failed to delete counter", e))?;
 
         debug!(app_id, channel, "cluster coordination: reset counter");
         Ok(())

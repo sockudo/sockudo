@@ -100,6 +100,11 @@ impl RedisCacheManager {
             .await
             .map_err(|error| Error::Cache(format!("Failed to connect to Redis: {error}")))
     }
+
+    fn invalidate_and_wrap_write_error(&self, context: &str, error: redis::RedisError) -> Error {
+        self.client.invalidate_if_read_only(&error);
+        Error::Cache(format!("{context}: {error}"))
+    }
 }
 
 #[async_trait]
@@ -130,12 +135,12 @@ impl CacheManager for RedisCacheManager {
             connection
                 .set_ex::<_, _, ()>(prefixed_key, value, ttl_seconds)
                 .await
-                .map_err(|e| Error::Cache(format!("Redis set error: {e}")))?;
+                .map_err(|e| self.invalidate_and_wrap_write_error("Redis set error", e))?;
         } else {
             connection
                 .set::<_, _, ()>(prefixed_key, value)
                 .await
-                .map_err(|e| Error::Cache(format!("Redis set error: {e}")))?;
+                .map_err(|e| self.invalidate_and_wrap_write_error("Redis set error", e))?;
         }
 
         Ok(())
@@ -146,7 +151,7 @@ impl CacheManager for RedisCacheManager {
         let deleted: i32 = connection
             .del(self.prefixed_key(key))
             .await
-            .map_err(|e| Error::Cache(format!("Redis delete error: {e}")))?;
+            .map_err(|e| self.invalidate_and_wrap_write_error("Redis delete error", e))?;
         if deleted > 0 {
             Ok(())
         } else {
@@ -297,7 +302,7 @@ impl CacheManager for RedisCacheManager {
             .arg(ttl_seconds)
             .query_async(&mut connection)
             .await
-            .map_err(|e| Error::Cache(format!("Redis SET NX error: {e}")))?;
+            .map_err(|e| self.invalidate_and_wrap_write_error("Redis SET NX error", e))?;
         Ok(result.is_some())
     }
 
@@ -318,7 +323,7 @@ impl CacheManager for RedisCacheManager {
         .arg(ttl_seconds.max(1))
         .invoke_async(&mut connection)
         .await
-        .map_err(|e| Error::Cache(format!("Redis compare-and-swap error: {e}")))?;
+        .map_err(|e| self.invalidate_and_wrap_write_error("Redis compare-and-swap error", e))?;
         Ok(result == 1)
     }
 
@@ -331,7 +336,7 @@ impl CacheManager for RedisCacheManager {
         .arg(expected)
         .invoke_async(&mut connection)
         .await
-        .map_err(|e| Error::Cache(format!("Redis compare-and-remove error: {e}")))?;
+        .map_err(|e| self.invalidate_and_wrap_write_error("Redis compare-and-remove error", e))?;
         Ok(result == 1)
     }
 
@@ -341,12 +346,12 @@ impl CacheManager for RedisCacheManager {
         let value: i64 = connection
             .incr(&prefixed_key, delta)
             .await
-            .map_err(|e| Error::Cache(format!("Redis increment error: {e}")))?;
+            .map_err(|e| self.invalidate_and_wrap_write_error("Redis increment error", e))?;
         if ttl_seconds > 0 {
             let _: bool = connection
                 .expire(&prefixed_key, ttl_seconds as i64)
                 .await
-                .map_err(|e| Error::Cache(format!("Redis expire error: {e}")))?;
+                .map_err(|e| self.invalidate_and_wrap_write_error("Redis expire error", e))?;
         }
         Ok(value)
     }
@@ -358,7 +363,7 @@ impl RedisCacheManager {
         let deleted: i32 = connection
             .del(self.prefixed_key(key))
             .await
-            .map_err(|e| Error::Cache(format!("Redis delete error: {e}")))?;
+            .map_err(|e| self.invalidate_and_wrap_write_error("Redis delete error", e))?;
         Ok(deleted > 0)
     }
 
@@ -388,7 +393,7 @@ impl RedisCacheManager {
         let deleted: i32 = connection
             .del(keys)
             .await
-            .map_err(|e| Error::Cache(format!("Redis delete error: {e}")))?;
+            .map_err(|e| self.invalidate_and_wrap_write_error("Redis delete error", e))?;
 
         Ok(deleted as usize)
     }
@@ -415,7 +420,7 @@ impl RedisCacheManager {
         let mut connection = self.connection().await?;
         pipe.query_async::<()>(&mut connection)
             .await
-            .map_err(|e| Error::Cache(format!("Redis pipeline error: {e}")))?;
+            .map_err(|e| self.invalidate_and_wrap_write_error("Redis pipeline error", e))?;
 
         Ok(())
     }
@@ -425,7 +430,7 @@ impl RedisCacheManager {
         let value: i64 = connection
             .incr(self.prefixed_key(key), by)
             .await
-            .map_err(|e| Error::Cache(format!("Redis increment error: {e}")))?;
+            .map_err(|e| self.invalidate_and_wrap_write_error("Redis increment error", e))?;
         Ok(value)
     }
 
@@ -453,7 +458,7 @@ impl RedisCacheManager {
         redis::cmd("FLUSHDB")
             .query_async::<()>(&mut connection)
             .await
-            .map_err(|e| Error::Cache(format!("Redis flushdb error: {e}")))?;
+            .map_err(|e| self.invalidate_and_wrap_write_error("Redis flushdb error", e))?;
 
         Ok(())
     }

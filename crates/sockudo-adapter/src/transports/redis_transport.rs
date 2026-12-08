@@ -736,6 +736,7 @@ pub(crate) mod tests {
     pub(crate) struct FakeRedisCounters {
         pub(crate) subscribes: AtomicUsize,
         pub(crate) pubsub_pings: AtomicUsize,
+        pub(crate) role_is_replica: AtomicBool,
     }
 
     /// Minimal RESP2 server. The first connection that subscribes stops answering PING, like a
@@ -823,6 +824,17 @@ pub(crate) mod tests {
                                 }
                             }
                             b"PING" => response.extend_from_slice(b"+PONG\r\n"),
+                            b"ROLE" => {
+                                if counters.role_is_replica.load(Ordering::SeqCst) {
+                                    response.extend_from_slice(
+                                        b"*5\r\n$5\r\nslave\r\n$9\r\n127.0.0.1\r\n:6379\r\n$9\r\nconnected\r\n:0\r\n",
+                                    );
+                                } else {
+                                    response.extend_from_slice(
+                                        b"*3\r\n$6\r\nmaster\r\n:0\r\n*0\r\n",
+                                    );
+                                }
+                            }
                             _ => response.extend_from_slice(b"+OK\r\n"),
                         }
                         if socket.get_mut().write_all(&response).await.is_err() {
@@ -958,6 +970,90 @@ pub(crate) mod tests {
         tokio::time::sleep(Duration::from_millis(600)).await;
         assert!(counters.pubsub_pings.load(Ordering::SeqCst) >= 3);
         assert_eq!(counters.subscribes.load(Ordering::SeqCst), 1);
+        drop(transport);
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn standalone_replica_demotion_and_promotion_resubscribes_listener() {
+        let (url, counters, server) = spawn_fake_redis(false).await;
+        let transport = RedisTransport::new(RedisAdapterConfig {
+            url,
+            pubsub_ping_interval_ms: 0,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+
+        let states = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let recorded = states.clone();
+        let callback_counters = counters.clone();
+        let mut handlers = noop_handlers();
+        handlers.on_listener_state = Arc::new(move |state| {
+            let restored = state == ListenerState::Restored;
+            let mut states = recorded.lock().unwrap();
+            states.push(state);
+            // Promote from inside the listener callback, as soon as the
+            // resubscribe that followed the demotion completes. Deciding from
+            // the polling loops below would leave the promotion to the
+            // scheduler: on a starved runner the one-second replica backoff can
+            // fire a second resubscribe first, which satisfies those waits
+            // without ever exercising the recovery notification.
+            if restored {
+                callback_counters
+                    .role_is_replica
+                    .store(false, Ordering::SeqCst);
+            }
+        });
+        transport.start_listeners(handlers).await.unwrap();
+
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while counters.subscribes.load(Ordering::SeqCst) < 1 {
+            assert!(tokio::time::Instant::now() < deadline, "never subscribed");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(states.lock().unwrap().is_empty());
+
+        // Demote the standalone endpoint to a replica: role watch detects it and
+        // wakes the Pub/Sub listener to resubscribe.
+        counters.role_is_replica.store(true, Ordering::SeqCst);
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while counters.subscribes.load(Ordering::SeqCst) < 2 {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "listener did not resubscribe after endpoint demoted to replica"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+
+        // The endpoint is promoted by the state callback above, so the third
+        // subscription can only be the recovery notification.
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while counters.subscribes.load(Ordering::SeqCst) < 3 {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "listener did not resubscribe after endpoint answered as primary again"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        while states.lock().unwrap().len() < 4 {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "listener state transitions were not reported"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(
+            *states.lock().unwrap(),
+            vec![
+                ListenerState::Lost,
+                ListenerState::Restored,
+                ListenerState::Lost,
+                ListenerState::Restored,
+            ]
+        );
+
         drop(transport);
         server.abort();
     }

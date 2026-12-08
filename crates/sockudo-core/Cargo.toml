@@ -30,7 +30,7 @@ full = [
   "sns",
   "lambda",
 ]
-redis = ["dep:redis"]
+redis = ["dep:redis", "dep:metrics"]
 redis-cluster = ["redis"]
 nats = []
 pulsar = []
@@ -65,6 +65,7 @@ hmac = { workspace = true }
 jsonwebtoken = { workspace = true }
 md5 = { workspace = true }
 memchr = { workspace = true }
+metrics = { workspace = true, optional = true }
 parking_lot = { workspace = true }
 papaya = { workspace = true }
 rand = { workspace = true }
