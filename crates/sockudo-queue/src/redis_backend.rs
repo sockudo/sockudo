@@ -348,6 +348,9 @@ impl<P: QueueRedisProvider> ReliableRedisQueue<P> {
             None => future.await,
         };
         result.map_err(|error| {
+            // Queue retries deliberately invalidate Sentinel connections on any command error
+            // so the next attempt re-resolves the primary, whereas standalone clients only
+            // drop cached connections on READONLY and wake the role check on other errors.
             self.inner.provider.invalidate_for(&error);
             Error::Queue(format!("Redis queue {operation} failed: {error}"))
         })

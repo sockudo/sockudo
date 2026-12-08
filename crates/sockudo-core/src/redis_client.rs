@@ -54,6 +54,10 @@ const SENTINEL_QUERY_TIMEOUT: Duration = Duration::from_secs(2);
 /// reach a primary.
 const ROLE_CHECK_INTERVAL: Duration = Duration::from_secs(1);
 
+/// Minimum spacing between `READONLY`-triggered cache resets on a standalone
+/// client, so a burst of failing writes does not reconnect on every command.
+const READ_ONLY_RESET_COOLDOWN: Duration = ROLE_CHECK_INTERVAL;
+
 /// Upper bound on a single `ROLE` probe.
 const ROLE_QUERY_TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -63,6 +67,10 @@ const ROLE_WAKE_MIN_INTERVAL: Duration = Duration::from_millis(250);
 /// Upper bound on the delay between reconnects while the endpoint keeps
 /// answering as a replica (for example until DNS moves to the new primary).
 const REPLICA_RECONNECT_MAX_DELAY: Duration = Duration::from_secs(10);
+
+/// How often to re-emit a `warn` while a standalone endpoint keeps answering
+/// as a replica (for example a misconfigured read-only reader endpoint).
+const REPLICA_STILL_WARN_INTERVAL: Duration = Duration::from_secs(60);
 
 pub fn connection_manager_config() -> ConnectionManagerConfig {
     ConnectionManagerConfig::new()
@@ -104,7 +112,7 @@ struct Inner {
     /// Wakes the standalone role watch ahead of its next poll.
     role_check: Arc<Notify>,
     /// When a `READONLY` reply last dropped the cached connections, so a burst
-    /// of failing commands reconnects at most once per [`ROLE_CHECK_INTERVAL`].
+    /// of failing commands reconnects at most once per [`READ_ONLY_RESET_COOLDOWN`].
     last_read_only_reset: Mutex<Option<tokio::time::Instant>>,
 }
 
@@ -128,17 +136,20 @@ impl Inner {
     }
 
     /// Drops the cached connections after a `READONLY` reply, unless that
-    /// already happened less than [`ROLE_CHECK_INTERVAL`] before `now`.
+    /// already happened less than [`READ_ONLY_RESET_COOLDOWN`] before `now`.
     /// Returns whether it did.
     fn reset_after_read_only(&self, now: tokio::time::Instant) -> bool {
-        // Held through the clear, so a concurrent caller that sees the cooldown
-        // can't fetch the rejected connection before it is dropped.
-        let mut last = self.last_read_only_reset.lock();
-        if last.is_some_and(|at| now.duration_since(at) < ROLE_CHECK_INTERVAL) {
-            return false;
+        {
+            // Held through the clear, so a concurrent caller that sees the cooldown
+            // can't fetch the rejected connection before it is dropped.
+            let mut last = self.last_read_only_reset.lock();
+            if last.is_some_and(|at| now.duration_since(at) < READ_ONLY_RESET_COOLDOWN) {
+                return false;
+            }
+            *last = Some(now);
+            self.clear_slots();
         }
-        *last = Some(now);
-        self.clear_slots();
+        ::metrics::counter!("sockudo_redis_standalone_readonly_resets_total").increment(1);
         true
     }
 
@@ -409,6 +420,16 @@ impl RedisClient {
                 }
                 self.inner.role_check.notify_one();
             }
+        }
+    }
+
+    /// Drops cached connections when `error` is `READONLY`; a no-op otherwise,
+    /// so a Sentinel client does not drop them on an unrelated command error
+    /// and a standalone client does not wake the role check on non-topology
+    /// failures.
+    pub fn invalidate_if_read_only(&self, error: &redis::RedisError) {
+        if is_read_only(error) {
+            self.invalidate_for(error);
         }
     }
 
@@ -730,6 +751,127 @@ async fn probe_role(mut connection: ConnectionManager) -> RoleProbe {
     }
 }
 
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+struct SweepOutcome {
+    probed: bool,
+    primary: bool,
+    replica: bool,
+    no_answer: Option<&'static str>,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+enum ReplicaState {
+    #[default]
+    Healthy,
+    OnReplica {
+        next_reconnect: tokio::time::Instant,
+        delay: Duration,
+        next_warn: tokio::time::Instant,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DegradedTransition {
+    None,
+    Degraded(&'static str),
+    Recovered,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ReplicaAction {
+    None,
+    FirstReplicaDetected,
+    StillReplicaReconnect { retry_in: Duration },
+    StillReplicaWarnReconnect { retry_in: Duration },
+    PrimaryRecovered,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct SweepDecision {
+    degraded: DegradedTransition,
+    replica: ReplicaAction,
+}
+
+#[derive(Debug, Default)]
+struct RoleWatchState {
+    replica: ReplicaState,
+    degraded: bool,
+}
+
+impl RoleWatchState {
+    fn is_on_replica(&self) -> bool {
+        matches!(self.replica, ReplicaState::OnReplica { .. })
+    }
+
+    fn apply_sweep(&mut self, outcome: SweepOutcome, now: tokio::time::Instant) -> SweepDecision {
+        // A connection whose role is unknown may be the one that reached the
+        // replica, so a sweep only clears degraded state when every probe answered.
+        let degraded = match outcome.no_answer {
+            Some(cause) if !outcome.replica && !self.degraded => {
+                self.degraded = true;
+                DegradedTransition::Degraded(cause)
+            }
+            None if outcome.probed && self.degraded => {
+                self.degraded = false;
+                DegradedTransition::Recovered
+            }
+            _ => DegradedTransition::None,
+        };
+
+        let replica = if outcome.replica {
+            match self.replica {
+                ReplicaState::Healthy => {
+                    self.replica = ReplicaState::OnReplica {
+                        next_reconnect: now + ROLE_CHECK_INTERVAL,
+                        delay: (ROLE_CHECK_INTERVAL * 2).min(REPLICA_RECONNECT_MAX_DELAY),
+                        next_warn: now + REPLICA_STILL_WARN_INTERVAL,
+                    };
+                    ReplicaAction::FirstReplicaDetected
+                }
+                ReplicaState::OnReplica {
+                    next_reconnect,
+                    delay,
+                    next_warn,
+                } => {
+                    if now < next_reconnect {
+                        ReplicaAction::None
+                    } else if now >= next_warn {
+                        self.replica = ReplicaState::OnReplica {
+                            next_reconnect: now + delay,
+                            delay: (delay * 2).min(REPLICA_RECONNECT_MAX_DELAY),
+                            next_warn: now + REPLICA_STILL_WARN_INTERVAL,
+                        };
+                        ReplicaAction::StillReplicaWarnReconnect { retry_in: delay }
+                    } else {
+                        self.replica = ReplicaState::OnReplica {
+                            next_reconnect: now + delay,
+                            delay: (delay * 2).min(REPLICA_RECONNECT_MAX_DELAY),
+                            next_warn,
+                        };
+                        ReplicaAction::StillReplicaReconnect { retry_in: delay }
+                    }
+                }
+            }
+        } else if outcome.primary && self.is_on_replica() {
+            // The endpoint answers as a primary again. A connection whose role is
+            // unknown (for example a half-open socket to the demoted host) must
+            // not hold back the resubscribe; if it later answers as a replica,
+            // the next sweep detects it immediately without backoff.
+            self.replica = ReplicaState::Healthy;
+            ReplicaAction::PrimaryRecovered
+        } else {
+            ReplicaAction::None
+        };
+
+        SweepDecision { degraded, replica }
+    }
+}
+
+enum SweepTargets {
+    Managers(Vec<ConnectionManager>),
+    ConnectFailed(&'static str),
+}
+
 /// Standalone counterpart of [`spawn_master_watch`]. A failover that moves a
 /// DNS endpoint (for example a managed primary endpoint) can leave open
 /// connections on the demoted primary. Writes there fail with `READONLY`, and
@@ -751,10 +893,7 @@ fn spawn_role_watch(inner: Weak<Inner>, wake: Arc<Notify>) {
         let mut ticker = tokio::time::interval(ROLE_CHECK_INTERVAL);
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         ticker.tick().await;
-        let mut on_replica = false;
-        let mut degraded = false;
-        let mut reconnect_delay = ROLE_CHECK_INTERVAL;
-        let mut next_reconnect = tokio::time::Instant::now();
+        let mut state = RoleWatchState::default();
         let mut last_sweep = tokio::time::Instant::now();
 
         loop {
@@ -765,75 +904,104 @@ fn spawn_role_watch(inner: Weak<Inner>, wake: Arc<Notify>) {
                     tokio::time::sleep_until(last_sweep + ROLE_WAKE_MIN_INTERVAL).await;
                 }
             }
-            let Some((managers, open_failure)) = sweep_targets(&inner, on_replica).await else {
+            let Some(targets) = sweep_targets(&inner, state.is_on_replica()).await else {
                 break;
             };
-            let probed = !managers.is_empty();
-            let mut primary = false;
-            let mut replica = false;
-            let mut no_answer = open_failure;
-            for manager in managers {
-                match probe_role(manager).await {
-                    RoleProbe::Primary => primary = true,
-                    RoleProbe::Replica => {
-                        replica = true;
-                        break;
-                    }
-                    RoleProbe::Unknown(cause) => no_answer = Some(cause),
-                    RoleProbe::Unsupported(reason) => {
-                        warn!(
-                            reason,
-                            "redis role unavailable, standalone replica detection disabled"
-                        );
-                        return;
+            let mut outcome = SweepOutcome::default();
+            match targets {
+                SweepTargets::Managers(managers) => {
+                    outcome.probed = !managers.is_empty();
+                    for manager in managers {
+                        match probe_role(manager).await {
+                            RoleProbe::Primary => outcome.primary = true,
+                            RoleProbe::Replica => {
+                                outcome.replica = true;
+                                break;
+                            }
+                            RoleProbe::Unknown(cause) => outcome.no_answer = Some(cause),
+                            RoleProbe::Unsupported(reason) => {
+                                ::metrics::counter!(
+                                    "sockudo_redis_standalone_role_check_disabled_total",
+                                    "reason" => reason
+                                )
+                                .increment(1);
+                                warn!(
+                                    reason,
+                                    "redis role unavailable, standalone replica detection disabled"
+                                );
+                                return;
+                            }
+                        }
                     }
                 }
+                SweepTargets::ConnectFailed(cause) => {
+                    outcome.no_answer = Some(cause);
+                }
             }
-            last_sweep = tokio::time::Instant::now();
+            let now = tokio::time::Instant::now();
+            last_sweep = now;
             let Some(inner) = inner.upgrade() else {
                 break;
             };
 
-            // A connection whose role is unknown may be the one that reached the
-            // replica, so a sweep only counts as healthy when every probe answered.
-            match no_answer {
-                Some(cause) if !replica && !degraded => {
+            let decision = state.apply_sweep(outcome, now);
+            match decision.degraded {
+                DegradedTransition::Degraded(cause) => {
+                    ::metrics::counter!(
+                        "sockudo_redis_standalone_role_check_degraded_total",
+                        "cause" => cause
+                    )
+                    .increment(1);
                     warn!(
                         cause,
                         "redis role check got no answer, replica detection degraded"
                     );
-                    degraded = true;
                 }
-                None if probed && degraded => {
+                DegradedTransition::Recovered => {
                     info!("redis role check recovered");
-                    degraded = false;
                 }
-                _ => {}
+                DegradedTransition::None => {}
             }
 
-            if replica {
-                let now = tokio::time::Instant::now();
-                if now < next_reconnect {
-                    continue;
+            match decision.replica {
+                ReplicaAction::FirstReplicaDetected => {
+                    ::metrics::counter!(
+                        "sockudo_redis_standalone_replica_detected_total",
+                        "phase" => "initial"
+                    )
+                    .increment(1);
+                    warn!("redis connection reached a replica, reconnecting to the primary");
+                    inner.replica_detected();
                 }
-                if on_replica {
+                ReplicaAction::StillReplicaReconnect { retry_in } => {
+                    ::metrics::counter!(
+                        "sockudo_redis_standalone_replica_detected_total",
+                        "phase" => "retry"
+                    )
+                    .increment(1);
                     debug!(
-                        retry_in_ms = reconnect_delay.as_millis() as u64,
+                        retry_in_ms = u64::try_from(retry_in.as_millis()).unwrap_or(u64::MAX),
                         "redis endpoint still answers as a replica, reconnecting"
                     );
-                } else {
-                    warn!("redis connection reached a replica, reconnecting to the primary");
-                    on_replica = true;
+                    inner.replica_detected();
                 }
-                inner.replica_detected();
-                next_reconnect = now + reconnect_delay;
-                reconnect_delay = (reconnect_delay * 2).min(REPLICA_RECONNECT_MAX_DELAY);
-            } else if primary && no_answer.is_none() && on_replica {
-                info!("redis endpoint answers as a primary again, resubscribing");
-                inner.notify_primary_change();
-                on_replica = false;
-                reconnect_delay = ROLE_CHECK_INTERVAL;
-                next_reconnect = tokio::time::Instant::now();
+                ReplicaAction::StillReplicaWarnReconnect { retry_in } => {
+                    ::metrics::counter!(
+                        "sockudo_redis_standalone_replica_detected_total",
+                        "phase" => "retry"
+                    )
+                    .increment(1);
+                    warn!(
+                        retry_in_ms = u64::try_from(retry_in.as_millis()).unwrap_or(u64::MAX),
+                        "redis endpoint still answers as a replica, reconnecting"
+                    );
+                    inner.replica_detected();
+                }
+                ReplicaAction::PrimaryRecovered => {
+                    info!("redis endpoint answers as a primary again, resubscribing");
+                    inner.notify_primary_change();
+                }
+                ReplicaAction::None => {}
             }
         }
         debug!("redis role watch stopped");
@@ -844,21 +1012,18 @@ fn spawn_role_watch(inner: Weak<Inner>, wake: Arc<Notify>) {
 /// [`RedisClient`] handle is gone. After a replica was detected the cache may
 /// stay empty, for example on a node that only listens on Pub/Sub, so the
 /// watch then opens the health connection itself to see when the endpoint
-/// answers as a primary again; the second value says why that failed.
-async fn sweep_targets(
-    inner: &Weak<Inner>,
-    on_replica: bool,
-) -> Option<(Vec<ConnectionManager>, Option<&'static str>)> {
+/// answers as a primary again.
+async fn sweep_targets(inner: &Weak<Inner>, on_replica: bool) -> Option<SweepTargets> {
     let inner = inner.upgrade()?;
     let managers = inner.cached_managers();
     if !managers.is_empty() || !on_replica {
-        return Some((managers, None));
+        return Some(SweepTargets::Managers(managers));
     }
     let client = RedisClient { inner };
     match tokio::time::timeout(ROLE_QUERY_TIMEOUT, client.health_connection()).await {
-        Ok(Ok(manager)) => Some((vec![manager], None)),
-        Ok(Err(_)) => Some((Vec::new(), Some("connect failed"))),
-        Err(_) => Some((Vec::new(), Some("connect timeout"))),
+        Ok(Ok(manager)) => Some(SweepTargets::Managers(vec![manager])),
+        Ok(Err(_)) => Some(SweepTargets::ConnectFailed("connect failed")),
+        Err(_) => Some(SweepTargets::ConnectFailed("connect timeout")),
     }
 }
 
@@ -1217,8 +1382,260 @@ mod tests {
         assert!(!inner.reset_after_read_only(start + Duration::from_millis(999)));
         assert_eq!(inner.cached_managers().len(), 3);
 
-        assert!(inner.reset_after_read_only(start + ROLE_CHECK_INTERVAL));
+        assert!(inner.reset_after_read_only(start + READ_ONLY_RESET_COOLDOWN));
         assert!(inner.cached_managers().is_empty());
+    }
+
+    #[test]
+    fn role_watch_recovers_on_primary_even_when_another_slot_has_no_answer() {
+        let mut state = RoleWatchState::default();
+        let t0 = tokio::time::Instant::now();
+
+        let first = state.apply_sweep(
+            SweepOutcome {
+                probed: true,
+                replica: true,
+                ..SweepOutcome::default()
+            },
+            t0,
+        );
+        assert_eq!(
+            first,
+            SweepDecision {
+                degraded: DegradedTransition::None,
+                replica: ReplicaAction::FirstReplicaDetected,
+            }
+        );
+        assert!(state.is_on_replica());
+
+        // One slot reached the new primary while another stayed half-open (timeout).
+        // Listeners must still be notified so Pub/Sub leaves the replica, while
+        // degraded stays set until every cached slot answers cleanly.
+        let recovery = state.apply_sweep(
+            SweepOutcome {
+                probed: true,
+                primary: true,
+                no_answer: Some("timeout"),
+                ..SweepOutcome::default()
+            },
+            t0 + Duration::from_secs(1),
+        );
+        assert_eq!(
+            recovery,
+            SweepDecision {
+                degraded: DegradedTransition::Degraded("timeout"),
+                replica: ReplicaAction::PrimaryRecovered,
+            }
+        );
+        assert!(!state.is_on_replica());
+
+        // While that half-open slot keeps timing out, subsequent sweeps stay
+        // degraded without re-warning or re-notifying listeners.
+        let still_degraded = state.apply_sweep(
+            SweepOutcome {
+                probed: true,
+                primary: true,
+                no_answer: Some("timeout"),
+                ..SweepOutcome::default()
+            },
+            t0 + Duration::from_secs(2),
+        );
+        assert_eq!(
+            still_degraded,
+            SweepDecision {
+                degraded: DegradedTransition::None,
+                replica: ReplicaAction::None,
+            }
+        );
+
+        // If that previously-unknown slot later answers as a replica, it is
+        // evicted immediately with no lingering backoff, and degraded clears
+        // because every probe answered.
+        let redetected = state.apply_sweep(
+            SweepOutcome {
+                probed: true,
+                primary: true,
+                replica: true,
+                ..SweepOutcome::default()
+            },
+            t0 + Duration::from_secs(3),
+        );
+        assert_eq!(
+            redetected,
+            SweepDecision {
+                degraded: DegradedTransition::Recovered,
+                replica: ReplicaAction::FirstReplicaDetected,
+            }
+        );
+        assert!(state.is_on_replica());
+
+        // Once every slot answers as primary, listeners are notified again.
+        let clean = state.apply_sweep(
+            SweepOutcome {
+                probed: true,
+                primary: true,
+                ..SweepOutcome::default()
+            },
+            t0 + Duration::from_secs(4),
+        );
+        assert_eq!(
+            clean,
+            SweepDecision {
+                degraded: DegradedTransition::None,
+                replica: ReplicaAction::PrimaryRecovered,
+            }
+        );
+        assert!(!state.is_on_replica());
+    }
+
+    #[test]
+    fn role_watch_backs_off_while_endpoint_stays_a_replica() {
+        let mut state = RoleWatchState::default();
+        let t0 = tokio::time::Instant::now();
+        let replica_sweep = SweepOutcome {
+            probed: true,
+            replica: true,
+            ..SweepOutcome::default()
+        };
+
+        assert_eq!(
+            state.apply_sweep(replica_sweep, t0).replica,
+            ReplicaAction::FirstReplicaDetected
+        );
+        // Before 1s initial backoff elapses, do not reconnect again.
+        assert_eq!(
+            state
+                .apply_sweep(replica_sweep, t0 + Duration::from_millis(999))
+                .replica,
+            ReplicaAction::None
+        );
+
+        let mut now = t0 + Duration::from_secs(1);
+        for expected_retry_in in [2, 4, 8, 10, 10] {
+            let decision = state.apply_sweep(replica_sweep, now);
+            assert_eq!(
+                decision.replica,
+                ReplicaAction::StillReplicaReconnect {
+                    retry_in: Duration::from_secs(expected_retry_in),
+                }
+            );
+            assert_eq!(
+                state
+                    .apply_sweep(
+                        replica_sweep,
+                        now + Duration::from_secs(expected_retry_in) - Duration::from_millis(1)
+                    )
+                    .replica,
+                ReplicaAction::None
+            );
+            now += Duration::from_secs(expected_retry_in);
+        }
+
+        // Continuously staying on a replica re-warns once per REPLICA_STILL_WARN_INTERVAL.
+        let warn_at = t0 + REPLICA_STILL_WARN_INTERVAL + REPLICA_RECONNECT_MAX_DELAY;
+        assert_eq!(
+            state.apply_sweep(replica_sweep, warn_at).replica,
+            ReplicaAction::StillReplicaWarnReconnect {
+                retry_in: REPLICA_RECONNECT_MAX_DELAY,
+            }
+        );
+        assert_eq!(
+            state
+                .apply_sweep(replica_sweep, warn_at + REPLICA_RECONNECT_MAX_DELAY)
+                .replica,
+            ReplicaAction::StillReplicaReconnect {
+                retry_in: REPLICA_RECONNECT_MAX_DELAY,
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn invalidate_if_read_only_ignores_other_errors_for_standalone_and_sentinel() {
+        let standalone = RedisClient {
+            inner: Arc::new(offline_inner()),
+        };
+        fill_slots(&standalone.inner);
+        let wrong_type = redis::RedisError::from((
+            redis::ErrorKind::Server(redis::ServerErrorKind::ResponseError),
+            "WRONGTYPE Operation against a key holding the wrong kind of value",
+        ));
+        standalone.invalidate_if_read_only(&wrong_type);
+        assert_eq!(standalone.inner.cached_managers().len(), 3);
+        assert!(
+            tokio::time::timeout(
+                Duration::from_millis(20),
+                standalone.inner.role_check.notified(),
+            )
+            .await
+            .is_err(),
+            "non-READONLY error must not wake the standalone role check"
+        );
+
+        standalone.invalidate_if_read_only(&read_only_error());
+        assert!(standalone.inner.cached_managers().is_empty());
+        tokio::time::timeout(
+            Duration::from_millis(50),
+            standalone.inner.role_check.notified(),
+        )
+        .await
+        .expect("READONLY wakes the standalone role check");
+
+        let mut sentinel_inner = offline_inner();
+        sentinel_inner.source = ClientSource::Sentinel(tokio::sync::Mutex::new(
+            build_sentinel_client(&spec()).await.unwrap(),
+        ));
+        let sentinel = RedisClient {
+            inner: Arc::new(sentinel_inner),
+        };
+        fill_slots(&sentinel.inner);
+        sentinel.invalidate_if_read_only(&wrong_type);
+        assert_eq!(
+            sentinel.inner.cached_managers().len(),
+            3,
+            "Sentinel keeps cached connections on non-READONLY errors"
+        );
+
+        sentinel.invalidate_if_read_only(&read_only_error());
+        assert!(sentinel.inner.cached_managers().is_empty());
+    }
+
+    #[test]
+    fn role_watch_does_not_clear_degraded_without_probing() {
+        let mut state = RoleWatchState::default();
+        let t0 = tokio::time::Instant::now();
+
+        assert_eq!(
+            state
+                .apply_sweep(
+                    SweepOutcome {
+                        no_answer: Some("connect failed"),
+                        ..SweepOutcome::default()
+                    },
+                    t0,
+                )
+                .degraded,
+            DegradedTransition::Degraded("connect failed")
+        );
+        // An empty sweep (no cached connections) does not count as recovery.
+        assert_eq!(
+            state
+                .apply_sweep(SweepOutcome::default(), t0 + Duration::from_secs(1))
+                .degraded,
+            DegradedTransition::None
+        );
+        assert_eq!(
+            state
+                .apply_sweep(
+                    SweepOutcome {
+                        probed: true,
+                        primary: true,
+                        ..SweepOutcome::default()
+                    },
+                    t0 + Duration::from_secs(2),
+                )
+                .degraded,
+            DegradedTransition::Recovered
+        );
     }
 
     #[tokio::test]

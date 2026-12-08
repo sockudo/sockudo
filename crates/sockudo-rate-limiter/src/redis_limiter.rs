@@ -6,7 +6,7 @@ use async_trait::async_trait;
 use redis::{AsyncCommands, Client};
 use sockudo_core::error::{Error, Result};
 use sockudo_core::rate_limiter::{RateLimitConfig, RateLimitResult, RateLimiter};
-use sockudo_core::redis_client::{RedisClient, is_read_only};
+use sockudo_core::redis_client::RedisClient;
 use tracing::warn;
 
 /// Redis-based rate limiter implementation
@@ -150,26 +150,18 @@ impl RedisRateLimiter {
                 crate::redis_window::run_sliding_window(&mut retry_connection, request)
                     .await
                     .map_err(|retry_error| {
+                        self.client.invalidate_if_read_only(&retry_error);
                         Error::Redis(format!(
                             "redis sliding-window command failed after reconnect: {retry_error}"
                         ))
                     })
             }
             Err(error) => {
-                self.replace_read_only_connection(&error);
+                self.client.invalidate_if_read_only(&error);
                 Err(Error::Redis(format!(
                     "redis sliding-window command failed: {error}"
                 )))
             }
-        }
-    }
-
-    /// READONLY: the cached connection reached a replica, such as a primary
-    /// demoted by failover. The client replaces it; a standalone client does so
-    /// at most once per second rather than once per rate-limit check.
-    fn replace_read_only_connection(&self, error: &redis::RedisError) {
-        if is_read_only(error) {
-            self.client.invalidate_for(error);
         }
     }
 }
@@ -200,7 +192,7 @@ impl RateLimiter for RedisRateLimiter {
         let mut conn = self.client.command_connection().await?;
 
         let _: () = conn.del(&redis_key).await.map_err(|e| {
-            self.replace_read_only_connection(&e);
+            self.client.invalidate_if_read_only(&e);
             Error::Redis(format!("Failed to delete Redis key: {e}"))
         })?;
 

@@ -7453,6 +7453,7 @@ dependencies = [
  "jsonwebtoken 12.0.0",
  "md5",
  "memchr",
+ "metrics",
  "papaya",
  "parking_lot 0.13.0",
  "rand 0.10.4",
