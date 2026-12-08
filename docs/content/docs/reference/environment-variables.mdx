@@ -497,6 +497,20 @@ expected Sockudo node count used for request/response aggregation, not a broker 
 | `RABBITMQ_CONNECTION_TIMEOUT_MS` | RabbitMQ connection timeout. |
 | `RABBITMQ_REQUEST_TIMEOUT_MS` | RabbitMQ request timeout. |
 | `RABBITMQ_NODES_NUMBER` | Expected RabbitMQ node count. |
+| `SOLACE_CONNECTION_TYPE` | Solace transport: `mqtt`, `mqtts`, `ws`, or `wss`. |
+| `SOLACE_HOST` | Solace broker host. |
+| `SOLACE_PORT` | Solace broker port; defaults from the connection type. |
+| `SOLACE_WS_PATH` | WebSocket URL path for `ws` and `wss`. |
+| `SOLACE_USERNAME` | Solace client username. |
+| `SOLACE_PASSWORD` | Solace client password. |
+| `SOLACE_TLS_CA_FILE` | PEM CA bundle for `mqtts` and `wss`. |
+| `SOLACE_PREFIX` | Solace topic prefix. Applies to both the adapter and the queue. |
+| `SOLACE_QOS` | MQTT QoS, `0` or `1`. |
+| `SOLACE_KEEP_ALIVE_SECS` | MQTT keep-alive interval. |
+| `SOLACE_MAX_PACKET_SIZE_BYTES` | Largest MQTT packet accepted from the broker. |
+| `SOLACE_CONNECTION_TIMEOUT_MS` | Solace connection timeout. |
+| `SOLACE_REQUEST_TIMEOUT_MS` | Solace request timeout. |
+| `SOLACE_NODES_NUMBER` | Expected Solace node count. |
 | `GOOGLE_PUBSUB_PROJECT_ID` | Google Pub/Sub project ID. |
 | `GOOGLE_PUBSUB_PREFIX` | Google Pub/Sub topic prefix. |
 | `PUBSUB_EMULATOR_HOST` | Pub/Sub emulator host. |

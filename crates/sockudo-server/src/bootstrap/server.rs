@@ -344,6 +344,23 @@ impl SockudoServer {
                     }
                 }
             }
+            QueueDriver::Solace => {
+                match QueueManagerFactory::create_solace_with_reliability(
+                    config.queue.solace.clone(),
+                    config.queue.reliability.clone(),
+                )
+                .await
+                {
+                    Ok(queue_driver_impl) => {
+                        info!(queue_driver = "solace", "queue manager initialized");
+                        Some(Arc::new(QueueManager::new(queue_driver_impl)))
+                    }
+                    Err(e) => {
+                        warn!(queue_driver = "solace", error = %e, "queue manager initialization failed, queues disabled");
+                        None
+                    }
+                }
+            }
             QueueDriver::Kafka => {
                 match QueueManagerFactory::create_kafka_with_reliability(
                     config.queue.kafka.clone(),

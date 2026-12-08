@@ -252,6 +252,7 @@ pub enum PushQueueBackendKind {
     Nats,
     Pulsar,
     RabbitMq,
+    Solace,
     GooglePubsub,
     Kafka,
     Iggy,
@@ -277,6 +278,8 @@ impl PushQueueBackendKind {
             Self::Pulsar => Ok(()),
             #[cfg(feature = "rabbitmq")]
             Self::RabbitMq => Ok(()),
+            #[cfg(feature = "solace")]
+            Self::Solace => Ok(()),
             #[cfg(feature = "google-pubsub")]
             Self::GooglePubsub => Ok(()),
             #[cfg(feature = "kafka")]
@@ -295,6 +298,8 @@ impl PushQueueBackendKind {
             Self::Pulsar => queue_feature_disabled("pulsar", "pulsar"),
             #[cfg(not(feature = "rabbitmq"))]
             Self::RabbitMq => queue_feature_disabled("rabbitmq", "rabbitmq"),
+            #[cfg(not(feature = "solace"))]
+            Self::Solace => queue_feature_disabled("solace", "solace"),
             #[cfg(not(feature = "google-pubsub"))]
             Self::GooglePubsub => queue_feature_disabled("google-pubsub", "google-pubsub"),
             #[cfg(not(feature = "kafka"))]
@@ -1519,6 +1524,7 @@ mod tests {
             PushQueueBackendKind::Nats,
             PushQueueBackendKind::Pulsar,
             PushQueueBackendKind::RabbitMq,
+            PushQueueBackendKind::Solace,
             PushQueueBackendKind::GooglePubsub,
             PushQueueBackendKind::Kafka,
             PushQueueBackendKind::Iggy,
@@ -1531,6 +1537,7 @@ mod tests {
                 || matches!(backend, PushQueueBackendKind::Nats) && cfg!(feature = "nats")
                 || matches!(backend, PushQueueBackendKind::Pulsar) && cfg!(feature = "pulsar")
                 || matches!(backend, PushQueueBackendKind::RabbitMq) && cfg!(feature = "rabbitmq")
+                || matches!(backend, PushQueueBackendKind::Solace) && cfg!(feature = "solace")
                 || matches!(backend, PushQueueBackendKind::GooglePubsub)
                     && cfg!(feature = "google-pubsub")
                 || matches!(backend, PushQueueBackendKind::Kafka) && cfg!(feature = "kafka")

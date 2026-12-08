@@ -155,7 +155,7 @@ pubsub_ping_interval_ms = 10000
 
 Use a shared adapter for every multi-node deployment. The `local` adapter is intentionally
 process-local: a second node never sees the first node's publishes. Available drivers are `local`,
-`redis`, `redis-cluster`, `nats`, `pulsar`, `rabbitmq`, `google-pubsub`, `kafka`, `iggy`, and `omq`;
+`redis`, `redis-cluster`, `nats`, `pulsar`, `rabbitmq`, `solace`, `google-pubsub`, `kafka`, `iggy`, and `omq`;
 see [Scaling](/docs/server/scaling#adapter-choices) for how to choose.
 
 `pubsub_ping_interval_ms` (under `[adapter.redis]` and `[adapter.cluster]`, default `10000`) is how
@@ -222,7 +222,7 @@ revocations. The queue carries background work such as webhook delivery.
 | Section | Drivers |
 | --- | --- |
 | `[cache]` | `memory`, `redis`, `redis-cluster`, `none` |
-| `[queue]` | `memory`, `redis`, `redis-cluster`, `nats`, `pulsar`, `rabbitmq`, `google-pubsub`, `kafka`, `iggy`, `sqs`, `sns`, `none` |
+| `[queue]` | `memory`, `redis`, `redis-cluster`, `nats`, `pulsar`, `rabbitmq`, `solace`, `google-pubsub`, `kafka`, `iggy`, `sqs`, `sns`, `none` |
 
 <Callout type="warn" title="Memory cache breaks idempotency across nodes">
 Idempotency keys are claimed in the cache. With `cache.driver = "memory"` on a multi-node cluster,

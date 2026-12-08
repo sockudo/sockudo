@@ -10,11 +10,12 @@ license-file.workspace = true
 [features]
 default = ["local"]
 local = []
-full = ["redis", "redis-cluster", "nats", "rabbitmq", "kafka", "iggy", "pulsar", "google-pubsub", "sqs", "sns"]
+full = ["redis", "redis-cluster", "nats", "rabbitmq", "solace", "kafka", "iggy", "pulsar", "google-pubsub", "sqs", "sns"]
 redis = ["sockudo-core/redis", "dep:redis", "dep:metrics"]
 redis-cluster = ["redis", "sockudo-core/redis-cluster"]
 nats = ["sockudo-core/nats", "dep:async-nats"]
 rabbitmq = ["sockudo-core/rabbitmq", "dep:lapin"]
+solace = ["sockudo-core/solace", "dep:rumqttc"]
 kafka = ["sockudo-core/kafka", "dep:rdkafka"]
 iggy = ["sockudo-core/iggy", "dep:iggy"]
 pulsar = ["sockudo-core/pulsar", "dep:pulsar"]
@@ -24,6 +25,7 @@ sns = ["sockudo-core/sns", "dep:aws-config", "dep:aws-sdk-sns"]
 
 [dependencies]
 sockudo-core = { workspace = true }
+rumqttc = { workspace = true, optional = true }
 
 async-trait = { workspace = true }
 aws-config = { workspace = true, optional = true }

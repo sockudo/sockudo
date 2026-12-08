@@ -16,6 +16,8 @@ use sockudo_core::options::PulsarAdapterConfig;
 use sockudo_core::options::RabbitMqAdapterConfig;
 #[cfg(feature = "sns")]
 use sockudo_core::options::SnsQueueConfig;
+#[cfg(feature = "solace")]
+use sockudo_core::options::SolaceAdapterConfig;
 #[cfg(feature = "sqs")]
 use sockudo_core::options::SqsQueueConfig;
 use sockudo_core::queue::{
@@ -43,6 +45,8 @@ use crate::redis_cluster_queue_manager::RedisClusterQueueManager;
 use crate::redis_queue_manager::RedisQueueManager;
 #[cfg(feature = "sns")]
 use crate::sns_queue_manager::SnsQueueManager;
+#[cfg(feature = "solace")]
+use crate::solace_queue_manager::SolaceQueueManager;
 #[cfg(feature = "sqs")]
 use crate::sqs_queue_manager::SqsQueueManager;
 use tracing::*;
@@ -336,6 +340,39 @@ impl QueueManagerFactory {
         reliability: QueueReliabilityConfig,
     ) -> Result<Box<dyn QueueInterface>> {
         Self::create_rabbitmq(config).await
+    }
+
+    #[cfg(feature = "solace")]
+    pub async fn create_solace(config: SolaceAdapterConfig) -> Result<Box<dyn QueueInterface>> {
+        Self::create_solace_with_reliability(config, QueueReliabilityConfig::default()).await
+    }
+
+    #[cfg(feature = "solace")]
+    pub async fn create_solace_with_reliability(
+        config: SolaceAdapterConfig,
+        reliability: QueueReliabilityConfig,
+    ) -> Result<Box<dyn QueueInterface>> {
+        let manager = SolaceQueueManager::new_with_reliability(config, reliability).await?;
+        Ok(Box::new(manager))
+    }
+
+    #[cfg(not(feature = "solace"))]
+    #[allow(unused_variables)]
+    pub async fn create_solace(
+        config: sockudo_core::options::SolaceAdapterConfig,
+    ) -> Result<Box<dyn QueueInterface>> {
+        Err(sockudo_core::error::Error::Config(
+            "Solace queue manager requested but the solace feature is not compiled in".to_string(),
+        ))
+    }
+
+    #[cfg(not(feature = "solace"))]
+    #[allow(unused_variables)]
+    pub async fn create_solace_with_reliability(
+        config: sockudo_core::options::SolaceAdapterConfig,
+        reliability: QueueReliabilityConfig,
+    ) -> Result<Box<dyn QueueInterface>> {
+        Self::create_solace(config).await
     }
 
     #[cfg(feature = "kafka")]

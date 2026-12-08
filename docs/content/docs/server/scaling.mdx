@@ -11,7 +11,7 @@ replicas behind a load balancer for availability.
 
 Sockudo scales horizontally when every node shares the dependencies that carry cross-node state: adapter, cache, queue, app manager, and optional history store.
 
-AI Transport has a stricter horizontal matrix because streaming recovery depends on durable history, versioned-message state, and shared orphan ownership. For horizontal adapters (`redis`, `redis-cluster`, `nats`, `pulsar`, `rabbitmq`, `google-pubsub`, `kafka`, `iggy`, or `omq`), configure shared non-memory history and version-store backends plus Redis or Redis Cluster cache. Startup rejects AI Transport with process-local memory history, version stores, or cache on horizontal adapters.
+AI Transport has a stricter horizontal matrix because streaming recovery depends on durable history, versioned-message state, and shared orphan ownership. For horizontal adapters (`redis`, `redis-cluster`, `nats`, `pulsar`, `rabbitmq`, `solace`, `google-pubsub`, `kafka`, `iggy`, or `omq`), configure shared non-memory history and version-store backends plus Redis or Redis Cluster cache. Startup rejects AI Transport with process-local memory history, version stores, or cache on horizontal adapters.
 
 ## Architecture
 
@@ -54,6 +54,7 @@ At minimum, a production cluster has:
 | NATS | `nats` | Lightweight pub/sub with strong operational ergonomics. |
 | Kafka | `kafka` | Durable stream backbone and high-volume integration pipelines. |
 | RabbitMQ | `rabbitmq` | Enterprise messaging and routing patterns. |
+| Solace PubSub+ | `solace` | Existing Solace estates; MQTT 5 over TCP, TLS, WebSocket, or secure WebSocket. |
 | Pulsar | `pulsar` | Multi-tenant stream workloads. |
 | Google Pub/Sub | `google-pubsub` | Managed GCP fanout. |
 | Apache Iggy | `iggy` | High-throughput persistent log workloads, with replicated VSR clusters. |

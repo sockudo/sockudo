@@ -34,6 +34,8 @@ pub mod redis_cluster_adapter;
 #[cfg(feature = "recovery")]
 pub mod replay_buffer;
 pub mod services;
+#[cfg(feature = "solace")]
+pub mod solace_adapter;
 mod telemetry;
 pub mod transports;
 pub(crate) mod v2_broadcast;
