@@ -545,13 +545,14 @@ impl From<MessageData> for ProtoMessageData {
                     .map(|(k, v)| {
                         (
                             k,
-                            sonic_rs::to_string(&v).unwrap_or_else(|_| "null".to_string()),
+                            crate::messages::to_deterministic_json(&v)
+                                .unwrap_or_else(|_| "null".to_string()),
                         )
                     })
                     .collect(),
             })),
             MessageData::Json(v) => Some(proto_message_data::Kind::Json(
-                sonic_rs::to_string(&v).unwrap_or_else(|_| "null".to_string()),
+                crate::messages::to_deterministic_json(&v).unwrap_or_else(|_| "null".to_string()),
             )),
         };
 
@@ -578,14 +579,15 @@ impl From<MessageData> for MsgpackMessageData {
                     .map(|(k, v)| {
                         (
                             k,
-                            sonic_rs::to_string(&v).unwrap_or_else(|_| "null".to_string()),
+                            crate::messages::to_deterministic_json(&v)
+                                .unwrap_or_else(|_| "null".to_string()),
                         )
                     })
                     .collect(),
             }),
-            MessageData::Json(v) => {
-                Self::Json(sonic_rs::to_string(&v).unwrap_or_else(|_| "null".to_string()))
-            }
+            MessageData::Json(v) => Self::Json(
+                crate::messages::to_deterministic_json(&v).unwrap_or_else(|_| "null".to_string()),
+            ),
         }
     }
 }

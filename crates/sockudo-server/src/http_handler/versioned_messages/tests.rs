@@ -1,8 +1,9 @@
 use super::*;
 use crate::http_handler::test_support::*;
 use crate::http_handler::{HistoryQuery, channel_history, events};
+use axum::Json;
 use axum::extract::RawQuery;
-use axum::http::{HeaderMap, Uri};
+use axum::http::{HeaderMap, StatusCode, Uri};
 use sockudo_core::auth::EventQuery;
 use sockudo_core::version_store::{MemoryVersionStore, VersionStore};
 use sockudo_core::versioned_messages::{VersionMetadata, VersionSerial};

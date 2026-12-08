@@ -13,7 +13,14 @@ prost = "0.14.1"
 rmp-serde = "1.3.0"
 serde = { workspace = true }
 serde_bytes = "0.11"
-serde_json = "1.0.157"
+# `float_roundtrip` fixes float rounding drift (e.g. ties-to-even at 2^53) so
+# `serde_json` and `sonic_rs` agree; this intentionally changes parse results
+# for extreme values compared to builds without `float_roundtrip`.
+serde_json = { version = "1.0.157", features = ["float_roundtrip"] }
+# Deliberately NOT enabling `sonic-rs/sort_keys`: it is a workspace-wide feature
+# that would also reorder the Ably compatibility path (`AblyProtocolMessage.data`),
+# whose byte-level key order is part of the upstream contract. `MessageData`
+# object order is made deterministic at serialize time instead.
 sonic-rs = { workspace = true }
 uuid = { workspace = true }
 
@@ -23,9 +30,16 @@ ai-transport = []
 
 [dev-dependencies]
 criterion = { workspace = true }
-serde_json = "1.0.157"
+# Keep `float_roundtrip` explicit in dev-dependencies as well: fixes float
+# rounding drift and intentionally changes parse results for extreme values.
+serde_json = { version = "1.0.157", features = ["float_roundtrip"] }
 
 [[bench]]
 name = "ai_headers_bench"
 path = "benches/ai_headers_bench.rs"
+harness = false
+
+[[bench]]
+name = "serde_hot_paths"
+path = "benches/serde_hot_paths.rs"
 harness = false

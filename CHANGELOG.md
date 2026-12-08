@@ -24,6 +24,13 @@ every node runs this release.
 - APNs overrides accept the `location`, `pushtotalk`, `widgets`, `controls` and `accessory` push
   types, and `apns-priority: 1`.
 
+### Changed
+
+- JSON float output is stable for extreme values: `-0.0` is preserved instead of being rewritten
+  to `0.0`, values at 2^53 (`9007199254740993.0`) round ties-to-even the same way in every JSON
+  parser, and subnormal or extreme literals parse the same on ingest and egress. Ordinary values
+  such as `1.5`, `0.1` and regular integers are byte-identical.
+
 ### Fixed
 
 - Standalone Redis connections (a direct URL, no Sentinel) no longer stay on a primary that a

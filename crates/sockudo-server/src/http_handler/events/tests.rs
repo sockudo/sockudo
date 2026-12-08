@@ -1,5 +1,6 @@
 use super::*;
 use crate::http_handler::test_support::*;
+use axum::http::StatusCode;
 use sockudo_protocol::messages::{ApiMessageData, PusherApiMessage};
 
 #[test]

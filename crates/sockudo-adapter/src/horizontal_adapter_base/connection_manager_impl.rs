@@ -122,6 +122,19 @@ where
         }
 
         // Fall back to regular sending without delta compression
+        // Skip serializing the horizontal broadcast payload when running in single-node mode.
+        let skip_horizontal = self.should_skip_horizontal_communication().await;
+        if skip_horizontal {
+            if let Err(e) = self
+                .local_adapter
+                .send(channel, message, except, app_id, start_time_ms)
+                .await
+            {
+                warn!(channel = %channel, error = %e, "local send failed");
+            }
+            return Ok(());
+        }
+
         // Send locally first (tracked in connection manager for metrics)
         let node_id = self.horizontal.node_id.clone();
         let message_json = sonic_rs::to_string(&message)?;
@@ -161,10 +174,7 @@ where
             trace_context: crate::telemetry::current_context(),
         };
 
-        // Skip broadcasting to other nodes if we're in single-node mode
-        if !self.should_skip_horizontal_communication().await {
-            self.transport.publish_broadcast(&broadcast).await?;
-        }
+        self.transport.publish_broadcast(&broadcast).await?;
 
         Ok(())
     }
@@ -178,6 +188,17 @@ where
         start_time_ms: Option<f64>,
         envelope: Option<sockudo_core::message_envelope::MessageEnvelope>,
     ) -> Result<()> {
+        if self.should_skip_horizontal_communication().await {
+            if let Err(error) = self
+                .local_adapter
+                .send(channel, message, except, app_id, start_time_ms)
+                .await
+            {
+                warn!(channel, %error, "local send failed");
+            }
+            return Ok(());
+        }
+
         let node_id = self.horizontal.node_id.clone();
         let message_json = sonic_rs::to_string(&message)?;
         let idempotency_key = message.idempotency_key.clone();
@@ -212,9 +233,7 @@ where
             ephemeral,
             trace_context: crate::telemetry::current_context(),
         };
-        if !self.should_skip_horizontal_communication().await {
-            self.transport.publish_broadcast(&broadcast).await?;
-        }
+        self.transport.publish_broadcast(&broadcast).await?;
         Ok(())
     }
 
@@ -288,6 +307,29 @@ where
         start_time_ms: Option<f64>,
         compression: crate::connection_manager::CompressionParams<'_>,
     ) -> Result<()> {
+        if self.should_skip_horizontal_communication().await {
+            if let Err(e) = self
+                .horizontal
+                .local_adapter
+                .send_with_compression(
+                    channel,
+                    message,
+                    except,
+                    app_id,
+                    start_time_ms,
+                    crate::connection_manager::CompressionParams {
+                        delta_compression: compression.delta_compression,
+                        channel_settings: compression.channel_settings,
+                        envelope: compression.envelope,
+                    },
+                )
+                .await
+            {
+                warn!(channel = %channel, error = %e, "local send with compression failed");
+            }
+            return Ok(());
+        }
+
         let message_json = sonic_rs::to_string(&message)?;
         let event_name = message.event.clone();
         let idempotency_key = message.idempotency_key.clone();
@@ -394,10 +436,7 @@ where
             trace_context: crate::telemetry::current_context(),
         };
 
-        // Skip broadcasting to other nodes if we're in single-node mode
-        if !self.should_skip_horizontal_communication().await {
-            self.transport.publish_broadcast(&broadcast).await?;
-        }
+        self.transport.publish_broadcast(&broadcast).await?;
 
         Ok(())
     }

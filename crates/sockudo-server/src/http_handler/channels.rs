@@ -18,10 +18,11 @@ use sockudo_core::utils::{self, validate_channel_name};
 use sockudo_protocol::messages::{InfoQueryParser, PusherMessage};
 use sonic_rs::json;
 use std::sync::Arc;
-use tracing::{debug, info, instrument};
+use tracing::{debug, info, instrument, warn};
 
 use super::AppError;
 use super::ai::ai_channel_stats;
+use super::json_response::SonicJsonResponse;
 use super::system::record_api_metrics;
 
 #[derive(Debug, Deserialize)]
@@ -171,10 +172,10 @@ pub async fn channel(
     if let Some(ai_stats) = ai_channel_stats(&handler, &app, &app_id, &channel_name).await? {
         response_payload["ai"] = ai_stats;
     }
-    let response_json_bytes = sonic_rs::to_vec(&response_payload)?;
-    record_api_metrics(&handler, &app_id, 0, response_json_bytes.len()).await;
+    let response = SonicJsonResponse::ok(&response_payload)?;
+    record_api_metrics(&handler, &app_id, 0, response.len()).await;
     debug!(channel = %channel_name, "channel info retrieved");
-    Ok((StatusCode::OK, Json(response_payload)))
+    Ok(response)
 }
 
 /// How long a `/channels` listing is cached to collapse repeated polls into a
@@ -263,20 +264,23 @@ pub async fn channels(
     }
 
     let response_payload = PusherMessage::channels_list(channels_info_response_map);
-    let response_json_bytes = sonic_rs::to_vec(&response_payload)?;
-    let response_json = String::from_utf8_lossy(&response_json_bytes).into_owned();
+    let response = SonicJsonResponse::ok(&response_payload)?;
     // Best-effort cache; on failure the next poll simply recomputes.
-    let _ = handler
-        .cache_manager()
-        .set(
-            &channels_cache_key,
-            &response_json,
-            CHANNELS_LIST_CACHE_TTL_SECS,
-        )
-        .await;
-    record_api_metrics(&handler, &app_id, 0, response_json_bytes.len()).await;
+    if let Ok(response_json) = std::str::from_utf8(response.as_bytes())
+        && let Err(error) = handler
+            .cache_manager()
+            .set(
+                &channels_cache_key,
+                response_json,
+                CHANNELS_LIST_CACHE_TTL_SECS,
+            )
+            .await
+    {
+        warn!(app_id = %app_id, error = %error, "failed to cache channels list");
+    }
+    record_api_metrics(&handler, &app_id, 0, response.len()).await;
     debug!(app_id = %app_id, "channels list retrieved");
-    Ok((StatusCode::OK, Json(response_payload)).into_response())
+    Ok(response.into_response())
 }
 
 /// GET /apps/{app_id}/channels/{channel_name}/users
@@ -304,10 +308,10 @@ pub async fn channel_users(
         .map(|user_id_str| json!({ "id": user_id_str }))
         .collect::<Vec<_>>();
     let response_payload_val = json!({ "users": users_vec });
-    let response_json_bytes = sonic_rs::to_vec(&response_payload_val)?;
-    record_api_metrics(&handler, &app_id, 0, response_json_bytes.len()).await;
+    let response = SonicJsonResponse::ok(&response_payload_val)?;
+    record_api_metrics(&handler, &app_id, 0, response.len()).await;
     info!(channel = %channel_name, user_count = users_vec.len(), "channel users retrieved");
-    Ok((StatusCode::OK, Json(response_payload_val)))
+    Ok(response)
 }
 
 /// POST /apps/{app_id}/revocations
@@ -336,9 +340,9 @@ pub async fn revoke_capability_tokens(
         revoked_client_id: result.revoked_client_id,
         closed_connections: result.closed_connections,
     };
-    let response_json_bytes = sonic_rs::to_vec(&response)?;
-    record_api_metrics(&handler, &app_id, 0, response_json_bytes.len()).await;
-    Ok((StatusCode::OK, Json(response)))
+    let response = SonicJsonResponse::ok(&response)?;
+    record_api_metrics(&handler, &app_id, 0, response.len()).await;
+    Ok(response)
 }
 
 /// POST /apps/{app_id}/users/{user_id}/terminate_connections
@@ -360,11 +364,10 @@ pub async fn terminate_user_connections(
 
     info!(user_id = %user_id, "terminate user connections initiated");
 
-    let response_payload = json!({ "ok": true });
-    let response_size = sonic_rs::to_vec(&response_payload)?.len();
-    record_api_metrics(&handler, &app.id, 0, response_size).await;
+    let response = SonicJsonResponse::ok(&json!({ "ok": true }))?;
+    record_api_metrics(&handler, &app.id, 0, response.len()).await;
 
-    Ok((StatusCode::OK, Json(response_payload)))
+    Ok(response)
 }
 
 /// POST /apps/{app_id}/channels/{channel_name}/terminate_connections
@@ -443,11 +446,10 @@ pub async fn force_reconnect_user(
 
     info!(user_id = %user_id, "force reconnect user initiated");
 
-    let response_payload = json!({ "ok": true });
-    let response_size = sonic_rs::to_vec(&response_payload)?.len();
-    record_api_metrics(&handler, &app.id, 0, response_size).await;
+    let response = SonicJsonResponse::ok(&json!({ "ok": true }))?;
+    record_api_metrics(&handler, &app.id, 0, response.len()).await;
 
-    Ok((StatusCode::OK, Json(response_payload)))
+    Ok(response)
 }
 
 #[cfg(test)]
