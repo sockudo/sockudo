@@ -120,9 +120,20 @@ impl QueueManager {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LifecycleState {
+    Idle,
+    Started,
+    ShutDown { was_started: bool },
+}
+
 /// Webhook integration for processing events
 pub struct WebhookIntegration {
-    config: WebhookConfig,
+    batching: BatchingConfig,
+    retry: sockudo_core::options::WebhookRetryConfig,
+    request_timeout_ms: u64,
+    enabled: AtomicBool,
+    lifecycle: tokio::sync::Mutex<LifecycleState>,
     batched_webhooks: Arc<Mutex<Vec<JobData>>>,
     queue_manager: Option<Arc<QueueManager>>,
     app_manager: Arc<dyn AppManager + Send + Sync>,
@@ -135,15 +146,41 @@ pub struct WebhookIntegration {
 }
 
 impl WebhookIntegration {
-    pub async fn new(
+    /// Construct a [`WebhookIntegration`] and validate queue delivery guarantees without
+    /// starting queue consumers or the batching flush task. Call [`Self::start`] once
+    /// apps and other server dependencies are initialized.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the configured queue backend fails delivery guarantee
+    /// validation (for example, `Error::Config` when strict redrive validation fails).
+    pub async fn new_deferred(
         config: WebhookConfig,
         app_manager: Arc<dyn AppManager + Send + Sync>,
         queue_manager: Option<Arc<QueueManager>>,
     ) -> Result<Self> {
-        let mut integration = Self {
-            config,
+        let mut enabled = config.enabled;
+        let stored_queue_manager = if enabled {
+            if let Some(qm) = queue_manager {
+                qm.validate_delivery_guarantees(WEBHOOK_QUEUE_NAME).await?;
+                Some(qm)
+            } else {
+                warn!("webhooks enabled but no queue manager provided, disabling webhooks");
+                enabled = false;
+                None
+            }
+        } else {
+            None
+        };
+
+        Ok(Self {
+            batching: config.batching,
+            retry: config.retry,
+            request_timeout_ms: config.request_timeout_ms,
+            enabled: AtomicBool::new(enabled),
+            lifecycle: tokio::sync::Mutex::new(LifecycleState::Idle),
             batched_webhooks: Arc::new(Mutex::new(Vec::new())),
-            queue_manager: None,
+            queue_manager: stored_queue_manager,
             app_manager,
             deferred_tasks: TaskTracker::new(),
             enqueue_tasks: TaskTracker::new(),
@@ -151,29 +188,67 @@ impl WebhookIntegration {
             batching_stop: CancellationToken::new(),
             closed: AtomicBool::new(false),
             deferred_closed: AtomicBool::new(false),
-        };
+        })
+    }
 
-        if integration.config.enabled {
-            if let Some(qm) = queue_manager {
-                integration.setup_webhook_processor(qm).await?;
-            } else {
-                warn!("webhooks enabled but no queue manager provided, disabling webhooks");
-                integration.config.enabled = false;
-            }
-        }
-
-        if integration.config.enabled && integration.config.batching.enabled {
-            integration.start_batching_task();
-        }
-
+    /// Construct a [`WebhookIntegration`], validate queue delivery guarantees, and
+    /// immediately start queue consumers and the optional batching flush task.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if queue delivery guarantee validation fails or if starting
+    /// the queue processor fails.
+    pub async fn new(
+        config: WebhookConfig,
+        app_manager: Arc<dyn AppManager + Send + Sync>,
+        queue_manager: Option<Arc<QueueManager>>,
+    ) -> Result<Self> {
+        let integration = Self::new_deferred(config, app_manager, queue_manager).await?;
+        integration.start().await?;
         Ok(integration)
     }
 
-    async fn setup_webhook_processor(&mut self, queue_manager: Arc<QueueManager>) -> Result<()> {
+    /// Start webhook queue consumers and the optional batching flush task.
+    ///
+    /// Serialized against concurrent [`Self::start`] and [`Self::shutdown`] calls:
+    /// concurrent callers wait until setup completes, repeated calls after a successful
+    /// start are no-ops, failed starts remain retryable, and calls after shutdown are
+    /// no-ops.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the integration is enabled without an attached queue manager
+    /// or if [`QueueManager::process_queue`] fails.
+    pub async fn start(&self) -> Result<()> {
+        let mut state = self.lifecycle.lock().await;
+        if !self.is_enabled()
+            || self.closed.load(Ordering::Acquire)
+            || *state != LifecycleState::Idle
+        {
+            return Ok(());
+        }
+        let Some(queue_manager) = self.queue_manager.as_deref() else {
+            debug_assert!(
+                false,
+                "enabled webhook integration must have a queue manager"
+            );
+            return Err(Error::Internal(
+                "Queue manager not initialized for webhooks".to_string(),
+            ));
+        };
+        self.setup_webhook_processor(queue_manager).await?;
+        if self.batching.enabled && !self.closed.load(Ordering::Acquire) {
+            self.start_batching_task();
+        }
+        *state = LifecycleState::Started;
+        Ok(())
+    }
+
+    async fn setup_webhook_processor(&self, queue_manager: &QueueManager) -> Result<()> {
         let webhook_sender = Arc::new(WebhookSender::new(
             self.app_manager.clone(),
-            self.config.retry.clone(),
-            self.config.request_timeout_ms,
+            self.retry.clone(),
+            self.request_timeout_ms,
         ));
         let sender_clone = webhook_sender.clone();
 
@@ -195,23 +270,19 @@ impl WebhookIntegration {
         });
 
         queue_manager
-            .validate_delivery_guarantees(WEBHOOK_QUEUE_NAME)
-            .await?;
-        queue_manager
             .process_queue(WEBHOOK_QUEUE_NAME, processor)
             .await?;
-        self.queue_manager = Some(queue_manager);
         Ok(())
     }
 
     fn start_batching_task(&self) {
-        if !self.config.batching.enabled {
+        if !self.batching.enabled {
             return;
         }
         let queue_manager_clone = self.queue_manager.clone();
         let batched_webhooks_clone = self.batched_webhooks.clone();
-        let batch_duration = self.config.batching.duration;
-        let batch_size = self.config.batching.size.max(1);
+        let batch_duration = self.batching.duration;
+        let batch_size = self.batching.size.max(1);
         let stop = self.batching_stop.clone();
 
         self.batching_tasks.spawn(async move {
@@ -272,6 +343,13 @@ impl WebhookIntegration {
 
     /// Drain producers, join the interval task, then flush the final batch. Call after
     /// socket cleanup and presence leases have drained. The caller must bound this wait.
+    /// Repeated calls re-enter the memory-queue drain when consumers were started, so a
+    /// retried shutdown still waits for accepted jobs.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if flushing the final batched webhooks fails or if polling
+    /// memory-queue drain statistics fails.
     pub async fn shutdown(&self) -> Result<usize> {
         self.deferred_closed.store(true, Ordering::Release);
         self.deferred_tasks.close();
@@ -279,13 +357,25 @@ impl WebhookIntegration {
         self.closed.store(true, Ordering::Release);
         self.enqueue_tasks.close();
         self.enqueue_tasks.wait().await;
+        let consumers_started = {
+            let mut state = self.lifecycle.lock().await;
+            let consumers_started = match *state {
+                LifecycleState::Idle => false,
+                LifecycleState::Started => true,
+                LifecycleState::ShutDown { was_started } => was_started,
+            };
+            *state = LifecycleState::ShutDown {
+                was_started: consumers_started,
+            };
+            consumers_started
+        };
         self.batching_stop.cancel();
         self.batching_tasks.close();
         self.batching_tasks.wait().await;
         let flush_result = Self::drain_batched_webhooks(
             &self.batched_webhooks,
             &self.queue_manager,
-            self.config.batching.size.max(1),
+            self.batching.size.max(1),
         )
         .await;
         if let Err(error) = &flush_result {
@@ -296,7 +386,8 @@ impl WebhookIntegration {
         // queues retain queued work; waiting for their global depth would include peers.
         // A batch can be partially accepted before enqueue fails, so drain accepted
         // jobs within the caller's budget before returning the original flush error.
-        if let Some(queue) = &self.queue_manager
+        if consumers_started
+            && let Some(queue) = &self.queue_manager
             && queue.driver.backend() == sockudo_core::queue::QueueBackendKind::Memory
         {
             loop {
@@ -310,8 +401,15 @@ impl WebhookIntegration {
         flush_result
     }
 
+    #[must_use]
     pub fn is_enabled(&self) -> bool {
-        self.config.enabled
+        self.enabled.load(Ordering::Acquire)
+    }
+
+    /// Stop accepting new webhook enqueues and prevent future [`Self::start`] calls
+    /// from starting consumers. Does not stop queue consumers that are already running.
+    pub fn disable_enqueue(&self) {
+        self.enabled.store(false, Ordering::Release);
     }
 
     async fn add_webhook(&self, mut job_data: JobData) -> Result<()> {
@@ -323,7 +421,7 @@ impl WebhookIntegration {
             return Ok(());
         }
         crate::telemetry::capture(&mut job_data);
-        if self.config.batching.enabled {
+        if self.batching.enabled {
             self.batched_webhooks.lock().push(job_data);
         } else if let Some(qm) = &self.queue_manager {
             job_data.job_id = Some(uuid::Uuid::new_v4().simple().to_string());
@@ -1093,7 +1191,8 @@ mod tests {
         )
         .await
         .unwrap();
-        integration.config.enabled = true;
+        integration.enabled.store(true, Ordering::Release);
+        *integration.lifecycle.get_mut() = LifecycleState::Started;
         integration.queue_manager = Some(Arc::new(QueueManager::new(Box::new(driver.clone()))));
         for user in ["accepted", "rejected"] {
             integration
@@ -1819,5 +1918,439 @@ mod tests {
         assert_ne!(merged[0].job_id, merged[1].job_id);
         assert_eq!(merged[0].payload.events.len(), 2);
         assert_eq!(merged[1].payload.events.len(), 1);
+    }
+
+    struct CountingProcessQueueDriver {
+        process_calls: Arc<std::sync::atomic::AtomicUsize>,
+        fail_process: Arc<AtomicBool>,
+    }
+
+    #[async_trait::async_trait]
+    impl QueueInterface for CountingProcessQueueDriver {
+        async fn add_to_queue(&self, _: &str, _: JobData) -> Result<()> {
+            Ok(())
+        }
+        async fn process_queue(&self, _: &str, _: JobProcessorFnAsync) -> Result<()> {
+            self.process_calls.fetch_add(1, Ordering::AcqRel);
+            if self.fail_process.load(Ordering::Acquire) {
+                return Err(Error::Queue("injected process_queue failure".into()));
+            }
+            Ok(())
+        }
+        async fn disconnect(&self) -> Result<()> {
+            Ok(())
+        }
+        async fn check_health(&self) -> Result<()> {
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn deferred_start_does_not_consume_until_started() {
+        let driver = MemoryQueueManager::new();
+        driver.start_processing();
+
+        let app = removal_app();
+        let app_manager = Arc::new(MemoryAppManager::new());
+        let integration = WebhookIntegration::new_deferred(
+            WebhookConfig::default(),
+            app_manager.clone(),
+            Some(Arc::new(QueueManager::new(Box::new(driver.clone())))),
+        )
+        .await
+        .unwrap();
+
+        integration
+            .send_member_removed(&app, "presence-room", "user-1")
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let stats = driver.stats(WEBHOOK_QUEUE_NAME).await.unwrap();
+        assert_eq!(
+            stats.ready,
+            Some(1),
+            "job must remain queued before start() is called"
+        );
+        assert_eq!(stats.active, Some(0));
+        assert_eq!(stats.completed, Some(0));
+
+        app_manager.create_app(app).await.unwrap();
+        integration.start().await.unwrap();
+        tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                let stats = driver.stats(WEBHOOK_QUEUE_NAME).await.unwrap();
+                if stats.ready == Some(0) && stats.active == Some(0) {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("consumer should drain queued job once start() is called");
+        driver.disconnect().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn start_is_idempotent_and_resets_on_process_queue_error() {
+        let process_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let fail_process = Arc::new(AtomicBool::new(true));
+        let integration = WebhookIntegration::new_deferred(
+            WebhookConfig::default(),
+            Arc::new(MemoryAppManager::new()),
+            Some(Arc::new(QueueManager::new(Box::new(
+                CountingProcessQueueDriver {
+                    process_calls: process_calls.clone(),
+                    fail_process: fail_process.clone(),
+                },
+            )))),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(process_calls.load(Ordering::Acquire), 0);
+        assert!(integration.start().await.is_err());
+        assert_eq!(process_calls.load(Ordering::Acquire), 1);
+
+        fail_process.store(false, Ordering::Release);
+        integration.start().await.unwrap();
+        integration.start().await.unwrap();
+        assert_eq!(
+            process_calls.load(Ordering::Acquire),
+            2,
+            "start() must retry after failure and then be idempotent"
+        );
+    }
+
+    #[tokio::test]
+    async fn shutdown_before_start_on_memory_queue_returns_without_hanging() {
+        let driver = MemoryQueueManager::new();
+        let integration = WebhookIntegration::new_deferred(
+            WebhookConfig::default(),
+            Arc::new(MemoryAppManager::new()),
+            Some(Arc::new(QueueManager::new(Box::new(driver.clone())))),
+        )
+        .await
+        .unwrap();
+
+        integration
+            .send_member_removed(&removal_app(), "presence-room", "user-1")
+            .await
+            .unwrap();
+        assert_eq!(
+            driver.stats(WEBHOOK_QUEUE_NAME).await.unwrap().ready,
+            Some(1)
+        );
+
+        let flushed = tokio::time::timeout(Duration::from_secs(1), integration.shutdown())
+            .await
+            .expect("shutdown() before start() must not hang waiting for unstarted memory workers")
+            .unwrap();
+        assert_eq!(flushed, 0);
+    }
+
+    #[tokio::test]
+    async fn start_after_shutdown_is_a_noop() {
+        let process_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let integration = WebhookIntegration::new_deferred(
+            WebhookConfig {
+                batching: BatchingConfig {
+                    enabled: true,
+                    duration: 10,
+                    size: 10,
+                },
+                ..Default::default()
+            },
+            Arc::new(MemoryAppManager::new()),
+            Some(Arc::new(QueueManager::new(Box::new(
+                CountingProcessQueueDriver {
+                    process_calls: process_calls.clone(),
+                    fail_process: Arc::new(AtomicBool::new(false)),
+                },
+            )))),
+        )
+        .await
+        .unwrap();
+
+        integration.shutdown().await.unwrap();
+        integration.start().await.unwrap();
+        assert_eq!(
+            process_calls.load(Ordering::Acquire),
+            0,
+            "start() after shutdown() must not start queue processors"
+        );
+        assert_eq!(
+            *integration.lifecycle.lock().await,
+            LifecycleState::ShutDown { was_started: false },
+            "lifecycle must remain ShutDown when start() is called after shutdown()"
+        );
+    }
+
+    struct BlockingMemoryQueueDriver {
+        inner: MemoryQueueManager,
+        process_calls: Arc<std::sync::atomic::AtomicUsize>,
+        entered: Arc<tokio::sync::Notify>,
+        release: Arc<tokio::sync::Semaphore>,
+        fail_process: Arc<AtomicBool>,
+    }
+
+    #[async_trait::async_trait]
+    impl QueueInterface for BlockingMemoryQueueDriver {
+        async fn add_to_queue(&self, queue_name: &str, data: JobData) -> Result<()> {
+            self.inner.add_to_queue(queue_name, data).await
+        }
+        async fn process_queue(
+            &self,
+            queue_name: &str,
+            callback: JobProcessorFnAsync,
+        ) -> Result<()> {
+            self.process_calls.fetch_add(1, Ordering::AcqRel);
+            self.entered.notify_one();
+            self.release.acquire().await.unwrap().forget();
+            if self.fail_process.load(Ordering::Acquire) {
+                return Err(Error::Queue("injected process_queue failure".into()));
+            }
+            self.inner.process_queue(queue_name, callback).await
+        }
+        async fn disconnect(&self) -> Result<()> {
+            self.inner.disconnect().await
+        }
+        async fn check_health(&self) -> Result<()> {
+            self.inner.check_health().await
+        }
+        fn backend(&self) -> sockudo_core::queue::QueueBackendKind {
+            self.inner.backend()
+        }
+        async fn stats(&self, queue_name: &str) -> Result<sockudo_core::queue::QueueStats> {
+            self.inner.stats(queue_name).await
+        }
+    }
+
+    #[tokio::test]
+    async fn concurrent_start_waits_for_in_flight_setup() {
+        let process_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let release = Arc::new(tokio::sync::Semaphore::new(0));
+        let integration = Arc::new(
+            WebhookIntegration::new_deferred(
+                WebhookConfig::default(),
+                Arc::new(MemoryAppManager::new()),
+                Some(Arc::new(QueueManager::new(Box::new(
+                    BlockingMemoryQueueDriver {
+                        inner: MemoryQueueManager::new(),
+                        process_calls: process_calls.clone(),
+                        entered: entered.clone(),
+                        release: release.clone(),
+                        fail_process: Arc::new(AtomicBool::new(false)),
+                    },
+                )))),
+            )
+            .await
+            .unwrap(),
+        );
+
+        let first = tokio::spawn({
+            let integration = integration.clone();
+            async move { integration.start().await }
+        });
+        tokio::time::timeout(Duration::from_secs(2), entered.notified())
+            .await
+            .unwrap();
+
+        let second = tokio::spawn({
+            let integration = integration.clone();
+            async move { integration.start().await }
+        });
+        tokio::task::yield_now().await;
+        assert!(
+            !second.is_finished(),
+            "concurrent start() must wait until consumers finish starting"
+        );
+
+        release.add_permits(1);
+        tokio::time::timeout(Duration::from_secs(2), first)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(2), second)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(process_calls.load(Ordering::Acquire), 1);
+    }
+
+    #[tokio::test]
+    async fn concurrent_shutdown_during_failed_start_does_not_hang_memory_drain() {
+        let inner = MemoryQueueManager::new();
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let release = Arc::new(tokio::sync::Semaphore::new(0));
+        let integration = Arc::new(
+            WebhookIntegration::new_deferred(
+                WebhookConfig::default(),
+                Arc::new(MemoryAppManager::new()),
+                Some(Arc::new(QueueManager::new(Box::new(
+                    BlockingMemoryQueueDriver {
+                        inner: inner.clone(),
+                        process_calls: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+                        entered: entered.clone(),
+                        release: release.clone(),
+                        fail_process: Arc::new(AtomicBool::new(true)),
+                    },
+                )))),
+            )
+            .await
+            .unwrap(),
+        );
+
+        integration
+            .send_member_removed(&removal_app(), "presence-room", "user-1")
+            .await
+            .unwrap();
+        assert_eq!(
+            inner.stats(WEBHOOK_QUEUE_NAME).await.unwrap().ready,
+            Some(1)
+        );
+
+        let start_task = tokio::spawn({
+            let integration = integration.clone();
+            async move { integration.start().await }
+        });
+        tokio::time::timeout(Duration::from_secs(2), entered.notified())
+            .await
+            .unwrap();
+
+        let shutdown_task = tokio::spawn({
+            let integration = integration.clone();
+            async move { integration.shutdown().await }
+        });
+        tokio::task::yield_now().await;
+        assert!(
+            !shutdown_task.is_finished(),
+            "shutdown() must serialize behind in-flight start()"
+        );
+
+        release.add_permits(1);
+        assert!(
+            tokio::time::timeout(Duration::from_secs(2), start_task)
+                .await
+                .unwrap()
+                .unwrap()
+                .is_err()
+        );
+        let flushed = tokio::time::timeout(Duration::from_secs(1), shutdown_task)
+            .await
+            .expect("shutdown() must not hang on memory drain after failed start()")
+            .unwrap()
+            .unwrap();
+        assert_eq!(flushed, 0);
+    }
+
+    struct HoldingConsumerMemoryQueueDriver {
+        inner: MemoryQueueManager,
+        job_started: Arc<tokio::sync::Notify>,
+        release: Arc<tokio::sync::Semaphore>,
+    }
+
+    #[async_trait::async_trait]
+    impl QueueInterface for HoldingConsumerMemoryQueueDriver {
+        async fn add_to_queue(&self, queue_name: &str, data: JobData) -> Result<()> {
+            self.inner.add_to_queue(queue_name, data).await
+        }
+        async fn process_queue(&self, queue_name: &str, _: JobProcessorFnAsync) -> Result<()> {
+            let job_started = self.job_started.clone();
+            let release = self.release.clone();
+            self.inner
+                .process_queue(
+                    queue_name,
+                    Box::new(move |_| {
+                        let job_started = job_started.clone();
+                        let release = release.clone();
+                        Box::pin(async move {
+                            job_started.notify_one();
+                            release.acquire().await.unwrap().forget();
+                            Ok(())
+                        })
+                    }),
+                )
+                .await
+        }
+        async fn disconnect(&self) -> Result<()> {
+            self.inner.disconnect().await
+        }
+        async fn check_health(&self) -> Result<()> {
+            self.inner.check_health().await
+        }
+        fn backend(&self) -> sockudo_core::queue::QueueBackendKind {
+            self.inner.backend()
+        }
+        async fn stats(&self, queue_name: &str) -> Result<sockudo_core::queue::QueueStats> {
+            self.inner.stats(queue_name).await
+        }
+    }
+
+    #[tokio::test]
+    async fn shutdown_retry_after_cancel_still_drains_memory_queue() {
+        let inner = MemoryQueueManager::new();
+        inner.start_processing();
+        let job_started = Arc::new(tokio::sync::Notify::new());
+        let release = Arc::new(tokio::sync::Semaphore::new(0));
+        let integration = WebhookIntegration::new(
+            WebhookConfig::default(),
+            Arc::new(MemoryAppManager::new()),
+            Some(Arc::new(QueueManager::new(Box::new(
+                HoldingConsumerMemoryQueueDriver {
+                    inner: inner.clone(),
+                    job_started: job_started.clone(),
+                    release: release.clone(),
+                },
+            )))),
+        )
+        .await
+        .unwrap();
+
+        integration
+            .send_member_removed(&removal_app(), "presence-room", "user-1")
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(2), job_started.notified())
+            .await
+            .expect("consumer should pick up the queued job");
+        assert_eq!(
+            inner.stats(WEBHOOK_QUEUE_NAME).await.unwrap().active,
+            Some(1)
+        );
+
+        {
+            let mut first_shutdown = std::pin::pin!(integration.shutdown());
+            assert!(
+                futures::poll!(&mut first_shutdown).is_pending(),
+                "first shutdown must wait for the in-flight memory job"
+            );
+            // Dropping `first_shutdown` simulates cancelling the drain at a timeout.
+        }
+        assert_eq!(
+            *integration.lifecycle.lock().await,
+            LifecycleState::ShutDown { was_started: true }
+        );
+
+        let mut retry_shutdown = std::pin::pin!(integration.shutdown());
+        assert!(
+            futures::poll!(&mut retry_shutdown).is_pending(),
+            "retried shutdown must still wait for accepted memory jobs"
+        );
+
+        release.add_permits(1);
+        let flushed = tokio::time::timeout(Duration::from_secs(2), &mut retry_shutdown)
+            .await
+            .expect("retried shutdown must complete once the active job finishes")
+            .unwrap();
+        assert_eq!(flushed, 0);
+
+        let stats = inner.stats(WEBHOOK_QUEUE_NAME).await.unwrap();
+        assert_eq!(stats.ready, Some(0));
+        assert_eq!(stats.active, Some(0));
+        assert_eq!(stats.completed, Some(1));
+        inner.disconnect().await.unwrap();
     }
 }

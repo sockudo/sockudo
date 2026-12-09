@@ -1088,6 +1088,7 @@ mod tests {
         }))
         .unwrap();
         let server = SockudoServer::new(config).await.unwrap();
+        server.init().await.unwrap();
         server.state.running.store(false, Ordering::SeqCst);
         let app = App::from_policy(
             "drain-test".into(),
