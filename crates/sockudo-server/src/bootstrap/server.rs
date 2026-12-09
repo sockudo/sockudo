@@ -69,6 +69,21 @@ fn resolve_redis_cluster_queue_nodes(config: &ServerOptions) -> Vec<String> {
 
 impl SockudoServer {
     pub(crate) async fn new(config: ServerOptions) -> Result<Self> {
+        Box::pin(Self::new_inner(config, None)).await
+    }
+
+    #[cfg(test)]
+    async fn new_with_queue_manager(
+        config: ServerOptions,
+        queue_manager: Arc<QueueManager>,
+    ) -> Result<Self> {
+        Box::pin(Self::new_inner(config, Some(queue_manager))).await
+    }
+
+    async fn new_inner(
+        config: ServerOptions,
+        queue_manager_override: Option<Arc<QueueManager>>,
+    ) -> Result<Self> {
         let debug_enabled = config.debug;
         info!(debug = debug_enabled, "initializing sockudo server");
 
@@ -275,230 +290,233 @@ impl SockudoServer {
             queue_redis_url_arg = Some(&owned_default_queue_redis_url);
         }
 
-        let queue_manager_opt = match config.queue.driver {
-            QueueDriver::Sqs => {
-                match QueueManagerFactory::create_sqs_with_reliability(
-                    config.queue.sqs.clone(),
-                    config.queue.reliability.clone(),
-                )
-                .await
-                {
-                    Ok(queue_driver_impl) => {
-                        info!(queue_driver = "sqs", "queue manager initialized");
-                        Some(Arc::new(QueueManager::new(queue_driver_impl)))
-                    }
-                    Err(e) => {
-                        warn!(queue_driver = "sqs", error = %e, "queue manager initialization failed, queues disabled");
-                        None
-                    }
-                }
-            }
-            QueueDriver::Sns => {
-                match QueueManagerFactory::create_sns_with_reliability(
-                    config.queue.sns.clone(),
-                    config.queue.reliability.clone(),
-                )
-                .await
-                {
-                    Ok(queue_driver_impl) => {
-                        info!(queue_driver = "sns", "queue manager initialized");
-                        Some(Arc::new(QueueManager::new(queue_driver_impl)))
-                    }
-                    Err(e) => {
-                        warn!(queue_driver = "sns", error = %e, "queue manager initialization failed, queues disabled");
-                        None
-                    }
-                }
-            }
-            QueueDriver::Nats => {
-                match QueueManagerFactory::create_nats_with_reliability(
-                    config.queue.nats.clone(),
-                    config.queue.reliability.clone(),
-                )
-                .await
-                {
-                    Ok(queue_driver_impl) => {
-                        info!(queue_driver = "nats", "queue manager initialized");
-                        Some(Arc::new(QueueManager::new(queue_driver_impl)))
-                    }
-                    Err(e) => {
-                        warn!(queue_driver = "nats", error = %e, "queue manager initialization failed, queues disabled");
-                        None
-                    }
-                }
-            }
-            QueueDriver::RabbitMq => {
-                match QueueManagerFactory::create_rabbitmq_with_reliability(
-                    config.queue.rabbitmq.clone(),
-                    config.queue.reliability.clone(),
-                )
-                .await
-                {
-                    Ok(queue_driver_impl) => {
-                        info!(queue_driver = "rabbitmq", "queue manager initialized");
-                        Some(Arc::new(QueueManager::new(queue_driver_impl)))
-                    }
-                    Err(e) => {
-                        warn!(queue_driver = "rabbitmq", error = %e, "queue manager initialization failed, queues disabled");
-                        None
-                    }
-                }
-            }
-            QueueDriver::Kafka => {
-                match QueueManagerFactory::create_kafka_with_reliability(
-                    config.queue.kafka.clone(),
-                    config.queue.reliability.clone(),
-                )
-                .await
-                {
-                    Ok(queue_driver_impl) => {
-                        info!(queue_driver = "kafka", "queue manager initialized");
-                        Some(Arc::new(QueueManager::new(queue_driver_impl)))
-                    }
-                    Err(e) => {
-                        warn!(queue_driver = "kafka", error = %e, "queue manager initialization failed, queues disabled");
-                        None
-                    }
-                }
-            }
-            QueueDriver::Iggy => {
-                match QueueManagerFactory::create_iggy_with_reliability(
-                    config.queue.iggy.clone(),
-                    config.queue.reliability.clone(),
-                )
-                .await
-                {
-                    Ok(queue_driver_impl) => {
-                        info!(queue_driver = "iggy", "queue manager initialized");
-                        Some(Arc::new(QueueManager::new(queue_driver_impl)))
-                    }
-                    Err(e) => {
-                        warn!(queue_driver = "iggy", error = %e, "queue manager initialization failed, queues disabled");
-                        None
-                    }
-                }
-            }
-            QueueDriver::Pulsar => {
-                match QueueManagerFactory::create_pulsar_with_reliability(
-                    config.queue.pulsar.clone(),
-                    config.queue.reliability.clone(),
-                )
-                .await
-                {
-                    Ok(queue_driver_impl) => {
-                        info!(queue_driver = "pulsar", "queue manager initialized");
-                        Some(Arc::new(QueueManager::new(queue_driver_impl)))
-                    }
-                    Err(e) => {
-                        warn!(queue_driver = "pulsar", error = %e, "queue manager initialization failed, queues disabled");
-                        None
-                    }
-                }
-            }
-            QueueDriver::GooglePubSub => {
-                match QueueManagerFactory::create_google_pubsub_with_reliability(
-                    config.queue.google_pubsub.clone(),
-                    config.queue.reliability.clone(),
-                )
-                .await
-                {
-                    Ok(queue_driver_impl) => {
-                        info!(queue_driver = "google_pubsub", "queue manager initialized");
-                        Some(Arc::new(QueueManager::new(queue_driver_impl)))
-                    }
-                    Err(e) => {
-                        warn!(queue_driver = "google_pubsub", error = %e, "queue manager initialization failed, queues disabled");
-                        None
-                    }
-                }
-            }
-            QueueDriver::None => {
-                info!(queue_driver = "none", "queue manager disabled");
-                None
-            }
-            QueueDriver::Redis | QueueDriver::RedisCluster | QueueDriver::Memory => {
-                let (
-                    queue_redis_url_or_nodes,
-                    queue_prefix,
-                    queue_concurrency,
-                    queue_response_timeout_ms,
-                ) = match config.queue.driver {
-                    QueueDriver::Redis => {
-                        let owned_default_queue_redis_url: String;
-                        let queue_redis_url_arg: Option<&str>;
-
-                        if let Some(url_override) = config.queue.redis.url_override.as_ref() {
-                            queue_redis_url_arg = Some(url_override.as_str());
-                        } else {
-                            owned_default_queue_redis_url = config.database.redis.to_url();
-                            queue_redis_url_arg = Some(&owned_default_queue_redis_url);
+        let queue_manager_opt = match queue_manager_override {
+            Some(queue_manager) => Some(queue_manager),
+            None => match config.queue.driver {
+                QueueDriver::Sqs => {
+                    match QueueManagerFactory::create_sqs_with_reliability(
+                        config.queue.sqs.clone(),
+                        config.queue.reliability.clone(),
+                    )
+                    .await
+                    {
+                        Ok(queue_driver_impl) => {
+                            info!(queue_driver = "sqs", "queue manager initialized");
+                            Some(Arc::new(QueueManager::new(queue_driver_impl)))
                         }
-
-                        (
-                            queue_redis_url_arg.map(|s| s.to_string()),
-                            config
-                                .queue
-                                .redis
-                                .prefix
-                                .as_deref()
-                                .unwrap_or("sockudo_queue:"),
-                            config.queue.redis.concurrency as usize,
-                            Some(config.queue.redis.response_timeout_ms),
-                        )
-                    }
-                    QueueDriver::RedisCluster => {
-                        let cluster_nodes = resolve_redis_cluster_queue_nodes(&config);
-
-                        let nodes_str = cluster_nodes.join(",");
-
-                        (
-                            Some(nodes_str),
-                            config
-                                .queue
-                                .redis_cluster
-                                .prefix
-                                .as_deref()
-                                .unwrap_or("sockudo_queue:"),
-                            config.queue.redis_cluster.concurrency as usize,
-                            Some(config.queue.redis_cluster.request_timeout_ms),
-                        )
-                    }
-                    _ => (None, "sockudo_queue:", 5, None),
-                };
-
-                let queue_sentinel = match config.queue.driver {
-                    QueueDriver::Redis if config.queue.redis.url_override.is_none() => {
-                        config.database.redis.sentinel_spec()
-                    }
-                    _ => None,
-                };
-
-                match QueueManagerFactory::create_with_redis_connection_options(
-                    config.queue.driver.as_ref(),
-                    queue_redis_url_or_nodes.as_deref(),
-                    Some(queue_prefix),
-                    Some(queue_concurrency),
-                    queue_response_timeout_ms,
-                    config.queue.reliability.clone(),
-                    queue_sentinel,
-                    config.database.redis.master_tls.clone(),
-                )
-                .await
-                {
-                    Ok(queue_driver_impl) => {
-                        info!(queue_driver = ?config.queue.driver, "queue manager initialized");
-                        Some(Arc::new(QueueManager::new(queue_driver_impl)))
-                    }
-                    Err(e) => {
-                        warn!(
-                            queue_driver = ?config.queue.driver,
-                            error = %e,
-                            "queue manager initialization failed, queues disabled"
-                        );
-                        None
+                        Err(e) => {
+                            warn!(queue_driver = "sqs", error = %e, "queue manager initialization failed, queues disabled");
+                            None
+                        }
                     }
                 }
-            }
+                QueueDriver::Sns => {
+                    match QueueManagerFactory::create_sns_with_reliability(
+                        config.queue.sns.clone(),
+                        config.queue.reliability.clone(),
+                    )
+                    .await
+                    {
+                        Ok(queue_driver_impl) => {
+                            info!(queue_driver = "sns", "queue manager initialized");
+                            Some(Arc::new(QueueManager::new(queue_driver_impl)))
+                        }
+                        Err(e) => {
+                            warn!(queue_driver = "sns", error = %e, "queue manager initialization failed, queues disabled");
+                            None
+                        }
+                    }
+                }
+                QueueDriver::Nats => {
+                    match QueueManagerFactory::create_nats_with_reliability(
+                        config.queue.nats.clone(),
+                        config.queue.reliability.clone(),
+                    )
+                    .await
+                    {
+                        Ok(queue_driver_impl) => {
+                            info!(queue_driver = "nats", "queue manager initialized");
+                            Some(Arc::new(QueueManager::new(queue_driver_impl)))
+                        }
+                        Err(e) => {
+                            warn!(queue_driver = "nats", error = %e, "queue manager initialization failed, queues disabled");
+                            None
+                        }
+                    }
+                }
+                QueueDriver::RabbitMq => {
+                    match QueueManagerFactory::create_rabbitmq_with_reliability(
+                        config.queue.rabbitmq.clone(),
+                        config.queue.reliability.clone(),
+                    )
+                    .await
+                    {
+                        Ok(queue_driver_impl) => {
+                            info!(queue_driver = "rabbitmq", "queue manager initialized");
+                            Some(Arc::new(QueueManager::new(queue_driver_impl)))
+                        }
+                        Err(e) => {
+                            warn!(queue_driver = "rabbitmq", error = %e, "queue manager initialization failed, queues disabled");
+                            None
+                        }
+                    }
+                }
+                QueueDriver::Kafka => {
+                    match QueueManagerFactory::create_kafka_with_reliability(
+                        config.queue.kafka.clone(),
+                        config.queue.reliability.clone(),
+                    )
+                    .await
+                    {
+                        Ok(queue_driver_impl) => {
+                            info!(queue_driver = "kafka", "queue manager initialized");
+                            Some(Arc::new(QueueManager::new(queue_driver_impl)))
+                        }
+                        Err(e) => {
+                            warn!(queue_driver = "kafka", error = %e, "queue manager initialization failed, queues disabled");
+                            None
+                        }
+                    }
+                }
+                QueueDriver::Iggy => {
+                    match QueueManagerFactory::create_iggy_with_reliability(
+                        config.queue.iggy.clone(),
+                        config.queue.reliability.clone(),
+                    )
+                    .await
+                    {
+                        Ok(queue_driver_impl) => {
+                            info!(queue_driver = "iggy", "queue manager initialized");
+                            Some(Arc::new(QueueManager::new(queue_driver_impl)))
+                        }
+                        Err(e) => {
+                            warn!(queue_driver = "iggy", error = %e, "queue manager initialization failed, queues disabled");
+                            None
+                        }
+                    }
+                }
+                QueueDriver::Pulsar => {
+                    match QueueManagerFactory::create_pulsar_with_reliability(
+                        config.queue.pulsar.clone(),
+                        config.queue.reliability.clone(),
+                    )
+                    .await
+                    {
+                        Ok(queue_driver_impl) => {
+                            info!(queue_driver = "pulsar", "queue manager initialized");
+                            Some(Arc::new(QueueManager::new(queue_driver_impl)))
+                        }
+                        Err(e) => {
+                            warn!(queue_driver = "pulsar", error = %e, "queue manager initialization failed, queues disabled");
+                            None
+                        }
+                    }
+                }
+                QueueDriver::GooglePubSub => {
+                    match QueueManagerFactory::create_google_pubsub_with_reliability(
+                        config.queue.google_pubsub.clone(),
+                        config.queue.reliability.clone(),
+                    )
+                    .await
+                    {
+                        Ok(queue_driver_impl) => {
+                            info!(queue_driver = "google_pubsub", "queue manager initialized");
+                            Some(Arc::new(QueueManager::new(queue_driver_impl)))
+                        }
+                        Err(e) => {
+                            warn!(queue_driver = "google_pubsub", error = %e, "queue manager initialization failed, queues disabled");
+                            None
+                        }
+                    }
+                }
+                QueueDriver::None => {
+                    info!(queue_driver = "none", "queue manager disabled");
+                    None
+                }
+                QueueDriver::Redis | QueueDriver::RedisCluster | QueueDriver::Memory => {
+                    let (
+                        queue_redis_url_or_nodes,
+                        queue_prefix,
+                        queue_concurrency,
+                        queue_response_timeout_ms,
+                    ) = match config.queue.driver {
+                        QueueDriver::Redis => {
+                            let owned_default_queue_redis_url: String;
+                            let queue_redis_url_arg: Option<&str>;
+
+                            if let Some(url_override) = config.queue.redis.url_override.as_ref() {
+                                queue_redis_url_arg = Some(url_override.as_str());
+                            } else {
+                                owned_default_queue_redis_url = config.database.redis.to_url();
+                                queue_redis_url_arg = Some(&owned_default_queue_redis_url);
+                            }
+
+                            (
+                                queue_redis_url_arg.map(|s| s.to_string()),
+                                config
+                                    .queue
+                                    .redis
+                                    .prefix
+                                    .as_deref()
+                                    .unwrap_or("sockudo_queue:"),
+                                config.queue.redis.concurrency as usize,
+                                Some(config.queue.redis.response_timeout_ms),
+                            )
+                        }
+                        QueueDriver::RedisCluster => {
+                            let cluster_nodes = resolve_redis_cluster_queue_nodes(&config);
+
+                            let nodes_str = cluster_nodes.join(",");
+
+                            (
+                                Some(nodes_str),
+                                config
+                                    .queue
+                                    .redis_cluster
+                                    .prefix
+                                    .as_deref()
+                                    .unwrap_or("sockudo_queue:"),
+                                config.queue.redis_cluster.concurrency as usize,
+                                Some(config.queue.redis_cluster.request_timeout_ms),
+                            )
+                        }
+                        _ => (None, "sockudo_queue:", 5, None),
+                    };
+
+                    let queue_sentinel = match config.queue.driver {
+                        QueueDriver::Redis if config.queue.redis.url_override.is_none() => {
+                            config.database.redis.sentinel_spec()
+                        }
+                        _ => None,
+                    };
+
+                    match QueueManagerFactory::create_with_redis_connection_options(
+                        config.queue.driver.as_ref(),
+                        queue_redis_url_or_nodes.as_deref(),
+                        Some(queue_prefix),
+                        Some(queue_concurrency),
+                        queue_response_timeout_ms,
+                        config.queue.reliability.clone(),
+                        queue_sentinel,
+                        config.database.redis.master_tls.clone(),
+                    )
+                    .await
+                    {
+                        Ok(queue_driver_impl) => {
+                            info!(queue_driver = ?config.queue.driver, "queue manager initialized");
+                            Some(Arc::new(QueueManager::new(queue_driver_impl)))
+                        }
+                        Err(e) => {
+                            warn!(
+                                queue_driver = ?config.queue.driver,
+                                error = %e,
+                                "queue manager initialization failed, queues disabled"
+                            );
+                            None
+                        }
+                    }
+                }
+            },
         };
 
         let webhook_config_for_integration = WebhookConfig {
@@ -514,7 +532,7 @@ impl SockudoServer {
             debug: config.debug,
         };
 
-        let webhook_integration = match WebhookIntegration::new(
+        let webhook_integration = match WebhookIntegration::new_deferred(
             webhook_config_for_integration,
             app_manager.clone(),
             queue_manager_opt.clone(),
@@ -558,7 +576,10 @@ impl SockudoServer {
                     enabled: false,
                     ..Default::default()
                 };
-                Arc::new(WebhookIntegration::new(disabled_config, app_manager.clone(), None).await?)
+                Arc::new(
+                    WebhookIntegration::new_deferred(disabled_config, app_manager.clone(), None)
+                        .await?,
+                )
             }
         };
 
@@ -1263,6 +1284,31 @@ impl SockudoServer {
         {
             warn!(error = %e, "metrics initialization failed");
         }
+
+        // Start webhook consumers only after apps and metrics are initialized so
+        // queued jobs never race ahead of config app registration.
+        match self.state.webhooks_integration.start().await {
+            Ok(()) => {}
+            // Strict delivery guarantees (e.g. `require_redrive_policy = true`): fail
+            // startup rather than running with webhooks silently disabled.
+            Err(error @ Error::Config(_)) => {
+                error!(
+                    error = %error,
+                    "webhook queue does not meet required delivery guarantees"
+                );
+                return Err(error);
+            }
+            // Deliberate degraded-mode parity with queue/rate-limiter/new() fallback:
+            // transient broker start errors disable webhook enqueueing for this
+            // process lifetime instead of crash-looping the realtime server.
+            Err(e) => {
+                warn!(
+                    error = %e,
+                    "webhook integration start failed, disabling webhooks for process lifetime"
+                );
+                self.state.webhooks_integration.disable_enqueue();
+            }
+        }
         info!("server init sequence completed");
         Ok(())
     }
@@ -1352,5 +1398,172 @@ mod tests {
     #[test]
     fn queue_config_default_has_empty_cluster_nodes() {
         assert!(QueueConfig::default().redis_cluster.nodes.is_empty());
+    }
+
+    #[tokio::test]
+    async fn webhook_consumer_does_not_run_before_init_registers_config_apps() {
+        use super::{QueueManager, SockudoServer};
+        use sockudo_core::app::{App, AppPolicy};
+        use sockudo_core::options::QueueReliabilityConfig;
+        use sockudo_core::queue::QueueInterface;
+        use sockudo_core::webhook_types::{JobData, JobPayload, Webhook};
+        use sockudo_queue::MemoryQueueManager;
+        use std::sync::Arc;
+        use std::time::Duration;
+        use tokio::net::TcpListener;
+
+        let delivered = Arc::new(std::sync::Mutex::new(Vec::<serde_json::Value>::new()));
+        let delivered_notify = Arc::new(tokio::sync::Notify::new());
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let receiver = axum::Router::new().route(
+            "/hook",
+            axum::routing::post({
+                let delivered = delivered.clone();
+                let delivered_notify = delivered_notify.clone();
+                move |axum::Json(body): axum::Json<serde_json::Value>| {
+                    let delivered = delivered.clone();
+                    let delivered_notify = delivered_notify.clone();
+                    async move {
+                        delivered.lock().unwrap().push(body);
+                        delivered_notify.notify_one();
+                    }
+                }
+            }),
+        );
+        let receiver = tokio::spawn(async move { axum::serve(listener, receiver).await.unwrap() });
+
+        let app = App::from_policy(
+            "startup-race-app".to_string(),
+            "startup-race-key".to_string(),
+            "startup-race-secret".to_string(),
+            true,
+            AppPolicy {
+                webhooks: Some(vec![Webhook {
+                    url: Some(format!("http://{addr}/hook").parse().unwrap()),
+                    event_types: vec!["channel_occupied".to_string()],
+                    ..Default::default()
+                }]),
+                ..Default::default()
+            },
+        );
+
+        let mut config: ServerOptions = serde_json::from_value(serde_json::json!({
+            "adapter": {"driver": "local"},
+            "app_manager": {"driver": "memory"},
+            "cache": {"driver": "memory"},
+            "queue": {"driver": "memory"},
+            "push": {"storage_driver": "memory", "queue_driver": "memory", "allow_memory_drivers": true},
+            "metrics": {"enabled": false},
+            "rate_limiter": {"enabled": false},
+            "cleanup": {"async_enabled": false}
+        }))
+        .unwrap();
+        config.app_manager.array.apps = vec![app.clone()];
+
+        // max_attempts = 1 ensures any premature InvalidAppKey would dead-letter the job
+        // immediately rather than hiding behind a retry.
+        let driver = MemoryQueueManager::new_with_config(QueueReliabilityConfig {
+            max_attempts: 1,
+            ..Default::default()
+        })
+        .unwrap();
+        driver.start_processing();
+        driver
+            .add_to_queue(
+                "webhooks",
+                JobData {
+                    job_id: Some("pre-startup-job".to_string()),
+                    app_key: app.key.clone(),
+                    app_id: app.id.clone(),
+                    app_secret: app.secret.clone(),
+                    trace_context: std::collections::BTreeMap::new(),
+                    payload: JobPayload {
+                        time_ms: 1_700_000_000_000,
+                        events: vec![sonic_rs::json!({
+                            "name": "channel_occupied",
+                            "channel": "startup-room"
+                        })],
+                    },
+                    original_signature: "pre-startup-sig".to_string(),
+                },
+            )
+            .await
+            .unwrap();
+
+        let server = SockudoServer::new_with_queue_manager(
+            config,
+            Arc::new(QueueManager::new(Box::new(driver.clone()))),
+        )
+        .await
+        .unwrap();
+
+        assert!(
+            server
+                .state
+                .app_manager
+                .find_by_id(&app.id)
+                .await
+                .unwrap()
+                .is_none(),
+            "config app should not be registered until init()"
+        );
+
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let pre_init_stats = driver.stats("webhooks").await.unwrap();
+        assert_eq!(
+            pre_init_stats.ready,
+            Some(1),
+            "queued job must not be consumed between new() and init()"
+        );
+        assert_eq!(pre_init_stats.active, Some(0));
+        assert_eq!(pre_init_stats.completed, Some(0));
+        assert_eq!(pre_init_stats.dead_letter, Some(0));
+        assert!(delivered.lock().unwrap().is_empty());
+
+        server.init().await.unwrap();
+
+        tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                if !delivered.lock().unwrap().is_empty() {
+                    break;
+                }
+                delivered_notify.notified().await;
+            }
+        })
+        .await
+        .expect("webhook job must be delivered after init() registers config apps");
+
+        tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                let stats = driver.stats("webhooks").await.unwrap();
+                if stats.completed == Some(1) && stats.active == Some(0) {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("pre-startup webhook job must complete cleanly");
+
+        let post_init_stats = driver.stats("webhooks").await.unwrap();
+        assert_eq!(post_init_stats.ready, Some(0));
+        assert_eq!(post_init_stats.completed, Some(1));
+        assert_eq!(
+            post_init_stats.dead_letter,
+            Some(0),
+            "job must not fail with InvalidAppKey"
+        );
+        {
+            let jobs = delivered.lock().unwrap();
+            assert_eq!(jobs.len(), 1);
+            assert_eq!(
+                jobs[0]["events"][0]["channel"].as_str(),
+                Some("startup-room")
+            );
+        }
+
+        server.stop().await.unwrap();
+        receiver.abort();
     }
 }
