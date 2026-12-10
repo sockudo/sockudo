@@ -107,8 +107,8 @@ static GLOBAL: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 async fn main() -> Result<()> {
     let args = Args::parse();
 
-    // Initialize crypto provider at the very beginning for any TLS usage
-    rustls::crypto::ring::default_provider()
+    // rustls needs an explicit provider; use aws-lc-rs for post-quantum key exchange.
+    rustls::crypto::aws_lc_rs::default_provider()
         .install_default()
         .map_err(|e| {
             Error::Internal(format!("Failed to install default crypto provider: {e:?}"))
