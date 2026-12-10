@@ -190,6 +190,31 @@ pub struct PendingRequest {
     pub(crate) app_id: String,
     pub(crate) responses: Vec<ResponseBody>,
     pub(crate) notify: Arc<Notify>,
+    /// Heartbeat peers expected when the request was registered.
+    /// Empty means count-based (cluster health disabled / no heartbeats yet).
+    pub(crate) expected_peers: Vec<String>,
+    /// Responses still needed. Decremented by a counted response or a departure.
+    pub(crate) expected_remaining: usize,
+    /// Initial count, for ResponseBody.expected_responses and logging.
+    pub(crate) expected_total: usize,
+}
+
+pub(crate) struct RequestOutcome {
+    pub(crate) responses: Vec<ResponseBody>,
+    pub(crate) expected_total: usize,
+    pub(crate) expected_remaining: usize,
+    pub(crate) timed_out: bool,
+}
+
+impl RequestOutcome {
+    pub(crate) fn expired(expected_total: usize) -> Self {
+        Self {
+            responses: Vec::new(),
+            expected_total,
+            expected_remaining: expected_total,
+            timed_out: true,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy)]

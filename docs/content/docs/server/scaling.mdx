@@ -34,6 +34,31 @@ At minimum, a production cluster has:
 - shared app manager for dynamic app credentials
 - metrics and logs from every node
 
+### Cross-node query completion
+
+When a node sends a fan-out query, it records the peers currently in its heartbeat map as the
+expected set. A peer that announces `NodeDead` during graceful shutdown or scale-down is removed
+from that set immediately, and a peer removed by the heartbeat timeout is dropped the same way, so
+in-flight queries finish once the remaining live peers answer instead of waiting for a draining
+node.
+
+`complete = true` means every expected peer settled—either by answering or by departing—not that
+every peer returned a response. The aggregated result still includes every response received from
+the live peers. A query that hits its response deadline or is swept by the cleanup task finishes
+with `complete = false` and increments `sockudo_horizontal_adapter_uncomplete_promises`.
+
+Known limits:
+
+- **Discovery window:** a peer that is subscribed on the transport but has not yet sent a heartbeat
+  is not in the expected set. Its reply is still aggregated if it arrives in time, but a query can
+  complete before it answers (up to one heartbeat interval).
+- **Unannounced crashes:** a hard failure (`SIGKILL` or OOM) times out queries until the peer
+  expires from the heartbeat map (`cluster_health.node_timeout_ms`, 30 s by default). Only
+  graceful `NodeDead` departures settle immediately.
+- **Count-based fallback:** when cluster health is disabled or no heartbeats have been received
+  yet, queries fall back to the transport's node count without peer IDs, so departures cannot
+  settle in-flight requests there.
+
 ### What breaks if a dependency is node-local
 
 | Dependency | If left on `memory` or `local` in a cluster |

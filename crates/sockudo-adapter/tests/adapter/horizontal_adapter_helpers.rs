@@ -13,7 +13,7 @@ use sockudo_core::websocket::SocketId;
 use sonic_rs::{Value, json};
 use std::collections::HashSet;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 use tokio::sync::Mutex;
 
@@ -167,6 +167,8 @@ pub struct MockTransport {
     /// explicit struct literals in several test files, so a new field there is a compile error in
     /// all of them for a flag only one test needs.
     hang_node_dead_publish: Arc<AtomicBool>,
+    /// Optional delay before non-fire-and-forget request publishes complete (simulates retries).
+    publish_request_delay_ms: Arc<AtomicU64>,
 }
 
 impl MockTransport {
@@ -176,6 +178,12 @@ impl MockTransport {
     /// dead-node cleanup loop, and because a pending future is not an error, nothing was logged.
     pub fn hang_node_dead_publish(&self) {
         self.hang_node_dead_publish.store(true, Ordering::SeqCst);
+    }
+
+    /// Delay non-fire-and-forget request publishes by `delay_ms` to simulate transport retries.
+    pub fn set_publish_request_delay_ms(&self, delay_ms: u64) {
+        self.publish_request_delay_ms
+            .store(delay_ms, Ordering::Relaxed);
     }
 
     /// Create a new MockTransport with shared state for multi-node simulation
@@ -192,6 +200,7 @@ impl MockTransport {
             healthy: Arc::new(Mutex::new(true)),
             node_count: Arc::new(Mutex::new(1)),
             hang_node_dead_publish: Arc::new(AtomicBool::new(false)),
+            publish_request_delay_ms: Arc::new(AtomicU64::new(0)),
         }
     }
 
@@ -534,6 +543,7 @@ impl HorizontalTransport for MockTransport {
             // Match production semantics: node count includes the local node.
             node_count: Arc::new(Mutex::new(config.node_states.len() + 1)),
             hang_node_dead_publish: Arc::new(AtomicBool::new(false)),
+            publish_request_delay_ms: Arc::new(AtomicU64::new(0)),
             config,
             handlers: Arc::new(Mutex::new(None)),
             published_broadcasts: Arc::new(Mutex::new(Vec::new())),
@@ -580,6 +590,11 @@ impl HorizontalTransport for MockTransport {
             && self.hang_node_dead_publish.load(Ordering::SeqCst)
         {
             std::future::pending::<()>().await;
+        }
+
+        let publish_delay_ms = self.publish_request_delay_ms.load(Ordering::Relaxed);
+        if publish_delay_ms > 0 && !request.request_type.is_fire_and_forget() {
+            tokio::time::sleep(Duration::from_millis(publish_delay_ms)).await;
         }
 
         self.published_requests.lock().await.push(request.clone());

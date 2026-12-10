@@ -188,30 +188,11 @@ where
         let request_type = request.request_type.clone();
         let request_id = request.request_id.clone();
 
-        let should_skip_horizontal =
-            self.api_only || self.should_skip_horizontal_communication().await;
-        let discovered_node_count = self.horizontal.get_effective_node_count().await;
-        let node_count = if should_skip_horizontal {
-            1
-        } else if self.transport.node_count_is_real_time() {
-            // Transport supports accurate node counting, use it directly
-            self.transport.get_node_count().await?
-        } else if self.cluster_health_enabled && discovered_node_count > 1 {
-            // Cluster health heartbeats are tracking peers
-            discovered_node_count
-        } else {
-            // Fallback to transport hint
-            std::cmp::max(
-                discovered_node_count,
-                self.transport.get_node_count().await?,
-            )
-        };
-
-        if should_skip_horizontal {
+        if self.api_only || self.should_skip_horizontal_communication().await {
             return Ok(ResponseBody {
                 request_id,
                 node_id: request.node_id,
-                app_id: app_id.to_string(),
+                app_id,
                 members: HashMap::new(),
                 socket_ids: Vec::new(),
                 sockets_count: 0,
@@ -225,34 +206,51 @@ where
             });
         }
 
-        // Add to pending requests
-        {
-            self.horizontal.pending_requests.insert(
-                request_id.clone(),
-                PendingRequest {
-                    start_time: Instant::now(),
-                    app_id: app_id.to_string(),
-                    responses: Vec::with_capacity(node_count.saturating_sub(1)),
-                    notify: Arc::new(Notify::new()),
-                },
-            );
+        let registered_at = Instant::now();
+        let heartbeat_peers = if self.cluster_health_enabled {
+            self.horizontal
+                .register_pending_request_from_heartbeats(
+                    request_id.clone(),
+                    &app_id,
+                    registered_at,
+                )
+                .await
+        } else {
+            None
+        };
 
-            if let Some(metrics) = self.horizontal.metrics.get() {
-                metrics.mark_horizontal_adapter_request_sent(&app_id);
+        let (expected_total, node_count) = match heartbeat_peers {
+            Some(peer_count) => (peer_count, peer_count + 1),
+            None => {
+                let count = self.transport.get_node_count().await?;
+                let expected = count.saturating_sub(1);
+                self.horizontal.register_pending_request_count_based(
+                    request_id.clone(),
+                    &app_id,
+                    registered_at,
+                    expected,
+                );
+                (expected, count)
             }
+        };
+
+        if let Some(metrics) = self.horizontal.metrics.get() {
+            metrics.mark_horizontal_adapter_request_sent(&app_id);
         }
 
         // Use direct reply routing if supported, otherwise fall back to global subject
-        match self.transport.new_inbox() {
+        let publish_result = match self.transport.new_inbox() {
             Some(inbox) => {
                 self.transport
                     .publish_request_with_reply(&request, &inbox)
-                    .await?;
+                    .await
             }
-            None => {
-                self.transport.publish_request(&request).await?;
-            }
+            None => self.transport.publish_request(&request).await,
         };
+        if let Err(err) = publish_result {
+            self.horizontal.pending_requests.remove(&request_id);
+            return Err(err);
+        }
 
         // Wait for responses with adaptive timeout based on request type and node count
         let base_timeout = self
@@ -284,14 +282,12 @@ where
             }
         };
 
-        let max_expected_responses = node_count.saturating_sub(1);
-
-        if max_expected_responses == 0 {
+        if expected_total == 0 {
             self.horizontal.pending_requests.remove(&request_id);
             return Ok(ResponseBody {
                 request_id,
                 node_id: request.node_id,
-                app_id: app_id.to_string(),
+                app_id,
                 members: HashMap::new(),
                 socket_ids: Vec::new(),
                 sockets_count: 0,
@@ -305,129 +301,28 @@ where
             });
         }
 
-        // Wait for responses using event-driven approach
-        let start = Instant::now();
-        let deadline = start + timeout_duration;
-        let notify = self
+        // Start the response wait budget after publish completes so transport
+        // retries do not consume the peer reply timeout.
+        let wait_start = Instant::now();
+        let outcome = self
             .horizontal
-            .pending_requests
-            .get(&request_id)
-            .map(|req| req.notify.clone())
-            .ok_or_else(|| {
-                Error::Other(format!(
-                    "Request {request_id} not found in pending requests"
-                ))
-            })?;
+            .wait_for_request_responses(
+                &request_id,
+                &request_type,
+                wait_start,
+                timeout_duration,
+                expected_total,
+            )
+            .await;
 
-        let (responses, timed_out) = loop {
-            // Wait for notification or timeout
-            let result = tokio::select! {
-                _ = notify.notified() => {
-                    // Check if we have enough responses OR can return early
-                    if let Some(pending_request) = self.horizontal.pending_requests.get(&request_id) {
-                        let response_count = pending_request.responses.len();
-
-                        // Early return optimization: Return immediately when we find a positive result
-                        // This dramatically improves latency for existence checks in large clusters
-                        // Note: ChannelSockets must wait for all responses to get complete socket list
-                        let can_early_return = match request_type {
-                            RequestType::SocketExistsInChannel if response_count > 0 => {
-                                // Check if any response is positive
-                                pending_request.responses.iter().any(|r| r.exists)
-                            }
-                            _ => false,
-                        };
-
-                        if response_count >= max_expected_responses || can_early_return {
-                            if can_early_return {
-                                debug!(
-                                    request_id = %request_id,
-                                    response_count = response_count,
-                                    expected = max_expected_responses,
-                                    elapsed_ms = start.elapsed().as_millis(),
-                                    "request early return with positive result"
-                                );
-                            } else {
-                                debug!(
-                                    request_id = %request_id,
-                                    response_count = response_count,
-                                    expected = max_expected_responses,
-                                    elapsed_ms = start.elapsed().as_millis(),
-                                    "request completed"
-                                );
-                            }
-                            // Extract responses without removing the entry yet to avoid race condition
-                            let responses = pending_request.responses.clone();
-                            Some((responses, false))
-                        } else {
-                            None // Continue waiting
-                        }
-                    } else {
-                        return Err(Error::Other(format!(
-                            "Request {request_id} was removed unexpectedly"
-                        )));
-                    }
-                }
-                _ = tokio::time::sleep_until(deadline.into()) => {
-                    // Timeout occurred
-                    let responses = if let Some(pending_request) = self.horizontal.pending_requests.get(&request_id) {
-                        pending_request.responses.clone()
-                    } else {
-                        Vec::new()
-                    };
-                    warn!(
-                        request_id = %request_id,
-                        request_type = ?request_type,
-                        elapsed_ms = start.elapsed().as_millis(),
-                        node_count,
-                        responses_received = responses.len(),
-                        expected = max_expected_responses,
-                        "request timed out"
-                    );
-                    Some((responses, true))
-                }
-            };
-
-            if let Some(outcome) = result {
-                break outcome;
-            }
-            // If result is None, continue waiting (notification came but not enough responses yet)
-        };
-
-        let responses_received = responses.len();
-        let complete = responses_received >= max_expected_responses;
-
-        // Aggregate responses first, then clean up to prevent race condition
-        let combined_response = self.horizontal.aggregate_responses(
-            request_id.clone(),
+        Ok(self.horizontal.finish_request(
+            request_id,
             request.node_id,
-            app_id.to_string(),
+            &app_id,
             &request_type,
-            responses,
-            AggregationStats {
-                responses_received,
-                expected_responses: max_expected_responses,
-                complete,
-            },
-        );
-
-        // Clean up the pending request after aggregation is complete
-        self.horizontal.pending_requests.remove(&request_id);
-
-        // Track metrics
-        if let Some(metrics) = self.horizontal.metrics.get() {
-            let duration_ms = start.elapsed().as_micros() as f64 / 1000.0; // Convert to milliseconds with 3 decimal places
-            metrics.track_horizontal_adapter_resolve_time(&app_id, duration_ms);
-
-            // Empty results are still resolved — only a timeout is uncomplete
-            metrics.track_horizontal_adapter_resolved_promises(
-                &app_id,
-                !timed_out,
-                &format!("{:?}", request_type),
-            );
-        }
-
-        Ok(combined_response)
+            wait_start,
+            outcome,
+        ))
     }
 
     /// Enhanced send_request that properly integrates with HorizontalAdapter

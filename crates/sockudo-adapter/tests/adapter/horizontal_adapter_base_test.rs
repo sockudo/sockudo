@@ -899,3 +899,394 @@ async fn test_connection_manager_error_propagation() -> Result<()> {
 
     Ok(())
 }
+
+async fn wait_for_pending_request_id(adapter: &HorizontalAdapterBase<MockTransport>) -> String {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(1);
+    loop {
+        if let Some(entry) = adapter.horizontal.pending_requests.iter().next() {
+            return entry.key().clone();
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "timed out waiting for pending request registration"
+        );
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+}
+
+#[tokio::test]
+async fn test_node_dead_settles_pending_request_without_timeout() -> Result<()> {
+    let config = MockConfig {
+        request_timeout_ms: 2_000,
+        node_states: vec![
+            MockNodeState::new("node-1")
+                .with_channel("test-channel", vec!["socket-1"])
+                .with_response_delay(10),
+            MockNodeState::new("node-2")
+                .with_channel("test-channel", vec!["socket-2"])
+                .will_not_respond(),
+        ],
+        ..Default::default()
+    };
+    let adapter = Arc::new(
+        HorizontalAdapterBase::<MockTransport>::new(config)
+            .await?
+            .with_discovered_nodes(vec!["node-1", "node-2"])
+            .await?,
+    );
+    let metrics = Arc::new(MockMetricsInterface::new());
+    adapter.set_metrics(metrics.clone()).await?;
+    adapter.start_listeners().await?;
+
+    let start = std::time::Instant::now();
+    let req_adapter = Arc::clone(&adapter);
+    let req_task = tokio::spawn(async move {
+        req_adapter
+            .send_request(
+                "test-app",
+                RequestType::ChannelSockets,
+                Some("test-channel"),
+                None,
+                None,
+            )
+            .await
+    });
+
+    let _req_id = wait_for_pending_request_id(&adapter).await;
+    adapter.horizontal.remove_dead_node("node-2").await;
+
+    let response = req_task.await.unwrap()?;
+    assert!(
+        start.elapsed() < Duration::from_millis(1_000),
+        "request should settle on departure before timeout"
+    );
+    assert!(response.complete);
+    assert_eq!(response.expected_responses, 2);
+    assert_eq!(response.responses_received, 1);
+    assert_eq!(response.sockets_count, 1);
+    assert_eq!(metrics.horizontal_resolved_promises(), 1);
+    assert_eq!(metrics.horizontal_uncomplete_promises(), 0);
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_late_joining_peer_departure_does_not_complete_request() -> Result<()> {
+    let config = MockConfig {
+        request_timeout_ms: 2_000,
+        node_states: vec![
+            MockNodeState::new("node-1")
+                .with_channel("test-channel", vec!["socket-1"])
+                .with_response_delay(150),
+        ],
+        ..Default::default()
+    };
+    let adapter = Arc::new(
+        HorizontalAdapterBase::<MockTransport>::new(config)
+            .await?
+            .with_discovered_nodes(vec!["node-1"])
+            .await?,
+    );
+    adapter.start_listeners().await?;
+
+    let req_adapter = Arc::clone(&adapter);
+    let req_task = tokio::spawn(async move {
+        req_adapter
+            .send_request(
+                "test-app",
+                RequestType::ChannelSockets,
+                Some("test-channel"),
+                None,
+                None,
+            )
+            .await
+    });
+
+    let _req_id = wait_for_pending_request_id(&adapter).await;
+    adapter
+        .horizontal
+        .add_discovered_node_for_test("node-late".to_string())
+        .await;
+    adapter.horizontal.remove_dead_node("node-late").await;
+
+    let response = req_task.await.unwrap()?;
+    assert!(response.complete);
+    assert_eq!(response.expected_responses, 1);
+    assert_eq!(response.sockets_count, 1);
+    assert_eq!(
+        response.socket_ids,
+        vec![SocketId::from_string("socket-1").unwrap().to_string()]
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_departed_peer_late_reply_does_not_satisfy_live_peer_slot() -> Result<()> {
+    let config = MockConfig {
+        request_timeout_ms: 2_000,
+        node_states: vec![
+            MockNodeState::new("node-1")
+                .with_channel("test-channel", vec!["socket-1"])
+                .with_response_delay(180),
+            MockNodeState::new("node-2")
+                .with_channel("test-channel", vec!["socket-2"])
+                .will_not_respond(),
+        ],
+        ..Default::default()
+    };
+    let adapter = Arc::new(
+        HorizontalAdapterBase::<MockTransport>::new(config)
+            .await?
+            .with_discovered_nodes(vec!["node-1", "node-2"])
+            .await?,
+    );
+    adapter.start_listeners().await?;
+
+    let req_adapter = Arc::clone(&adapter);
+    let req_task = tokio::spawn(async move {
+        req_adapter
+            .send_request(
+                "test-app",
+                RequestType::ChannelSockets,
+                Some("test-channel"),
+                None,
+                None,
+            )
+            .await
+    });
+
+    let req_id = wait_for_pending_request_id(&adapter).await;
+    adapter.horizontal.remove_dead_node("node-2").await;
+
+    // Late reply from departed node-2 arrives before live node-1 answers.
+    adapter
+        .horizontal
+        .process_response(sockudo_adapter::horizontal_adapter::ResponseBody {
+            request_id: req_id,
+            node_id: "node-2".to_string(),
+            app_id: "test-app".to_string(),
+            members: ahash::AHashMap::new(),
+            channels_with_sockets_count: ahash::AHashMap::new(),
+            socket_ids: vec![SocketId::from_string("socket-2").unwrap().to_string()],
+            sockets_count: 1,
+            exists: false,
+            channels: HashSet::new(),
+            members_count: 0,
+            responses_received: 0,
+            expected_responses: 0,
+            complete: true,
+        })
+        .await?;
+
+    let response = req_task.await.unwrap()?;
+    assert!(response.complete);
+    let expected_live = SocketId::from_string("socket-1").unwrap().to_string();
+    assert!(
+        response.socket_ids.contains(&expected_live),
+        "request must wait for live node-1 rather than completing on departed node-2's late reply"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_node_dead_handler_settles_pending_request() -> Result<()> {
+    let config = MockConfig {
+        request_timeout_ms: 2_000,
+        node_states: vec![
+            MockNodeState::new("node-1")
+                .with_channel("test-channel", vec!["socket-1"])
+                .with_response_delay(10),
+            MockNodeState::new("node-2")
+                .with_channel("test-channel", vec!["socket-2"])
+                .will_not_respond(),
+        ],
+        ..Default::default()
+    };
+    let adapter = Arc::new(
+        HorizontalAdapterBase::<MockTransport>::new(config)
+            .await?
+            .with_discovered_nodes(vec!["node-1", "node-2"])
+            .await?,
+    );
+    let metrics = Arc::new(MockMetricsInterface::new());
+    adapter.set_metrics(metrics.clone()).await?;
+    adapter.start_listeners().await?;
+
+    let start = std::time::Instant::now();
+    let req_adapter = Arc::clone(&adapter);
+    let req_task = tokio::spawn(async move {
+        req_adapter
+            .send_request(
+                "test-app",
+                RequestType::ChannelSockets,
+                Some("test-channel"),
+                None,
+                None,
+            )
+            .await
+    });
+
+    let _req_id = wait_for_pending_request_id(&adapter).await;
+    let node_dead = sockudo_adapter::horizontal_adapter::RequestBody {
+        request_id: sockudo_adapter::horizontal_adapter::generate_request_id(),
+        node_id: "node-2".to_string(),
+        app_id: "cluster".to_string(),
+        request_type: RequestType::NodeDead,
+        channel: None,
+        socket_id: None,
+        user_id: None,
+        user_info: None,
+        timestamp: Some(sockudo_adapter::horizontal_adapter::current_timestamp()),
+        dead_node_id: Some("node-2".to_string()),
+        target_node_id: None,
+        reply_to: None,
+        trace_context: Default::default(),
+        channels: None,
+    };
+    let delivery = adapter.transport.deliver_request(node_dead).await;
+    assert!(matches!(
+        delivery,
+        Err(sockudo_core::error::Error::NoResponseNeeded)
+    ));
+
+    let response = req_task.await.unwrap()?;
+    assert!(
+        start.elapsed() < Duration::from_millis(1_000),
+        "NodeDead handler should settle pending request before timeout"
+    );
+    assert!(response.complete);
+    assert_eq!(response.sockets_count, 1);
+    assert_eq!(metrics.horizontal_resolved_promises(), 1);
+    assert_eq!(metrics.horizontal_uncomplete_promises(), 0);
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_swept_pending_request_is_incomplete_and_records_uncomplete_promise() -> Result<()> {
+    let config = MockConfig {
+        request_timeout_ms: 100,
+        node_states: vec![
+            MockNodeState::new("node-1")
+                .with_channel("test-channel", vec!["socket-1"])
+                .will_not_respond(),
+        ],
+        ..Default::default()
+    };
+    let adapter = Arc::new(
+        HorizontalAdapterBase::<MockTransport>::new(config)
+            .await?
+            .with_discovered_nodes(vec!["node-1"])
+            .await?,
+    );
+    let metrics = Arc::new(MockMetricsInterface::new());
+    adapter.set_metrics(metrics.clone()).await?;
+    adapter.start_listeners().await?;
+
+    let req_adapter = Arc::clone(&adapter);
+    let req_task = tokio::spawn(async move {
+        req_adapter
+            .send_request(
+                "test-app",
+                RequestType::ChannelSockets,
+                Some("test-channel"),
+                None,
+                None,
+            )
+            .await
+    });
+
+    let req_id = wait_for_pending_request_id(&adapter).await;
+    assert!(
+        adapter
+            .horizontal
+            .pending_requests
+            .remove(&req_id)
+            .is_some()
+    );
+
+    let response = req_task.await.unwrap()?;
+    assert!(!response.complete, "swept request must fail closed");
+    assert_eq!(response.expected_responses, 1);
+    assert_eq!(metrics.horizontal_uncomplete_promises(), 1);
+    assert_eq!(metrics.horizontal_resolved_promises(), 0);
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_count_based_path_completes_when_cluster_health_disabled() -> Result<()> {
+    let config = MockConfig {
+        request_timeout_ms: 1_000,
+        node_states: vec![
+            MockNodeState::new("node-1")
+                .with_channel("test-channel", vec!["socket-1"])
+                .with_response_delay(10),
+            MockNodeState::new("node-2")
+                .with_channel("test-channel", vec!["socket-2"])
+                .with_response_delay(10),
+        ],
+        ..Default::default()
+    };
+    let mut adapter = HorizontalAdapterBase::<MockTransport>::new(config).await?;
+    adapter
+        .set_cluster_health(&sockudo_core::options::ClusterHealthConfig {
+            enabled: false,
+            ..Default::default()
+        })
+        .await?;
+    let metrics = Arc::new(MockMetricsInterface::new());
+    adapter.set_metrics(metrics.clone()).await?;
+    adapter.start_listeners().await?;
+
+    let response = adapter
+        .send_request(
+            "test-app",
+            RequestType::ChannelSockets,
+            Some("test-channel"),
+            None,
+            None,
+        )
+        .await?;
+
+    assert!(response.complete);
+    assert_eq!(response.expected_responses, 2);
+    assert_eq!(response.responses_received, 2);
+    assert_eq!(response.sockets_count, 2);
+    assert_eq!(metrics.horizontal_resolved_promises(), 1);
+    assert_eq!(metrics.horizontal_uncomplete_promises(), 0);
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_slow_publish_preserves_full_response_wait_budget() -> Result<()> {
+    // Publish takes 300ms (simulating transport retries), which exceeds the 200ms
+    // SocketsCount query timeout. Peer replies 50ms after publish completes.
+    let config = MockConfig {
+        request_timeout_ms: 200,
+        node_states: vec![
+            MockNodeState::new("node-1")
+                .with_sockets(vec!["socket-1"])
+                .with_response_delay(50),
+        ],
+        ..Default::default()
+    };
+    let adapter = HorizontalAdapterBase::<MockTransport>::new(config)
+        .await?
+        .with_discovered_nodes(vec!["node-1"])
+        .await?;
+    adapter.transport.set_publish_request_delay_ms(300);
+    let metrics = Arc::new(MockMetricsInterface::new());
+    adapter.set_metrics(metrics.clone()).await?;
+    adapter.start_listeners().await?;
+
+    let response = adapter
+        .send_request("test-app", RequestType::SocketsCount, None, None, None)
+        .await?;
+
+    assert!(
+        response.complete,
+        "response deadline must start after publish completes"
+    );
+    assert_eq!(response.sockets_count, 1);
+    assert_eq!(metrics.horizontal_resolved_promises(), 1);
+    assert_eq!(metrics.horizontal_uncomplete_promises(), 0);
+    Ok(())
+}

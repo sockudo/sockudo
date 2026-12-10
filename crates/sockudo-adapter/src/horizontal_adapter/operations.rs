@@ -310,11 +310,8 @@ impl HorizontalAdapter {
                     // This message is only for followers to clean registry
                     // Leader already did full cleanup before sending this message
 
-                    // Remove from heartbeat tracking
-                    {
-                        let mut heartbeats = self.node_heartbeats.write().await;
-                        heartbeats.remove(dead_node_id);
-                    }
+                    // Remove from heartbeat tracking and settle pending requests
+                    self.remove_dead_node(dead_node_id).await;
                     self.dead_nodes_awaiting_cleanup
                         .write()
                         .await
@@ -550,6 +547,78 @@ impl HorizontalAdapter {
         keys
     }
 
+    /// Register a pending request expecting every peer currently in `node_heartbeats`.
+    /// Holds the `node_heartbeats` read lock across insertion so a concurrent departure
+    /// cannot race between snapshotting peers and registering the request.
+    ///
+    /// Returns `Some(peer_count)` when heartbeats are non-empty, or `None` when the
+    /// caller should fall back to count-based tracking.
+    pub(crate) async fn register_pending_request_from_heartbeats(
+        &self,
+        request_id: String,
+        app_id: &str,
+        start: Instant,
+    ) -> Option<usize> {
+        let heartbeats = self.node_heartbeats.read().await;
+        if heartbeats.is_empty() {
+            return None;
+        }
+        let expected_peers: Vec<String> = heartbeats.keys().cloned().collect();
+        let expected_total = expected_peers.len();
+        self.pending_requests.insert(
+            request_id,
+            PendingRequest {
+                start_time: start,
+                app_id: app_id.to_string(),
+                responses: Vec::with_capacity(expected_total),
+                notify: Arc::new(Notify::new()),
+                expected_peers,
+                expected_remaining: expected_total,
+                expected_total,
+            },
+        );
+        Some(expected_total)
+    }
+
+    /// Register a count-based pending request (cluster health disabled or no heartbeats yet).
+    pub(crate) fn register_pending_request_count_based(
+        &self,
+        request_id: String,
+        app_id: &str,
+        start: Instant,
+        expected_total: usize,
+    ) {
+        self.pending_requests.insert(
+            request_id,
+            PendingRequest {
+                start_time: start,
+                app_id: app_id.to_string(),
+                responses: Vec::with_capacity(expected_total),
+                notify: Arc::new(Notify::new()),
+                expected_peers: Vec::new(),
+                expected_remaining: expected_total,
+                expected_total,
+            },
+        );
+    }
+
+    /// Settle in-flight peer-tracked requests that were waiting on `departed_node_id`.
+    /// Count-based requests (`expected_peers` empty) are left untouched.
+    pub(crate) fn settle_pending_requests(&self, departed_node_id: &str) {
+        for mut entry in self.pending_requests.iter_mut() {
+            let request = entry.value_mut();
+            if let Some(pos) = request
+                .expected_peers
+                .iter()
+                .position(|peer| peer == departed_node_id)
+            {
+                request.expected_peers.swap_remove(pos);
+                request.expected_remaining = request.expected_remaining.saturating_sub(1);
+                request.notify.notify_one();
+            }
+        }
+    }
+
     /// Process a response received from another node
     pub async fn process_response(&self, response: ResponseBody) -> Result<()> {
         // Track received response
@@ -559,109 +628,202 @@ impl HorizontalAdapter {
 
         // Get the pending request and notify waiters
         if let Some(mut request) = self.pending_requests.get_mut(&response.request_id) {
-            // Add response to the list
-            request.responses.push(response);
+            let counted = if request.expected_peers.is_empty() {
+                true
+            } else if let Some(pos) = request
+                .expected_peers
+                .iter()
+                .position(|peer| peer == &response.node_id)
+            {
+                request.expected_peers.swap_remove(pos);
+                true
+            } else {
+                false
+            };
 
-            // Notify any waiting send_request calls that a new response has arrived
+            request.responses.push(response);
+            if counted {
+                request.expected_remaining = request.expected_remaining.saturating_sub(1);
+            }
             request.notify.notify_one();
         }
 
         Ok(())
     }
 
-    /// Returns the responses and whether the wait timed out.
-    pub(super) async fn wait_for_request_responses(
+    fn is_early_return(request_type: &RequestType, responses: &[ResponseBody]) -> bool {
+        matches!(request_type, RequestType::SocketExistsInChannel)
+            && responses.iter().any(|r| r.exists)
+    }
+
+    /// Wait for pending request responses until all expected peers settle, an
+    /// early-return predicate is met, the request is swept, or the deadline expires.
+    /// Moves responses out of `pending_requests` without cloning.
+    pub(crate) async fn wait_for_request_responses(
         &self,
         request_id: &str,
+        request_type: &RequestType,
         start: Instant,
         timeout_duration: Duration,
-        max_expected_responses: usize,
-    ) -> (Vec<ResponseBody>, bool) {
+        expected_total: usize,
+    ) -> RequestOutcome {
         let deadline = start + timeout_duration;
 
+        // Fast path: already settled before waiting (avoids Notify clone and registration).
+        let notify = match self.pending_requests.get_mut(request_id) {
+            Some(mut pending) => {
+                let early_return = Self::is_early_return(request_type, &pending.responses);
+                if pending.expected_remaining == 0 || early_return {
+                    drop(pending);
+                    return match self.pending_requests.remove(request_id) {
+                        Some((_, req)) => RequestOutcome {
+                            responses: req.responses,
+                            expected_total: req.expected_total,
+                            expected_remaining: req.expected_remaining,
+                            timed_out: false,
+                        },
+                        None => RequestOutcome::expired(expected_total),
+                    };
+                }
+                // Refresh `start_time` so the cleanup sweeper also measures from post-publish.
+                pending.start_time = start;
+                Arc::clone(&pending.notify)
+            }
+            None => return RequestOutcome::expired(expected_total),
+        };
+
         loop {
-            let Some(notify) = self
-                .pending_requests
-                .get(request_id)
-                .map(|request| Arc::clone(&request.notify))
-            else {
-                return (Vec::new(), false);
-            };
             let notified = notify.notified();
             tokio::pin!(notified);
+            // Enable before inspecting `pending_requests` so a concurrent notification
+            // from `process_response`, `settle_pending_requests`, or cleanup cannot be lost.
+            notified.as_mut().enable();
 
-            let response_count = self
-                .pending_requests
-                .get(request_id)
-                .map(|pending_request| pending_request.responses.len());
+            let ready = match self.pending_requests.get(request_id) {
+                Some(pending) => {
+                    let early_return = Self::is_early_return(request_type, &pending.responses);
+                    if pending.expected_remaining == 0 || early_return {
+                        Some((
+                            early_return,
+                            pending.responses.len(),
+                            pending.expected_total,
+                        ))
+                    } else {
+                        None
+                    }
+                }
+                None => return RequestOutcome::expired(expected_total),
+            };
 
-            match response_count {
-                Some(count) if count >= max_expected_responses => {
+            if let Some((early_return, response_count, expected)) = ready {
+                if early_return {
                     debug!(
                         request_id = %request_id,
-                        response_count = count,
-                        expected = max_expected_responses,
+                        response_count = response_count,
+                        expected = expected,
+                        elapsed_ms = start.elapsed().as_millis(),
+                        "request early return with positive result"
+                    );
+                } else {
+                    debug!(
+                        request_id = %request_id,
+                        response_count = response_count,
+                        expected = expected,
                         elapsed_ms = start.elapsed().as_millis(),
                         "request completed"
                     );
-                    let responses = self
-                        .pending_requests
-                        .remove(request_id)
-                        .map(|(_, req)| req.responses)
-                        .unwrap_or_default();
-                    return (responses, false);
                 }
-                Some(_) => {}
-                None => return (Vec::new(), false),
+                return match self.pending_requests.remove(request_id) {
+                    Some((_, req)) => RequestOutcome {
+                        responses: req.responses,
+                        expected_total: req.expected_total,
+                        expected_remaining: req.expected_remaining,
+                        timed_out: false,
+                    },
+                    None => RequestOutcome::expired(expected_total),
+                };
             }
 
             let now = Instant::now();
-            if now >= deadline {
-                let current_responses = self
-                    .pending_requests
-                    .get(request_id)
-                    .map(|r| r.responses.len())
-                    .unwrap_or(0);
-                warn!(
-                    request_id = %request_id,
-                    elapsed_ms = start.elapsed().as_millis(),
-                    responses_received = current_responses,
-                    expected = max_expected_responses,
-                    "request timed out"
-                );
-                let responses = self
-                    .pending_requests
-                    .remove(request_id)
-                    .map(|(_, req)| req.responses)
-                    .unwrap_or_default();
-                return (responses, true);
-            }
-
-            let remaining = deadline.saturating_duration_since(now);
-            if tokio::time::timeout(remaining, &mut notified)
-                .await
-                .is_err()
+            if now >= deadline
+                || tokio::time::timeout(deadline.saturating_duration_since(now), &mut notified)
+                    .await
+                    .is_err()
             {
-                let current_responses = self
-                    .pending_requests
-                    .get(request_id)
-                    .map(|r| r.responses.len())
-                    .unwrap_or(0);
-                warn!(
-                    request_id = %request_id,
-                    elapsed_ms = start.elapsed().as_millis(),
-                    responses_received = current_responses,
-                    expected = max_expected_responses,
-                    "request timed out"
-                );
-                let responses = self
-                    .pending_requests
-                    .remove(request_id)
-                    .map(|(_, req)| req.responses)
-                    .unwrap_or_default();
-                return (responses, true);
+                return match self.pending_requests.remove(request_id) {
+                    Some((_, req)) => {
+                        let timed_out = req.expected_remaining > 0;
+                        if timed_out {
+                            warn!(
+                                request_id = %request_id,
+                                request_type = ?request_type,
+                                elapsed_ms = start.elapsed().as_millis(),
+                                responses_received = req.responses.len(),
+                                expected = req.expected_total,
+                                expected_remaining = req.expected_remaining,
+                                "request timed out"
+                            );
+                        } else {
+                            debug!(
+                                request_id = %request_id,
+                                response_count = req.responses.len(),
+                                expected = req.expected_total,
+                                elapsed_ms = start.elapsed().as_millis(),
+                                "request completed at deadline"
+                            );
+                        }
+                        RequestOutcome {
+                            responses: req.responses,
+                            expected_total: req.expected_total,
+                            expected_remaining: req.expected_remaining,
+                            timed_out,
+                        }
+                    }
+                    None => RequestOutcome::expired(expected_total),
+                };
             }
         }
+    }
+
+    pub(crate) fn finish_request(
+        &self,
+        request_id: String,
+        node_id: String,
+        app_id: &str,
+        request_type: &RequestType,
+        start: Instant,
+        outcome: RequestOutcome,
+    ) -> ResponseBody {
+        let responses_received = outcome.responses.len();
+        let complete = !outcome.timed_out && outcome.expected_remaining == 0;
+        let combined_response = self.aggregate_responses(
+            request_id.clone(),
+            node_id,
+            app_id.to_string(),
+            request_type,
+            outcome.responses,
+            AggregationStats {
+                responses_received,
+                expected_responses: outcome.expected_total,
+                complete,
+            },
+        );
+
+        if let Err(e) = self.validate_aggregated_response(&combined_response, request_type) {
+            warn!(request_id = %request_id, error = %e, "response validation failed");
+        }
+
+        if let Some(metrics) = self.metrics.get() {
+            let duration_ms = start.elapsed().as_micros() as f64 / 1000.0;
+            metrics.track_horizontal_adapter_resolve_time(app_id, duration_ms);
+            metrics.track_horizontal_adapter_resolved_promises(
+                app_id,
+                !outcome.timed_out,
+                &format!("{:?}", request_type),
+            );
+        }
+
+        combined_response
     }
 
     /// Send a request to other nodes and wait for responses
@@ -676,6 +838,7 @@ impl HorizontalAdapter {
     ) -> Result<ResponseBody> {
         let request_id = Uuid::new_v4().to_string();
         let start = Instant::now();
+        let max_expected_responses = expected_node_count.saturating_sub(1);
 
         // Create the request
         let _request = RequestBody {
@@ -697,14 +860,11 @@ impl HorizontalAdapter {
         };
 
         // Add to pending requests with proper initialization
-        self.pending_requests.insert(
+        self.register_pending_request_count_based(
             request_id.clone(),
-            PendingRequest {
-                start_time: start,
-                app_id: app_id.to_string(),
-                responses: Vec::with_capacity(expected_node_count.saturating_sub(1)),
-                notify: Arc::new(Notify::new()),
-            },
+            app_id,
+            start,
+            max_expected_responses,
         );
 
         // Track sent request in metrics
@@ -725,14 +885,13 @@ impl HorizontalAdapter {
 
         // Wait for responses with proper timeout handling
         let timeout_duration = Duration::from_millis(self.requests_timeout.load(Ordering::Relaxed));
-        let max_expected_responses = expected_node_count.saturating_sub(1);
 
         // If we don't expect any responses (single node), return immediately
         if max_expected_responses == 0 {
             debug!(request_id = %request_id, "single node deployment, no responses expected");
             self.pending_requests.remove(&request_id);
             return Ok(ResponseBody {
-                request_id: request_id.clone(),
+                request_id,
                 node_id: self.node_id.clone(),
                 app_id: app_id.to_string(),
                 members: AHashMap::new(),
@@ -748,51 +907,24 @@ impl HorizontalAdapter {
             });
         }
 
-        let (responses, timed_out) = self
+        let outcome = self
             .wait_for_request_responses(
                 &request_id,
+                &request_type,
                 start,
                 timeout_duration,
                 max_expected_responses,
             )
             .await;
 
-        // Use the aggregation method
-        let responses_received = responses.len();
-        let complete = responses_received >= max_expected_responses;
-        let combined_response = self.aggregate_responses(
-            request_id.clone(),
+        Ok(self.finish_request(
+            request_id,
             self.node_id.clone(),
-            app_id.to_string(),
+            app_id,
             &request_type,
-            responses,
-            AggregationStats {
-                responses_received,
-                expected_responses: max_expected_responses,
-                complete,
-            },
-        );
-
-        // Validate the aggregated response
-        if let Err(e) = self.validate_aggregated_response(&combined_response, &request_type) {
-            warn!(request_id = %request_id, error = %e, "response validation failed");
-        }
-
-        // Track metrics
-        if let Some(metrics) = self.metrics.get() {
-            let duration_ms = start.elapsed().as_micros() as f64 / 1000.0; // Convert to milliseconds with 3 decimal places
-
-            metrics.track_horizontal_adapter_resolve_time(app_id, duration_ms);
-
-            // Empty results are still resolved — only a timeout is uncomplete
-            metrics.track_horizontal_adapter_resolved_promises(
-                app_id,
-                !timed_out,
-                &format!("{:?}", request_type),
-            );
-        }
-
-        Ok(combined_response)
+            start,
+            outcome,
+        ))
     }
 
     pub fn aggregate_responses(
@@ -1055,10 +1187,14 @@ impl HorizontalAdapter {
             .collect()
     }
 
-    /// Remove a dead node from heartbeat tracking
+    /// Remove a dead node from heartbeat tracking and settle pending requests expecting it.
+    /// Holds the `node_heartbeats` write lock across settlement so a recovered peer cannot
+    /// re-heartbeat and be snapshotted into a new request before this departure finishes.
     pub async fn remove_dead_node(&self, dead_node_id: &str) {
         let mut heartbeats = self.node_heartbeats.write().await;
-        heartbeats.remove(dead_node_id);
+        if heartbeats.remove(dead_node_id).is_some() {
+            self.settle_pending_requests(dead_node_id);
+        }
     }
 
     /// Adds the dead nodes still awaiting cleanup from earlier rounds to
