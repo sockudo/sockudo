@@ -248,7 +248,8 @@ async fn main() {
 }
 
 async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    // rustls needs an explicit provider; use aws-lc-rs for post-quantum key exchange.
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
     let scopes = parse_scopes(&cli.scopes)?;
     let credentials = credentials(&cli)?;
