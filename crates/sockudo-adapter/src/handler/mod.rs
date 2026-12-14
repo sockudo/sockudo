@@ -59,6 +59,7 @@ use dashmap::DashMap;
 use sockudo_ws::Message;
 use sockudo_ws::axum_integration::{WebSocket, WebSocketReader, WebSocketWriter};
 use sonic_rs::Value;
+use std::borrow::Cow;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
@@ -67,6 +68,31 @@ use tracing::{debug, error, trace, warn};
 type FastDashMap<K, V> = DashMap<K, V, ahash::RandomState>;
 type SharedRateLimiter = Arc<dyn RateLimiter + Send + Sync>;
 const MAX_CHANNEL_PUBLISH_WAITERS: usize = 4_096;
+
+#[derive(Debug)]
+struct MessageError {
+    error: Error,
+    channel: Option<String>,
+}
+
+impl MessageError {
+    fn with_channel(error: Error, channel: Option<String>, app_config: &App) -> Self {
+        let channel = channel.filter(|ch| {
+            !ch.is_empty()
+                && ch.len() <= sockudo_core::utils::max_channel_name_length(app_config, ch)
+        });
+        Self { error, channel }
+    }
+}
+
+impl From<Error> for MessageError {
+    fn from(error: Error) -> Self {
+        Self {
+            error,
+            channel: None,
+        }
+    }
+}
 
 struct ChannelPublishGate {
     semaphore: Arc<Semaphore>,
@@ -1161,12 +1187,17 @@ impl ConnectionHandler {
                     return Ok(SocketLoopExit::PeerClose);
                 }
                 Message::Text(_) | Message::Binary(_) => {
-                    if let Err(e) =
+                    if let Err(MessageError { error: e, channel }) =
                         Box::pin(self.handle_message(message, socket_id, app_config.clone())).await
                     {
                         if e.is_fatal() {
                             termination.record(DisconnectCause::FatalError);
-                            error!(socket_id = %socket_id, error = %e, "socket message handling failed");
+                            error!(
+                                socket_id = %socket_id,
+                                channel = channel.as_deref(),
+                                error = %e,
+                                "socket message handling failed"
+                            );
                             Box::pin(self.handle_fatal_error(socket_id, app_config, &e)).await?;
                             return Ok(SocketLoopExit::FatalError);
                         } else if matches!(&e, Error::ConnectionClosed(_)) {
@@ -1176,13 +1207,23 @@ impl ConnectionHandler {
                             &e,
                             Error::Auth(_) | Error::InvalidSignature | Error::InvalidKey
                         ) {
-                            warn!(socket_id = %socket_id, error = %e, "socket message rejected by authentication");
+                            warn!(
+                                socket_id = %socket_id,
+                                channel = channel.as_deref(),
+                                error = %e,
+                                "socket message rejected by authentication"
+                            );
                         } else {
-                            error!(socket_id = %socket_id, error = %e, "socket message handling failed");
+                            error!(
+                                socket_id = %socket_id,
+                                channel = channel.as_deref(),
+                                error = %e,
+                                "socket message handling failed"
+                            );
                         }
-                        // Send pusher:error for non-fatal errors
+                        // Send pusher:error (or sockudo:error on V2) with channel when known
                         if let Err(send_err) =
-                            Box::pin(self.send_error(&app_config.id, socket_id, &e, None)).await
+                            Box::pin(self.send_error(&app_config.id, socket_id, &e, channel)).await
                         {
                             error!(socket_id = %socket_id, error = %send_err, "socket error response send failed");
                         }
@@ -1218,7 +1259,7 @@ impl ConnectionHandler {
         message: Message,
         socket_id: &SocketId,
         app_config: App,
-    ) -> Result<()> {
+    ) -> std::result::Result<(), MessageError> {
         let t0 = std::time::Instant::now();
 
         // Update activity timeout
@@ -1244,7 +1285,7 @@ impl ConnectionHandler {
                     };
                     metrics.mark_connection_error(&app_config.id, error_type);
                 }
-                return Err(e);
+                return Err(e.into());
             }
         };
 
@@ -1255,7 +1296,7 @@ impl ConnectionHandler {
                 if let Some(ref metrics) = self.metrics {
                     metrics.mark_connection_error(&app_config.id, "missing_event_name");
                 }
-                return Err(Error::InvalidEventName("Event name is required".into()));
+                return Err(Error::InvalidEventName("Event name is required".into()).into());
             }
         };
 
@@ -1293,13 +1334,24 @@ impl ConnectionHandler {
         use sockudo_protocol::protocol_version::*;
         let canonical = ProtocolVersion::parse_any_protocol_event(event_name);
         match canonical {
-            Some((CANONICAL_PING, _)) => self.handle_ping(&app_config.id, socket_id).await,
+            Some((CANONICAL_PING, _)) => self.handle_ping(&app_config.id, socket_id).await?,
             Some((CANONICAL_SUBSCRIBE, _)) => {
                 let t1 = t0.elapsed().as_micros();
-                let request = SubscriptionRequest::from_message(
+                let request = match SubscriptionRequest::from_message(
                     &parsed,
                     &self.server_options.event_name_filtering,
-                )?;
+                ) {
+                    Ok(request) => request,
+                    Err(error) => {
+                        let channel = parsed
+                            .data
+                            .as_ref()
+                            .and_then(MessageData::channel_name)
+                            .map(Cow::into_owned);
+                        return Err(MessageError::with_channel(error, channel, &app_config));
+                    }
+                };
+                let channel = request.channel.clone();
                 let result = self
                     .handle_subscribe_request(socket_id, &app_config, request)
                     .await;
@@ -1311,60 +1363,63 @@ impl ConnectionHandler {
                     handler_us = total - t1,
                     "subscription handling timing"
                 );
-                result
+                result.map_err(|error| {
+                    MessageError::with_channel(error, Some(channel), &app_config)
+                })?;
             }
             Some((CANONICAL_UNSUBSCRIBE, _)) => {
                 self.handle_unsubscribe(socket_id, &parsed, &app_config)
-                    .await
+                    .await?;
             }
             Some((CANONICAL_SIGNIN, _)) => {
                 let request = SignInRequest::from_message(&parsed)?;
                 self.handle_signin_request(socket_id, &app_config, request)
-                    .await
+                    .await?;
             }
             Some((CANONICAL_AUTH, _)) => {
                 self.handle_auth_token_refresh(socket_id, &app_config, &parsed)
-                    .await
+                    .await?;
             }
-            Some((CANONICAL_PONG, _)) => self.handle_pong(&app_config.id, socket_id).await,
+            Some((CANONICAL_PONG, _)) => self.handle_pong(&app_config.id, socket_id).await?,
             #[cfg(feature = "delta")]
             Some((CANONICAL_ENABLE_DELTA_COMPRESSION, _)) => {
-                self.handle_enable_delta_compression(socket_id).await
+                self.handle_enable_delta_compression(socket_id).await?;
             }
             #[cfg(feature = "delta")]
             Some((CANONICAL_DELTA_SYNC_ERROR, _)) => {
-                self.handle_delta_sync_error(socket_id, &parsed).await
+                self.handle_delta_sync_error(socket_id, &parsed).await?;
             }
             #[cfg(feature = "recovery")]
             Some((CANONICAL_RESUME, _)) => {
-                self.handle_resume(socket_id, &app_config, &parsed).await
+                self.handle_resume(socket_id, &app_config, &parsed).await?;
             }
             Some((CANONICAL_CHANNEL_HISTORY, _)) => {
                 self.handle_channel_history_request(socket_id, &app_config, &parsed)
-                    .await
+                    .await?;
             }
             Some((CANONICAL_PRESENCE_UPDATE, false)) => {
                 self.handle_presence_update(socket_id, &app_config, &parsed)
-                    .await
+                    .await?;
             }
             None if event_name == "channel_history" => {
                 self.handle_channel_history_request(socket_id, &app_config, &parsed)
-                    .await
+                    .await?;
             }
             _ if event_name.starts_with(CLIENT_EVENT_PREFIX) => {
                 let request = self.parse_client_event(&parsed)?;
                 self.handle_client_event_request(socket_id, &app_config, request)
-                    .await
+                    .await?;
             }
             _ if is_ai_event(event_name) => {
                 self.handle_ai_event_request(socket_id, &app_config, parsed)
-                    .await
+                    .await?;
             }
             _ => {
                 warn!(socket_id = %socket_id, event = %event_name, "unknown socket event");
-                Ok(()) // Ignore unknown events per protocol spec
             }
         }
+
+        Ok(())
     }
 
     fn parse_message(&self, message: &Message, wire_format: WireFormat) -> Result<PusherMessage> {

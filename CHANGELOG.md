@@ -33,6 +33,10 @@ every node runs this release.
 
 ### Fixed
 
+- Non-fatal WebSocket `subscribe` rejections (`pusher:error` on V1, `sockudo:error` on V2) now
+  include the target `channel` when non-empty and within the channel name length limit, so clients
+  can distinguish channel-scoped errors (such as `4009` auth failures) from connection-level fatal
+  errors.
 - Standalone Redis connections (a direct URL, no Sentinel) no longer stay on a primary that a
   failover demoted behind the same endpoint, such as a managed primary endpoint that moves by DNS.
   Writes there failed with `READONLY` until restart, and adapter `PUBLISH` still succeeded but

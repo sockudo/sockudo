@@ -298,24 +298,42 @@ pub fn channel_user_limit_ids(channel: &str) -> crate::error::Result<Option<Vec<
     Ok(Some(users))
 }
 
+/// Default maximum byte length for a channel name when neither the app nor its
+/// namespace configures a custom limit.
+pub const DEFAULT_MAX_CHANNEL_NAME_LENGTH: usize = 200;
+
+fn find_channel_namespace<'a>(app: &'a App, channel: &str) -> Option<&'a ChannelNamespace> {
+    let namespace_name = channel_namespace_name(channel)?;
+    app.namespaces()?
+        .iter()
+        .find(|ns| ns.name == namespace_name)
+}
+
+fn resolve_max_channel_name_length(app: &App, namespace: Option<&ChannelNamespace>) -> usize {
+    namespace
+        .and_then(|ns| ns.max_channel_name_length)
+        .or(app.max_channel_name_limit())
+        .map_or(DEFAULT_MAX_CHANNEL_NAME_LENGTH, |limit| limit as usize)
+}
+
 pub fn resolve_channel_namespace<'a>(
     app: &'a App,
     channel: &str,
 ) -> crate::error::Result<Option<&'a ChannelNamespace>> {
-    let Some(namespace_name) = channel_namespace_name(channel) else {
-        return Ok(None);
-    };
-
-    let Some(namespaces) = app.namespaces() else {
-        return Ok(None);
-    };
-
-    let namespace = namespaces.iter().find(|ns| ns.name == namespace_name);
+    let namespace = find_channel_namespace(app, channel);
     if let Some(ns) = namespace {
         ns.validate().map_err(Error::Config)?;
     }
 
     Ok(namespace)
+}
+
+/// Returns the effective maximum channel name length for `channel` under `app`,
+/// checking any matching namespace override before falling back to the app limit
+/// and [`DEFAULT_MAX_CHANNEL_NAME_LENGTH`].
+#[must_use]
+pub fn max_channel_name_length(app: &App, channel: &str) -> usize {
+    resolve_max_channel_name_length(app, find_channel_namespace(app, channel))
 }
 
 pub async fn validate_channel_name(app: &App, channel: &str) -> crate::error::Result<()> {
@@ -331,10 +349,7 @@ pub async fn validate_channel_name(app: &App, channel: &str) -> crate::error::Re
         )));
     }
 
-    let max_channel_length = namespace
-        .and_then(|ns| ns.max_channel_name_length)
-        .or(app.max_channel_name_limit())
-        .unwrap_or(200) as usize;
+    let max_channel_length = resolve_max_channel_name_length(app, namespace);
 
     if channel.len() > max_channel_length {
         return Err(Error::Channel(format!(
@@ -640,6 +655,40 @@ mod tests {
         assert_eq!(channel_namespace_name("private-chat:room-1"), Some("chat"));
         assert_eq!(channel_namespace_name("presence-chat:room-1"), Some("chat"));
         assert_eq!(channel_namespace_name("plain-channel"), None);
+    }
+
+    #[test]
+    fn test_max_channel_name_length_precedence() {
+        let default_app = App::default();
+        assert_eq!(
+            max_channel_name_length(&default_app, "plain-channel"),
+            DEFAULT_MAX_CHANNEL_NAME_LENGTH
+        );
+
+        let mut app_with_override = App::default();
+        app_with_override.policy.limits.max_channel_name_length = Some(120);
+        app_with_override.policy.channels.channel_namespaces = Some(vec![ChannelNamespace {
+            name: "chat".to_string(),
+            channel_name_pattern: None,
+            max_channel_name_length: Some(32),
+            annotations_enabled: None,
+            allow_user_limited_channels: None,
+            allow_subscribe_for_client: None,
+            allow_publish_for_client: None,
+            allow_presence_for_client: None,
+            history: None,
+            presence_history: None,
+        }]);
+
+        assert_eq!(max_channel_name_length(&app_with_override, "plain"), 120);
+        assert_eq!(
+            max_channel_name_length(&app_with_override, "private-chat:room-1"),
+            32
+        );
+        assert_eq!(
+            max_channel_name_length(&app_with_override, "unknown:room-1"),
+            120
+        );
     }
 
     #[tokio::test]

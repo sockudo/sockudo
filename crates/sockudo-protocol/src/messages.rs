@@ -2048,6 +2048,24 @@ impl MessageData {
             _ => None,
         }
     }
+
+    /// Extracts a `"channel"` field from structured, JSON object, or JSON-encoded string data.
+    #[must_use]
+    pub fn channel_name(&self) -> Option<Cow<'_, str>> {
+        match self {
+            MessageData::Structured { channel, .. } => channel.as_deref().map(Cow::Borrowed),
+            MessageData::Json(data) => data
+                .get("channel")
+                .and_then(Value::as_str)
+                .map(Cow::Borrowed),
+            MessageData::String(s) => sonic_rs::from_str::<Value>(s).ok().and_then(|data| {
+                data.get("channel")
+                    .and_then(Value::as_str)
+                    .map(|channel| Cow::Owned(channel.to_owned()))
+            }),
+            MessageData::Binary(_) => None,
+        }
+    }
 }
 
 impl From<String> for MessageData {
@@ -3142,5 +3160,28 @@ mod tests {
             sonic_rs::to_string(&structured).unwrap(),
             r#"{"channel_data":"{}","channel":"presence-1","a_key":1,"z_key":2}"#
         );
+    }
+
+    #[test]
+    fn message_data_channel_name_extracts_from_structured_json_and_string() {
+        let structured = MessageData::Structured {
+            channel_data: None,
+            channel: Some("private-room".to_string()),
+            user_data: None,
+            extra: ahash::AHashMap::new(),
+        };
+        assert_eq!(structured.channel_name().as_deref(), Some("private-room"));
+
+        let json = MessageData::Json(sonic_rs::json!({ "channel": "presence-room" }));
+        assert_eq!(json.channel_name().as_deref(), Some("presence-room"));
+
+        let string_json = MessageData::String(r#"{"channel":"chat-room"}"#.to_string());
+        assert_eq!(string_json.channel_name().as_deref(), Some("chat-room"));
+
+        let non_json = MessageData::String("not-json".to_string());
+        assert_eq!(non_json.channel_name(), None);
+
+        let binary = MessageData::Binary(vec![1, 2, 3]);
+        assert_eq!(binary.channel_name(), None);
     }
 }

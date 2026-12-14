@@ -5,12 +5,12 @@ use crate::services::{MessageService, PublishContext};
 use sockudo_core::app::App;
 use sockudo_core::error::{Error, Result};
 use sockudo_core::websocket::SocketId;
+#[cfg(feature = "delta")]
+use sockudo_protocol::messages::MessageData;
 use sockudo_protocol::messages::{
     AI_EVENT_CANCEL, AI_EVENT_INPUT, AI_HEADER_INPUT_CLIENT_ID, AI_HEADER_RUN_CLIENT_ID,
     PusherMessage,
 };
-#[cfg(feature = "delta")]
-use sonic_rs::prelude::*;
 use std::sync::Arc;
 
 impl ConnectionHandler {
@@ -157,23 +157,7 @@ impl ConnectionHandler {
         socket_id: &SocketId,
         message: &PusherMessage,
     ) -> Result<()> {
-        // Extract channel from the message data
-        let channel: Option<String> = match &message.data {
-            Some(sockudo_protocol::messages::MessageData::Structured { channel, .. }) => {
-                channel.clone()
-            }
-            Some(sockudo_protocol::messages::MessageData::Json(json)) => json
-                .get("channel")
-                .and_then(|v| v.as_str())
-                .map(String::from),
-            Some(sockudo_protocol::messages::MessageData::String(s)) => {
-                sonic_rs::from_str::<sonic_rs::Value>(s)
-                    .ok()
-                    .and_then(|v| v.get("channel").and_then(|c| c.as_str()).map(String::from))
-            }
-            Some(sockudo_protocol::messages::MessageData::Binary(_)) => None,
-            None => None,
-        };
+        let channel = message.data.as_ref().and_then(MessageData::channel_name);
 
         if let Some(channel_name) = channel {
             tracing::info!(
