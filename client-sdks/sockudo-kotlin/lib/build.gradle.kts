@@ -13,6 +13,11 @@ group = "io.sockudo"
 version = "2.3.1"
 
 repositories {
+    // Prefer GCS mirror over repo.maven.apache.org to avoid CI 429 rate limits.
+    maven {
+        name = "MavenCentralMirror"
+        url = uri("https://maven-central.storage-download.googleapis.com/maven2/")
+    }
     mavenCentral()
 }
 
