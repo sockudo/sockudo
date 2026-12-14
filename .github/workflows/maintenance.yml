@@ -149,3 +149,39 @@ jobs:
             echo "Artifacts older than 30 days were checked and up to 50 were removed."
             echo "Dependency updates are managed by Dependabot."
           } >> "$GITHUB_STEP_SUMMARY"
+
+  cache-prune:
+    name: Actions Cache Prune
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Prune caches over 6 GB or 7 days idle
+        uses: actions/github-script@v9
+        with:
+          script: |
+            const maxBytes = 6 * 1024 ** 3;
+            const idleCutoff = Date.now() - 7 * 24 * 60 * 60 * 1000;
+            const isDefault = (c) => c.ref === 'refs/heads/master';
+            const caches = await github.paginate(
+              github.rest.actions.getActionsCacheList,
+              { owner: context.repo.owner, repo: context.repo.repo, per_page: 100 }
+            );
+            caches.sort((a, b) =>
+              isDefault(b) - isDefault(a) ||
+              Date.parse(b.last_accessed_at) - Date.parse(a.last_accessed_at)
+            );
+
+            let kept = 0;
+            let deleted = 0;
+            for (const c of caches) {
+              if (Date.parse(c.last_accessed_at) >= idleCutoff && kept + c.size_in_bytes <= maxBytes) {
+                kept += c.size_in_bytes;
+                continue;
+              }
+              await github.rest.actions.deleteActionsCacheById({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                cache_id: c.id
+              });
+              deleted++;
+            }
+            core.info(`Kept ${(kept / 1024 ** 3).toFixed(2)} GB, deleted ${deleted} caches`);
