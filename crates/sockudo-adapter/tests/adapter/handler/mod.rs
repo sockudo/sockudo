@@ -10,5 +10,6 @@ pub mod runtime_rewind_recovery_e2e_test;
 #[cfg(feature = "recovery")]
 pub mod security_advisories_test;
 pub mod signin_test;
+pub mod subscription_error_test;
 pub mod validation_test;
 pub mod webhook_count_gate_test;
