@@ -1,5 +1,7 @@
 package io.sockudo.client
 
+import com.iwebpp.crypto.TweetNaclFast
+import java.util.Base64
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -11,6 +13,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlin.time.Duration.Companion.milliseconds
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
@@ -649,6 +652,222 @@ class ReconnectionTest {
             assertNull(getWebSocket(client), "No active WebSocket should remain after disconnect inside CONNECTING")
             assertTrue(sockets.all { it.closed }, "Any socket opened before queued disconnect must be closed")
             client.close()
+        }
+
+    @Test
+    fun `V1 pong timeout reconnect resets channels and resubscribes on replacement socket`() =
+        runBlocking {
+            val sentFrames = CopyOnWriteArrayList<String>()
+            val sockets = CopyOnWriteArrayList<RecordingWebSocket>()
+            val listeners = CopyOnWriteArrayList<WebSocketListener>()
+
+            val client =
+                SockudoClient(
+                    key = "app-key",
+                    options =
+                        SockudoOptions(
+                            cluster = "local",
+                            protocolVersion = 1,
+                            forceTls = false,
+                            enabledTransports = listOf(SockudoTransport.ws),
+                            wsHost = "127.0.0.1",
+                            wsPort = 6001,
+                            activityTimeout = 50.milliseconds,
+                            pongTimeout = 50.milliseconds,
+                            channelAuthorization =
+                                ChannelAuthorizationOptions(
+                                    customHandler =
+                                        ChannelAuthorizationHandler { request ->
+                                            ChannelAuthorizationData(auth = "app-key:sig-${request.socketId}")
+                                        },
+                                ),
+                        ),
+                    httpClient = OkHttpClient(),
+                    webSocketFactory = { _, request, listener ->
+                        RecordingWebSocket(request, sentFrames).also {
+                            sockets += it
+                            listeners += listener
+                        }
+                    },
+                )
+
+            client.connect()
+            client.flushEventThreadForTest()
+
+            listeners[0].onMessage(
+                sockets[0],
+                """{"event":"pusher:connection_established","data":"{\"socket_id\":\"1.1\",\"activity_timeout\":120}"}""",
+            )
+            waitFor { client.connectionState == ConnectionState.CONNECTED }
+
+            val channel = client.subscribe("private-v1")
+            waitFor { sentFrames.any { it.contains("app-key:sig-1.1") } }
+
+            listeners[0].onMessage(
+                sockets[0],
+                """{"event":"pusher_internal:subscription_succeeded","channel":"private-v1","data":"{}"}""",
+            )
+            waitFor { channel.isSubscribed }
+
+            // Let V1 activity + pong timers expire without sending pusher:pong.
+            waitFor(timeoutMs = 3_000) { sockets.size >= 2 }
+            assertTrue(sockets[0].cancelled, "Timed-out socket must be cancelled")
+            assertFalse(channel.isSubscribed, "Channel must be reset on pong-timeout reconnect")
+            assertNull(client.socketId, "socketId must be cleared on pong-timeout reconnect")
+
+            listeners[1].onMessage(
+                sockets[1],
+                """{"event":"pusher:connection_established","data":"{\"socket_id\":\"2.2\",\"activity_timeout\":120}"}""",
+            )
+            waitFor { sentFrames.any { it.contains("app-key:sig-2.2") } }
+            assertEquals(2, sentFrames.count { it.contains("\"event\":\"pusher:subscribe\"") })
+            client.close()
+        }
+
+    @Test
+    fun `stale non-cancellable authorize does not overwrite presence myId or encrypted sharedSecret`() =
+        runBlocking {
+            val stalePresenceCont = CompletableDeferred<Continuation<ChannelAuthorizationData>>()
+            val staleEncryptedCont = CompletableDeferred<Continuation<ChannelAuthorizationData>>()
+            val sentFrames = CopyOnWriteArrayList<String>()
+            val oldSecret = ByteArray(32) { 1 }
+            val newSecret = ByteArray(32) { 2 }
+            val oldSecretB64 = Base64.getEncoder().encodeToString(oldSecret)
+            val newSecretB64 = Base64.getEncoder().encodeToString(newSecret)
+
+            val client =
+                recordingClient(
+                    sentFrames = sentFrames,
+                    authorizer =
+                        ChannelAuthorizationHandler { request ->
+                            when (request.channelName) {
+                                "presence-stale" ->
+                                    if (request.socketId == "1.1") {
+                                        suspendCoroutine { cont -> stalePresenceCont.complete(cont) }
+                                    } else {
+                                        ChannelAuthorizationData(
+                                            auth = "app-key:pres-new",
+                                            channelData = """{"user_id":"user-new"}""",
+                                        )
+                                    }
+
+                                "private-encrypted-stale" ->
+                                    if (request.socketId == "1.1") {
+                                        suspendCoroutine { cont -> staleEncryptedCont.complete(cont) }
+                                    } else {
+                                        ChannelAuthorizationData(
+                                            auth = "app-key:enc-new",
+                                            sharedSecret = newSecretB64,
+                                        )
+                                    }
+
+                                else -> ChannelAuthorizationData(auth = "app-key:other")
+                            }
+                        },
+                )
+
+            client.connect()
+            client.flushEventThreadForTest()
+            replayRaw(
+                client,
+                """{"event":"sockudo:connection_established","data":{"socket_id":"1.1","activity_timeout":120}}""",
+            )
+
+            val presenceChannel = client.subscribe("presence-stale") as PresenceChannel
+            val encryptedChannel = client.subscribe("private-encrypted-stale") as EncryptedChannel
+            val oldPresCont = stalePresenceCont.await()
+            val oldEncCont = staleEncryptedCont.await()
+
+            // Reconnect with socket_id 2.2 so attempt #2 commits user-new and newSecret.
+            invokeHandleSocketClosed(client, 4200, null)
+            replayRaw(
+                client,
+                """{"event":"sockudo:connection_established","data":{"socket_id":"2.2","activity_timeout":120}}""",
+            )
+            waitFor {
+                sentFrames.any { it.contains("app-key:pres-new") } &&
+                    sentFrames.any { it.contains("app-key:enc-new") }
+            }
+            assertEquals("user-new", presenceChannel.members.myId)
+
+            // Resume both stale 1.1 continuations; they must not overwrite user-new or newSecret.
+            oldPresCont.resume(
+                ChannelAuthorizationData(
+                    auth = "app-key:pres-old",
+                    channelData = """{"user_id":"user-old"}""",
+                ),
+            )
+            oldEncCont.resume(
+                ChannelAuthorizationData(
+                    auth = "app-key:enc-old",
+                    sharedSecret = oldSecretB64,
+                ),
+            )
+            client.flushEventThreadForTest()
+
+            assertEquals("user-new", presenceChannel.members.myId)
+            assertFalse(sentFrames.any { it.contains("pres-old") || it.contains("enc-old") })
+
+            // Verify encryptedChannel still decrypts with newSecret (not overwritten by oldSecret).
+            val decrypted = CopyOnWriteArrayList<Any?>()
+            encryptedChannel.bind("secret-msg") { data, _ -> decrypted += data }
+            val nonce = ByteArray(TweetNaclFast.SecretBox.nonceLength) { 7 }
+            val cipherText = TweetNaclFast.SecretBox(newSecret).box("""{"ok":true}""".encodeToByteArray(), nonce)
+            replayRaw(
+                client,
+                """{"event":"secret-msg","channel":"private-encrypted-stale","data":{"ciphertext":"${Base64.getEncoder().encodeToString(cipherText)}","nonce":"${Base64.getEncoder().encodeToString(nonce)}"}}""",
+            )
+            client.flushEventThreadForTest()
+
+            assertEquals(listOf<Any?>(mapOf("ok" to true)), decrypted)
+            client.close()
+        }
+
+    @Test
+    fun `close cancels the live WebSocket when sockudo-event stalls past timeout`() =
+        runBlocking {
+            val sockets = CopyOnWriteArrayList<RecordingWebSocket>()
+            val listeners = CopyOnWriteArrayList<WebSocketListener>()
+            val client =
+                SockudoClient(
+                    key = "app-key",
+                    options =
+                        SockudoOptions(
+                            cluster = "local",
+                            forceTls = false,
+                            enabledTransports = listOf(SockudoTransport.ws),
+                            wsHost = "127.0.0.1",
+                            wsPort = 6001,
+                        ),
+                    httpClient = OkHttpClient(),
+                    webSocketFactory = { _, request, listener ->
+                        RecordingWebSocket(request, CopyOnWriteArrayList()).also {
+                            sockets += it
+                            listeners += listener
+                        }
+                    },
+                )
+
+            val stalled = CountDownLatch(1)
+            val release = CountDownLatch(1)
+            client.bind("stall-close") { _, _ ->
+                stalled.countDown()
+                release.await(5, TimeUnit.SECONDS)
+            }
+
+            client.connect()
+            client.flushEventThreadForTest()
+            assertEquals(1, sockets.size)
+
+            listeners[0].onMessage(sockets[0], """{"event":"stall-close","data":{}}""")
+            assertTrue(stalled.await(2, TimeUnit.SECONDS))
+
+            // Close with a short timeout while sockudo-event is blocked.
+            client.closeWithTimeout(100)
+
+            assertTrue(sockets[0].cancelled, "Live socket must be cancelled when close() times out waiting on event thread")
+            assertNull(getWebSocket(client))
+            release.countDown()
         }
 
     @Test

@@ -395,20 +395,33 @@ class SockudoClient internal constructor(
     }
 
     fun close() {
+        closeWithTimeout(2_000)
+    }
+
+    internal fun closeWithTimeout(timeoutMs: Long) {
         if (!closed.compareAndSet(false, true)) {
             return
         }
         if (Thread.currentThread() === eventThread) {
             performDisconnect()
         } else {
-            runCatching {
-                runBlocking {
-                    withTimeout(2_000) {
-                        withContext(eventDispatcher) {
-                            performDisconnect()
+            val completed =
+                runCatching {
+                    runBlocking {
+                        withTimeout(timeoutMs) {
+                            withContext(eventDispatcher) {
+                                performDisconnect()
+                            }
                         }
                     }
-                }
+                }.isSuccess
+            if (!completed) {
+                // Event thread did not drain before timeout; tear down the live socket directly
+                // so close() never leaks an open WebSocket after scope/executor shutdown.
+                val danglingSocket = webSocket
+                webSocket = null
+                socketId = null
+                danglingSocket?.cancel()
             }
         }
         inbox.close()
@@ -1250,9 +1263,19 @@ class SockudoClient internal constructor(
                 if (manuallyDisconnected || closed.get()) {
                     return@launch
                 }
+                // Reset active channel state and socketId before superseding the socket:
+                // bumping socketGeneration suppresses the cancelled socket's onFailure/onClosed
+                // callback, so direct callers like V1 pong timeouts must reset channels here.
+                invalidateActivityTimer()
+                clearUnavailableTimer()
                 socketGeneration++
-                webSocket?.cancel()
+                val socketToCancel = webSocket
                 webSocket = null
+                socketId = null
+                socketToCancel?.cancel()
+                activeChannels.values.toList().forEach { it.disconnect() }
+                cancelledPendingChannels.values.forEach { it.disconnect() }
+                cancelledPendingChannels.clear()
                 updateState(ConnectionState.RECONNECTING)
                 if (closed.get()) {
                     return@launch

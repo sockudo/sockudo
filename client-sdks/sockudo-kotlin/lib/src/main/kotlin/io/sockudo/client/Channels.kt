@@ -87,6 +87,8 @@ open class SockudoChannel internal constructor(
     internal open suspend fun authorize(socketId: String): ChannelAuthorizationData =
         ChannelAuthorizationData(auth = "")
 
+    protected open fun onAuthorized(auth: ChannelAuthorizationData): ChannelAuthorizationData = auth
+
     internal fun subscribeIfPossible() {
         if (subscriptionPending && subscriptionCancelled) {
             subscriptionCancelled = false
@@ -173,11 +175,12 @@ open class SockudoChannel internal constructor(
                 return
             }
 
+            val committedAuth = onAuthorized(auth)
             val payload = linkedMapOf<String, Any?>(
-                "auth" to auth.auth,
+                "auth" to committedAuth.auth,
                 "channel" to name,
             )
-            auth.channelData?.let { payload["channel_data"] = it }
+            committedAuth.channelData?.let { payload["channel_data"] = it }
             if (eventsFilter != null || expressionFilter != null) {
                 payload["filter"] =
                     linkedMapOf<String, Any?>().apply {
@@ -575,25 +578,29 @@ class PresenceChannel internal constructor(
 
     override suspend fun authorize(socketId: String): ChannelAuthorizationData {
         val response = super.authorize(socketId)
-        val channelData = response.channelData
+        extractUserId(response)
+            ?: throw SockudoException.AuthFailure(
+                null,
+                "Invalid auth response for presence channel '$name'",
+            )
+        return response
+    }
+
+    override fun onAuthorized(auth: ChannelAuthorizationData): ChannelAuthorizationData {
+        extractUserId(auth)?.let { members.rememberMyId(it) }
+        return auth
+    }
+
+    private fun extractUserId(auth: ChannelAuthorizationData): String? {
+        val channelData = auth.channelData
         if (channelData != null) {
             val parsed = JsonSupport.fromJsonElement(JsonSupport.decode(channelData)) as? Map<*, *>
             val userId = parsed?.get("user_id") as? String
             if (userId != null) {
-                members.rememberMyId(userId)
-                return response
+                return userId
             }
         }
-
-        client.user.userId?.let {
-            members.rememberMyId(it)
-            return response
-        }
-
-        throw SockudoException.AuthFailure(
-            null,
-            "Invalid auth response for presence channel '$name'",
-        )
+        return client.user.userId
     }
 
     override fun handle(event: SockudoEvent) {
@@ -659,8 +666,17 @@ class EncryptedChannel internal constructor(
                 null,
                 "No shared_secret key in auth payload for encrypted channel: $name",
             )
-        sharedSecret = java.util.Base64.getDecoder().decode(secret)
-        return response.copy(sharedSecret = null)
+        // Validate base64 before committing in onAuthorized() after the stale-attempt check passes.
+        Base64.getDecoder().decode(secret)
+        return response
+    }
+
+    override fun onAuthorized(auth: ChannelAuthorizationData): ChannelAuthorizationData {
+        val secret = auth.sharedSecret
+        if (secret != null) {
+            sharedSecret = Base64.getDecoder().decode(secret)
+        }
+        return auth.copy(sharedSecret = null)
     }
 
     override fun trigger(event: String, data: Any): Boolean {
@@ -704,16 +720,25 @@ class EncryptedChannel internal constructor(
         var bytes = box.open(cipherText, nonce)
         if (bytes == null) {
             SockudoLogger.debug("Failed to decrypt an event. Fetching a new key from the auth endpoint...")
+            val targetSocketId = client.socketId?.takeIf { it.isNotBlank() } ?: return
             client.launchSubscription {
-                runCatching { authorize(client.socketId.orEmpty()) }
-                    .onSuccess {
+                runCatching { authorize(targetSocketId) }
+                    .onSuccess { refreshedAuth ->
+                        if (
+                            client.socketId != targetSocketId ||
+                            client.channel(name) !== this@EncryptedChannel ||
+                            !isSubscribed
+                        ) {
+                            return@onSuccess
+                        }
+                        onAuthorized(refreshedAuth)
                         val refreshedSecret = sharedSecret ?: return@onSuccess
                         bytes = TweetNaclFast.SecretBox(refreshedSecret).open(cipherText, nonce)
                         if (bytes == null) {
                             SockudoLogger.error("Failed to decrypt event with new key. Dropping encrypted event")
                             return@onSuccess
                         }
-                        emitDecrypted(event.event, bytes!!)
+                        emitDecrypted(event.event, bytes)
                     }.onFailure {
                         SockudoLogger.error("Failed to fetch new encryption key: ${it.message}")
                     }
