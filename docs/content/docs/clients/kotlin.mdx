@@ -568,10 +568,13 @@ client.close()      // permanent shutdown
 - **Connection:** `SockudoConnectionEventListener.onError` and the raw
   `"error"` event report transport failures and server errors as
   `SockudoError` (`message`, optional `code`, optional `cause`).
-- **Subscription:** a failed auth request emits `sockudo:subscription_error`
-  on the channel with `type` and `error` keys, and calls
-  `onAuthenticationFailure` on typed listeners. Treat it as a permission
-  failure instead of reconnecting.
+- **Subscription:** a failed auth request (including blank auth tokens) or a
+  server-side channel error (such as `4009` authentication failure or `4300`
+  rejection) clears pending subscription state before notifying listeners, emits
+  `sockudo:subscription_error` on the channel with `type`, `error`, and optional
+  `code` keys, and calls `onError` / `onAuthenticationFailure` on typed
+  listeners. Listeners can immediately call `unsubscribe()` + `subscribe()` to
+  retry with fresh credentials without getting wedged.
 - **Overload:** inbound frames are decoded on a bounded queue. If your
   callbacks fall behind, frames are dropped and an error with code
   `client_overloaded` is reported.
@@ -593,11 +596,16 @@ See [Errors](/docs/reference/errors) for server error and close codes.
 
 ### Threading
 
-Decoding and subscriber callbacks run on a dedicated `sockudo-event` thread,
-never on OkHttp's reader thread. Connection listeners run synchronously on the
-thread performing the transition. In both cases, switch to the main thread
-before touching Android views, and keep callbacks short: move blocking work to
-your own dispatcher so the bounded inbound queue does not overflow.
+Decoding, connection/channel state transitions, and subscriber/connection
+listener callbacks run on a dedicated `sockudo-event` thread, never on OkHttp's
+reader thread. Public lifecycle mutators (`connect()`, `disconnect()`,
+`subscribe()`, `unsubscribe()`) enqueue work onto `sockudo-event` in FIFO order
+without blocking the calling thread, so they are safe to call from the Android
+main thread. Channel authorization HTTP requests run on `Dispatchers.IO`.
+Switch to the main thread before touching Android views, and keep callbacks
+short: move blocking work to your own dispatcher so the bounded inbound queue
+does not overflow. Call `close()` when discarding the client to cancel pending
+work and shut down the `sockudo-event` executor.
 
 ### Android lifecycle
 

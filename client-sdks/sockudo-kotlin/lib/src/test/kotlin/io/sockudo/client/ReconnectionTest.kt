@@ -1,13 +1,24 @@
 package io.sockudo.client
 
-import java.lang.reflect.InvocationTargetException
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import kotlin.coroutines.Continuation
+import kotlin.coroutines.resume
+import kotlin.coroutines.suspendCoroutine
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
+import okio.ByteString
 
 class ReconnectionTest {
 
@@ -28,6 +39,7 @@ class ReconnectionTest {
         assertEquals(ConnectionState.INITIALIZED, client.connectionState)
 
         client.disconnect()
+        client.flushEventThreadForTest()
 
         assertEquals(ConnectionState.DISCONNECTED, client.connectionState)
     }
@@ -70,6 +82,7 @@ class ReconnectionTest {
         )
 
         client.disconnect()
+        client.flushEventThreadForTest()
 
         assertEquals(
             listOf(ConnectionStateChange(ConnectionState.INITIALIZED, ConnectionState.DISCONNECTED)),
@@ -84,6 +97,7 @@ class ReconnectionTest {
         client.bind("state_change") { data, _ -> rawChange = data as? Map<*, *> }
 
         client.disconnect()
+        client.flushEventThreadForTest()
 
         assertEquals("initialized", rawChange?.get("previous"))
         assertEquals("disconnected", rawChange?.get("current"))
@@ -184,6 +198,7 @@ class ReconnectionTest {
             delay(50)
 
             client.connect()
+            client.flushEventThreadForTest()
 
             val reconnectAttempts = getReconnectAttempts(client)
             assertEquals(0, reconnectAttempts)
@@ -203,10 +218,982 @@ class ReconnectionTest {
             delay(50)
 
             client.disconnect()
+            client.flushEventThreadForTest()
 
             val reconnectAttempts = getReconnectAttempts(client)
             assertEquals(0, reconnectAttempts)
         }
+
+    @Test
+    fun `stale authorize completing after reconnect does not send subscribe for old socketId`() =
+        runBlocking {
+            // Non-cancellable suspendCoroutine simulates a blocking authorizer that ignores Job.cancel()
+            // and resumes with stale auth data after reconnect, directly exercising the post-authorize guard.
+            val firstAuthContinuation = CompletableDeferred<Continuation<ChannelAuthorizationData>>()
+            val secondAuthCompleted = CompletableDeferred<Unit>()
+            val sentFrames = CopyOnWriteArrayList<String>()
+
+            val client =
+                recordingClient(
+                    sentFrames = sentFrames,
+                    authorizer =
+                        ChannelAuthorizationHandler { request ->
+                            if (request.socketId == "1.1") {
+                                suspendCoroutine { cont ->
+                                    firstAuthContinuation.complete(cont)
+                                }
+                            } else {
+                                secondAuthCompleted.complete(Unit)
+                                ChannelAuthorizationData(auth = "app-key:new-sig")
+                            }
+                        },
+                )
+
+            client.connect()
+            client.flushEventThreadForTest()
+            replayRaw(
+                client,
+                """{"event":"sockudo:connection_established","data":{"socket_id":"1.1","activity_timeout":120}}""",
+            )
+            client.subscribe("private-calls")
+            val staleContinuation = firstAuthContinuation.await()
+
+            // Connection drops and reconnects with a new socket_id before first authorize returns.
+            invokeHandleSocketClosed(client, 4200, null)
+            assertNull(client.socketId)
+            replayRaw(
+                client,
+                """{"event":"sockudo:connection_established","data":{"socket_id":"2.2","activity_timeout":120}}""",
+            )
+            secondAuthCompleted.await()
+            waitFor { sentFrames.any { it.contains("app-key:new-sig") } }
+
+            // Resume the stale authorize(1.1) coroutine directly into the post-authorize guard.
+            staleContinuation.resume(ChannelAuthorizationData(auth = "app-key:old-sig"))
+            client.flushEventThreadForTest()
+
+            assertFalse(sentFrames.any { it.contains("app-key:old-sig") }, "Stale auth must not be sent: $sentFrames")
+            assertEquals(1, sentFrames.count { it.contains("\"event\":\"sockudo:subscribe\"") })
+
+            // Stale attempt #1 must not have cleared attempt #2's pending/sent state:
+            val channel = client.channel("private-calls")!!
+            assertTrue(channel.subscriptionPending, "Stale attempt must not clear newer attempt's subscriptionPending")
+            assertTrue(channel.subscribeSent, "Stale attempt must not clear newer attempt's subscribeSent")
+
+            // A subsequent 4009 for attempt #2 must still be processed and fire onAuthenticationFailure:
+            val authFailures = CopyOnWriteArrayList<SockudoAuthError>()
+            channel.bindChannelListener(
+                object : SockudoChannelEventListener {
+                    override fun onAuthenticationFailure(channel: SockudoChannel, error: SockudoAuthError) {
+                        authFailures += error
+                    }
+                },
+            )
+            replayRaw(
+                client,
+                """{"event":"sockudo:error","channel":"private-calls","data":{"code":4009,"message":"Invalid signature"}}""",
+            )
+            client.flushEventThreadForTest()
+
+            assertFalse(channel.subscriptionPending)
+            assertEquals(1, authFailures.size)
+            client.close()
+        }
+
+    @Test
+    fun `reconnecting inside onError from socket failure preserves the replacement socket`() =
+        runBlocking {
+            val sockets = CopyOnWriteArrayList<RecordingWebSocket>()
+            val listeners = CopyOnWriteArrayList<WebSocketListener>()
+            val client =
+                SockudoClient(
+                    key = "app-key",
+                    options =
+                        SockudoOptions(
+                            cluster = "local",
+                            forceTls = false,
+                            enabledTransports = listOf(SockudoTransport.ws),
+                            wsHost = "127.0.0.1",
+                            wsPort = 6001,
+                        ),
+                    httpClient = OkHttpClient(),
+                    webSocketFactory = { _, request, listener ->
+                        RecordingWebSocket(request, CopyOnWriteArrayList()).also {
+                            sockets += it
+                            listeners += listener
+                        }
+                    },
+                )
+
+            var reconnectedOnce = false
+            client.bindConnectionListener(
+                object : SockudoConnectionEventListener {
+                    override fun onError(error: SockudoError) {
+                        if (!reconnectedOnce) {
+                            reconnectedOnce = true
+                            client.disconnect()
+                            client.connect()
+                        }
+                    }
+                },
+            )
+
+            client.connect()
+            client.flushEventThreadForTest()
+            assertEquals(1, sockets.size)
+
+            // Trigger onFailure on socket 1; onError immediately replaces it with socket 2.
+            listeners[0].onFailure(sockets[0], RuntimeException("socket drop"), null)
+            waitFor { sockets.size >= 2 }
+            client.flushEventThreadForTest()
+            delay(50)
+
+            assertEquals(2, sockets.size, "Replacement socket should not be torn down or retried")
+            assertFalse(sockets[1].cancelled, "Replacement socket must not be cancelled")
+            assertFalse(sockets[1].closed, "Replacement socket must not be closed")
+
+            listeners[1].onMessage(
+                sockets[1],
+                """{"event":"sockudo:connection_established","data":{"socket_id":"2.2","activity_timeout":120}}""",
+            )
+            waitFor { client.connectionState == ConnectionState.CONNECTED && client.socketId == "2.2" }
+            assertEquals("2.2", client.socketId)
+            client.close()
+        }
+
+    @Test
+    fun `late subscription_succeeded for cancelled attempt unsubscribes old attempt and subscribes replacement with new options`() =
+        runBlocking {
+            val sentFrames = CopyOnWriteArrayList<String>()
+            var authAttempt = 0
+            val succeededCount = CopyOnWriteArrayList<String>()
+
+            val client =
+                recordingClient(
+                    sentFrames = sentFrames,
+                    authorizer =
+                        ChannelAuthorizationHandler {
+                            authAttempt += 1
+                            ChannelAuthorizationData(auth = "app-key:sig-$authAttempt")
+                        },
+                )
+
+            client.connect()
+            client.flushEventThreadForTest()
+            replayRaw(
+                client,
+                """{"event":"sockudo:connection_established","data":{"socket_id":"1.1","activity_timeout":120}}""",
+            )
+
+            client.subscribe("private-replace", SubscriptionOptions(filter = Filter.eq("version", "v1")))
+            waitFor { sentFrames.any { it.contains("app-key:sig-1") } }
+
+            // Rapid unsubscribe + resubscribe with new options while sig-1 is still awaiting server ack.
+            client.unsubscribe("private-replace")
+            val replacement =
+                client.subscribe("private-replace", SubscriptionOptions(filter = Filter.eq("version", "v2")))
+            replacement.bindChannelListener(
+                object : SockudoChannelEventListener {
+                    override fun onSubscriptionSucceeded(channel: SockudoChannel) {
+                        succeededCount += channel.name
+                    }
+                },
+            )
+            client.flushEventThreadForTest()
+
+            // Replacement must wait for sig-1 to settle before sending sig-2.
+            assertFalse(replacement.isSubscribed)
+            assertFalse(sentFrames.any { it.contains("app-key:sig-2") })
+
+            // Late subscription_succeeded for sig-1 must unsubscribe old attempt and then send sig-2 with v2 filter.
+            replayRaw(
+                client,
+                """{"event":"sockudo_internal:subscription_succeeded","channel":"private-replace","data":{}}""",
+            )
+            waitFor { sentFrames.any { it.contains("app-key:sig-2") } }
+
+            assertFalse(replacement.isSubscribed, "Replacement must not be marked subscribed by old attempt's ack")
+            assertTrue(succeededCount.isEmpty(), "Replacement must not receive onSubscriptionSucceeded from old ack")
+            val unsubIndex = sentFrames.indexOfFirst { it.contains("\"event\":\"sockudo:unsubscribe\"") }
+            val sig2Index = sentFrames.indexOfFirst { it.contains("app-key:sig-2") }
+            assertTrue(unsubIndex in 0 until sig2Index, "Expected unsubscribe before replacement subscribe: $sentFrames")
+            assertTrue(sentFrames[sig2Index].contains("v2"), "Replacement subscribe must carry v2 filter: ${sentFrames[sig2Index]}")
+            assertFalse(sentFrames[sig2Index].contains("v1"), "Replacement subscribe must not carry v1 filter: ${sentFrames[sig2Index]}")
+
+            // Ack for sig-2 now subscribes the replacement once.
+            replayRaw(
+                client,
+                """{"event":"sockudo_internal:subscription_succeeded","channel":"private-replace","data":{}}""",
+            )
+            client.flushEventThreadForTest()
+
+            assertTrue(replacement.isSubscribed)
+            assertEquals(listOf("private-replace"), succeededCount)
+            client.close()
+        }
+
+    @Test
+    fun `queued subscription_succeeded before unsubscribe and resubscribe unsubscribes old attempt and subscribes replacement`() =
+        runBlocking {
+            val sentFrames = CopyOnWriteArrayList<String>()
+            val sockets = CopyOnWriteArrayList<RecordingWebSocket>()
+            val listeners = CopyOnWriteArrayList<WebSocketListener>()
+            var authAttempt = 0
+            val succeededCount = CopyOnWriteArrayList<String>()
+
+            val client =
+                SockudoClient(
+                    key = "app-key",
+                    options =
+                        SockudoOptions(
+                            cluster = "local",
+                            forceTls = false,
+                            enabledTransports = listOf(SockudoTransport.ws),
+                            wsHost = "127.0.0.1",
+                            wsPort = 6001,
+                            channelAuthorization =
+                                ChannelAuthorizationOptions(
+                                    customHandler =
+                                        ChannelAuthorizationHandler {
+                                            authAttempt += 1
+                                            ChannelAuthorizationData(auth = "app-key:sig-$authAttempt")
+                                        },
+                                ),
+                        ),
+                    httpClient = OkHttpClient(),
+                    webSocketFactory = { _, request, listener ->
+                        RecordingWebSocket(request, sentFrames).also {
+                            sockets += it
+                            listeners += listener
+                        }
+                    },
+                )
+
+            val eventLoopStalled = CountDownLatch(1)
+            val releaseEventLoop = CountDownLatch(1)
+            client.bind("stall-event-loop") { _, _ ->
+                eventLoopStalled.countDown()
+                releaseEventLoop.await(5, TimeUnit.SECONDS)
+            }
+
+            client.connect()
+            client.flushEventThreadForTest()
+            val socket = sockets[0]
+            val listener = listeners[0]
+
+            listener.onMessage(
+                socket,
+                """{"event":"sockudo:connection_established","data":{"socket_id":"1.1","activity_timeout":120}}""",
+            )
+            waitFor { client.connectionState == ConnectionState.CONNECTED }
+
+            client.subscribe("private-queued-ack", SubscriptionOptions(filter = Filter.eq("version", "v1")))
+            waitFor { sentFrames.any { it.contains("app-key:sig-1") } }
+
+            // Stall sockudo-event, queue subscription_succeeded for sig-1 BEFORE unsubscribe + resubscribe run.
+            listener.onMessage(socket, """{"event":"stall-event-loop","data":{}}""")
+            assertTrue(eventLoopStalled.await(2, TimeUnit.SECONDS))
+
+            listener.onMessage(
+                socket,
+                """{"event":"sockudo_internal:subscription_succeeded","channel":"private-queued-ack","data":{}}""",
+            )
+            client.unsubscribe("private-queued-ack")
+            val replacement =
+                client.subscribe("private-queued-ack", SubscriptionOptions(filter = Filter.eq("version", "v2")))
+            replacement.bindChannelListener(
+                object : SockudoChannelEventListener {
+                    override fun onSubscriptionSucceeded(channel: SockudoChannel) {
+                        succeededCount += channel.name
+                    }
+                },
+            )
+
+            releaseEventLoop.countDown()
+            waitFor { sentFrames.any { it.contains("app-key:sig-2") } }
+
+            assertFalse(replacement.isSubscribed, "Queued ack for old attempt must not subscribe replacement")
+            assertTrue(succeededCount.isEmpty(), "Replacement must not fire onSubscriptionSucceeded from old ack")
+            val unsubIndex = sentFrames.indexOfFirst { it.contains("\"event\":\"sockudo:unsubscribe\"") }
+            val sig2Index = sentFrames.indexOfFirst { it.contains("app-key:sig-2") }
+            assertTrue(unsubIndex in 0 until sig2Index, "Expected unsubscribe before replacement subscribe: $sentFrames")
+            assertTrue(sentFrames[sig2Index].contains("v2"), "Expected v2 filter on replacement subscribe: ${sentFrames[sig2Index]}")
+            assertFalse(sentFrames[sig2Index].contains("v1"), "Must not carry v1 filter: ${sentFrames[sig2Index]}")
+
+            listener.onMessage(
+                socket,
+                """{"event":"sockudo_internal:subscription_succeeded","channel":"private-queued-ack","data":{}}""",
+            )
+            waitFor { replacement.isSubscribed && succeededCount.isNotEmpty() }
+            client.flushEventThreadForTest()
+            assertEquals(listOf("private-queued-ack"), succeededCount)
+            client.close()
+        }
+
+    @Test
+    fun `queued subscription_succeeded before unsubscribe alone sends unsubscribe and allows later subscribe`() =
+        runBlocking {
+            val sentFrames = CopyOnWriteArrayList<String>()
+            val sockets = CopyOnWriteArrayList<RecordingWebSocket>()
+            val listeners = CopyOnWriteArrayList<WebSocketListener>()
+            var authAttempt = 0
+
+            val client =
+                SockudoClient(
+                    key = "app-key",
+                    options =
+                        SockudoOptions(
+                            cluster = "local",
+                            forceTls = false,
+                            enabledTransports = listOf(SockudoTransport.ws),
+                            wsHost = "127.0.0.1",
+                            wsPort = 6001,
+                            channelAuthorization =
+                                ChannelAuthorizationOptions(
+                                    customHandler =
+                                        ChannelAuthorizationHandler {
+                                            authAttempt += 1
+                                            ChannelAuthorizationData(auth = "app-key:sig-$authAttempt")
+                                        },
+                                ),
+                        ),
+                    httpClient = OkHttpClient(),
+                    webSocketFactory = { _, request, listener ->
+                        RecordingWebSocket(request, sentFrames).also {
+                            sockets += it
+                            listeners += listener
+                        }
+                    },
+                )
+
+            val eventLoopStalled = CountDownLatch(1)
+            val releaseEventLoop = CountDownLatch(1)
+            client.bind("stall-event-loop") { _, _ ->
+                eventLoopStalled.countDown()
+                releaseEventLoop.await(5, TimeUnit.SECONDS)
+            }
+
+            client.connect()
+            client.flushEventThreadForTest()
+            val socket = sockets[0]
+            val listener = listeners[0]
+
+            listener.onMessage(
+                socket,
+                """{"event":"sockudo:connection_established","data":{"socket_id":"1.1","activity_timeout":120}}""",
+            )
+            waitFor { client.connectionState == ConnectionState.CONNECTED }
+
+            client.subscribe("private-queued-unsub")
+            waitFor { sentFrames.any { it.contains("app-key:sig-1") } }
+
+            // Stall sockudo-event, queue ack ahead of unsubscribe() with no immediate resubscribe.
+            listener.onMessage(socket, """{"event":"stall-event-loop","data":{}}""")
+            assertTrue(eventLoopStalled.await(2, TimeUnit.SECONDS))
+
+            listener.onMessage(
+                socket,
+                """{"event":"sockudo_internal:subscription_succeeded","channel":"private-queued-unsub","data":{}}""",
+            )
+            client.unsubscribe("private-queued-unsub")
+
+            releaseEventLoop.countDown()
+            waitFor { sentFrames.any { it.contains("\"event\":\"sockudo:unsubscribe\"") } }
+
+            // Future subscriptions on the same channel name must not be blocked by stale cancelled state.
+            client.subscribe("private-queued-unsub")
+            waitFor { sentFrames.any { it.contains("app-key:sig-2") } }
+            assertEquals(2, sentFrames.count { it.contains("\"event\":\"sockudo:subscribe\"") })
+            client.close()
+        }
+
+    @Test
+    fun `disconnect inside CONNECTING listener leaves client disconnected with no active socket`() =
+        runBlocking {
+            val sockets = CopyOnWriteArrayList<RecordingWebSocket>()
+            val states = CopyOnWriteArrayList<ConnectionState>()
+            val client =
+                SockudoClient(
+                    key = "app-key",
+                    options =
+                        SockudoOptions(
+                            cluster = "local",
+                            forceTls = false,
+                            enabledTransports = listOf(SockudoTransport.ws),
+                            wsHost = "127.0.0.1",
+                            wsPort = 6001,
+                        ),
+                    httpClient = OkHttpClient(),
+                    webSocketFactory = { _, request, _ ->
+                        RecordingWebSocket(request, CopyOnWriteArrayList()).also { sockets += it }
+                    },
+                )
+
+            client.bindConnectionListener(
+                object : SockudoConnectionEventListener {
+                    override fun onConnectionStateChange(change: ConnectionStateChange) {
+                        states += change.current
+                        if (change.current == ConnectionState.CONNECTING) {
+                            client.disconnect()
+                        }
+                    }
+                },
+            )
+
+            client.connect()
+            waitFor { client.connectionState == ConnectionState.DISCONNECTED }
+            client.flushEventThreadForTest()
+
+            assertEquals(listOf(ConnectionState.CONNECTING, ConnectionState.DISCONNECTED), states)
+            assertEquals(ConnectionState.DISCONNECTED, client.connectionState)
+            assertNull(getWebSocket(client), "No active WebSocket should remain after disconnect inside CONNECTING")
+            assertTrue(sockets.all { it.closed }, "Any socket opened before queued disconnect must be closed")
+            client.close()
+        }
+
+    @Test
+    fun `inbox overflow from WebSocket reader thread reports client_overloaded on event thread and coalesces bursts`() =
+        runBlocking {
+            val sockets = CopyOnWriteArrayList<RecordingWebSocket>()
+            val listeners = CopyOnWriteArrayList<WebSocketListener>()
+            val client =
+                SockudoClient(
+                    key = "app-key",
+                    options =
+                        SockudoOptions(
+                            cluster = "local",
+                            forceTls = false,
+                            enabledTransports = listOf(SockudoTransport.ws),
+                            wsHost = "127.0.0.1",
+                            wsPort = 6001,
+                        ),
+                    httpClient = OkHttpClient(),
+                    webSocketFactory = { _, request, listener ->
+                        RecordingWebSocket(request, CopyOnWriteArrayList()).also {
+                            sockets += it
+                            listeners += listener
+                        }
+                    },
+                )
+
+            val eventLoopBlocked = CountDownLatch(1)
+            val releaseEventLoop = CountDownLatch(1)
+            val overflowThreads = CopyOnWriteArrayList<String>()
+
+            client.bind("block-event-loop") { _, _ ->
+                eventLoopBlocked.countDown()
+                releaseEventLoop.await(5, TimeUnit.SECONDS)
+            }
+            client.bindConnectionListener(
+                object : SockudoConnectionEventListener {
+                    override fun onError(error: SockudoError) {
+                        if (error.code == "client_overloaded") {
+                            overflowThreads += Thread.currentThread().name
+                        }
+                    }
+                },
+            )
+
+            client.connect()
+            client.flushEventThreadForTest()
+            val socket = sockets[0]
+            val listener = listeners[0]
+
+            // Stall sockudo-event on the first frame, then overflow the 256-slot inbox from a simulated reader thread.
+            listener.onMessage(socket, """{"event":"block-event-loop","data":{}}""")
+            assertTrue(eventLoopBlocked.await(2, TimeUnit.SECONDS))
+
+            val readerThread =
+                Thread(
+                    {
+                        repeat(320) { index ->
+                            listener.onMessage(socket, """{"event":"burst","data":{"i":$index}}""")
+                        }
+                    },
+                    "fake-okhttp-reader",
+                )
+            readerThread.start()
+            readerThread.join(2_000)
+
+            releaseEventLoop.countDown()
+            waitFor { overflowThreads.isNotEmpty() }
+            client.flushEventThreadForTest()
+
+            assertTrue(
+                overflowThreads.all { it.startsWith("sockudo-event") },
+                "Overflow errors must run on sockudo-event thread, got: $overflowThreads",
+            )
+            assertTrue(
+                overflowThreads.size <= 2,
+                "Burst overflow notifications should be coalesced, got ${overflowThreads.size}",
+            )
+            client.close()
+        }
+
+    @Test
+    fun `stale WebSocket onClosed and queued inbox frames do not disrupt new socket`() =
+        runBlocking {
+            val sockets = CopyOnWriteArrayList<RecordingWebSocket>()
+            val listeners = CopyOnWriteArrayList<WebSocketListener>()
+            val client =
+                SockudoClient(
+                    key = "app-key",
+                    options =
+                        SockudoOptions(
+                            cluster = "local",
+                            forceTls = false,
+                            enabledTransports = listOf(SockudoTransport.ws),
+                            wsHost = "127.0.0.1",
+                            wsPort = 6001,
+                        ),
+                    httpClient = OkHttpClient(),
+                    webSocketFactory = { _, request, listener ->
+                        RecordingWebSocket(request, CopyOnWriteArrayList()).also {
+                            sockets += it
+                            listeners += listener
+                        }
+                    },
+                )
+
+            client.connect()
+            client.flushEventThreadForTest()
+            val firstSocket = sockets[0]
+            val firstListener = listeners[0]
+
+            // Close code 4200 triggers immediate retry (Duration.ZERO) so socket 2 opens deterministically.
+            invokeHandleSocketClosed(client, 4200, null)
+            waitFor { sockets.size >= 2 }
+            val secondSocket = sockets[1]
+            val secondListener = listeners[1]
+
+            secondListener.onMessage(
+                secondSocket,
+                """{"event":"sockudo:connection_established","data":{"socket_id":"2.2","activity_timeout":120}}""",
+            )
+            waitFor { client.connectionState == ConnectionState.CONNECTED && client.socketId == "2.2" }
+
+            // Stale frame + stale onClosed/onFailure from socket 1 must be ignored.
+            firstListener.onMessage(
+                firstSocket,
+                """{"event":"sockudo:connection_established","data":{"socket_id":"1.1","activity_timeout":120}}""",
+            )
+            firstListener.onClosed(firstSocket, 1006, "stale close")
+            firstListener.onFailure(firstSocket, RuntimeException("stale failure"), null)
+            client.flushEventThreadForTest()
+            delay(50)
+
+            assertEquals(ConnectionState.CONNECTED, client.connectionState)
+            assertEquals("2.2", client.socketId)
+            client.close()
+        }
+
+    @Test
+    fun `channel-scoped 4009 clears subscriptionPending before connection onError and supports immediate resubscribe`() =
+        runBlocking {
+            val sentFrames = CopyOnWriteArrayList<String>()
+            var authAttempts = 0
+            val connErrorSawPendingFalse = CopyOnWriteArrayList<Boolean>()
+            val channelAuthFailures = CopyOnWriteArrayList<SockudoAuthError>()
+
+            val client =
+                recordingClient(
+                    sentFrames = sentFrames,
+                    authorizer =
+                        ChannelAuthorizationHandler {
+                            authAttempts += 1
+                            ChannelAuthorizationData(auth = "app-key:sig-$authAttempts")
+                        },
+                )
+
+            val channelListener =
+                object : SockudoChannelEventListener {
+                    override fun onAuthenticationFailure(channel: SockudoChannel, error: SockudoAuthError) {
+                        channelAuthFailures += error
+                    }
+                }
+            val channel = client.subscribe("private-recovery")
+            channel.bindChannelListener(channelListener)
+            client.bindConnectionListener(
+                object : SockudoConnectionEventListener {
+                    override fun onError(error: SockudoError) {
+                        if (error.code == "4009") {
+                            connErrorSawPendingFalse += !(client.channel("private-recovery")?.subscriptionPending ?: false)
+                            // Simulate SockudoService.refreshChannelsAuthorization() inside connection onError:
+                            client.unsubscribe("private-recovery")
+                            client.subscribe("private-recovery").bindChannelListener(channelListener)
+                        }
+                    }
+                },
+            )
+
+            client.connect()
+            client.flushEventThreadForTest()
+            replayRaw(
+                client,
+                """{"event":"sockudo:connection_established","data":{"socket_id":"1.1","activity_timeout":120}}""",
+            )
+            waitFor { sentFrames.any { it.contains("app-key:sig-1") } }
+            assertTrue(channel.subscriptionPending)
+
+            // Server rejects subscribe with channel-scoped 4009:
+            replayRaw(
+                client,
+                """{"event":"sockudo:error","channel":"private-recovery","data":{"code":4009,"message":"Authentication error: Invalid signature"}}""",
+            )
+            waitFor { sentFrames.any { it.contains("app-key:sig-2") } }
+
+            assertEquals(listOf(true), connErrorSawPendingFalse)
+            assertEquals(1, channelAuthFailures.size)
+            assertEquals(2, sentFrames.count { it.contains("\"event\":\"sockudo:subscribe\"") })
+
+            // Also verify legacy channel=null fallback with "Invalid key":
+            replayRaw(
+                client,
+                """{"event":"sockudo:error","data":{"code":4009,"message":"Invalid key"}}""",
+            )
+            waitFor { sentFrames.any { it.contains("app-key:sig-3") } }
+            assertEquals(listOf(true, true), connErrorSawPendingFalse)
+            assertEquals(2, channelAuthFailures.size)
+            client.close()
+        }
+
+    @Test
+    fun `connection-level 4009 and already-subscribed 4009 do not fire onAuthenticationFailure`() =
+        runBlocking {
+            val sentFrames = CopyOnWriteArrayList<String>()
+            val authFailures = CopyOnWriteArrayList<SockudoAuthError>()
+
+            val client =
+                recordingClient(
+                    sentFrames = sentFrames,
+                    authorizer = ChannelAuthorizationHandler { ChannelAuthorizationData(auth = "app-key:sig") },
+                )
+
+            val pendingChannel = client.subscribe("private-pending")
+            val subscribedChannel = client.subscribe("private-joined")
+            val listener =
+                object : SockudoChannelEventListener {
+                    override fun onAuthenticationFailure(channel: SockudoChannel, error: SockudoAuthError) {
+                        authFailures += error
+                    }
+                }
+            pendingChannel.bindChannelListener(listener)
+            subscribedChannel.bindChannelListener(listener)
+
+            client.connect()
+            client.flushEventThreadForTest()
+            replayRaw(
+                client,
+                """{"event":"sockudo:connection_established","data":{"socket_id":"1.1","activity_timeout":120}}""",
+            )
+            waitFor { sentFrames.count { it.contains("\"event\":\"sockudo:subscribe\"") } == 2 }
+
+            // Mark private-joined as already subscribed.
+            replayRaw(
+                client,
+                """{"event":"sockudo_internal:subscription_succeeded","channel":"private-joined","data":{}}""",
+            )
+            assertTrue(subscribedChannel.isSubscribed)
+
+            // Connection-level 4009 (channel = null, non-channel message) must not hit pending private channels.
+            replayRaw(
+                client,
+                """{"event":"sockudo:error","data":{"code":4009,"message":"Connection is unauthorized"}}""",
+            )
+            // Channel-scoped 4009 targeting already-subscribed channel must not clear isSubscribed or fire auth failure.
+            replayRaw(
+                client,
+                """{"event":"sockudo:error","channel":"private-joined","data":{"code":4009,"message":"Invalid signature"}}""",
+            )
+            client.flushEventThreadForTest()
+
+            assertTrue(authFailures.isEmpty(), "Expected no auth failures, got: $authFailures")
+            assertTrue(subscribedChannel.isSubscribed)
+            assertTrue(pendingChannel.subscriptionPending)
+            client.close()
+        }
+
+    @Test
+    fun `blank auth token fails locally without sending subscribe`() =
+        runBlocking {
+            val sentFrames = CopyOnWriteArrayList<String>()
+            val authFailures = CopyOnWriteArrayList<SockudoAuthError>()
+
+            val client =
+                recordingClient(
+                    sentFrames = sentFrames,
+                    authorizer = ChannelAuthorizationHandler { ChannelAuthorizationData(auth = "   ") },
+                )
+
+            val channel = client.subscribe("private-blank")
+            channel.bindChannelListener(
+                object : SockudoChannelEventListener {
+                    override fun onAuthenticationFailure(channel: SockudoChannel, error: SockudoAuthError) {
+                        authFailures += error
+                    }
+                },
+            )
+
+            client.connect()
+            client.flushEventThreadForTest()
+            replayRaw(
+                client,
+                """{"event":"sockudo:connection_established","data":{"socket_id":"1.1","activity_timeout":120}}""",
+            )
+
+            waitFor { authFailures.isNotEmpty() }
+            assertFalse(channel.subscriptionPending)
+            assertFalse(sentFrames.any { it.contains("\"event\":\"sockudo:subscribe\"") })
+            client.close()
+        }
+
+    @Test
+    fun `duplicate subscribe and unsubscribe during pending authorize do not send duplicate or orphaned frames`() =
+        runBlocking {
+            val sentFrames = CopyOnWriteArrayList<String>()
+            val authStarted = CountDownLatch(1)
+            val allowAuth = CompletableDeferred<Unit>()
+            var authCalls = 0
+
+            val client =
+                recordingClient(
+                    sentFrames = sentFrames,
+                    authorizer =
+                        ChannelAuthorizationHandler {
+                            authCalls += 1
+                            authStarted.countDown()
+                            allowAuth.await()
+                            ChannelAuthorizationData(auth = "app-key:sig")
+                        },
+                )
+
+            client.connect()
+            client.flushEventThreadForTest()
+            replayRaw(
+                client,
+                """{"event":"sockudo:connection_established","data":{"socket_id":"1.1","activity_timeout":120}}""",
+            )
+
+            // Duplicate subscribe calls must only launch one authorize().
+            client.subscribe("private-dup")
+            client.subscribe("private-dup")
+            assertTrue(authStarted.await(2, TimeUnit.SECONDS))
+
+            // Unsubscribe before authorize finishes must cancel and remove the channel without sending subscribe/unsubscribe.
+            client.unsubscribe("private-dup")
+            allowAuth.complete(Unit)
+            client.flushEventThreadForTest()
+            delay(50)
+
+            assertEquals(1, authCalls)
+            assertNull(client.channel("private-dup"))
+            assertTrue(sentFrames.isEmpty(), "Expected no frames sent, got: $sentFrames")
+            client.close()
+        }
+
+    @Test
+    fun `unsubscribe during pending and sent is not resubscribed after disconnect and reconnect`() =
+        runBlocking {
+            val sentFrames = CopyOnWriteArrayList<String>()
+            var authCalls = 0
+
+            val client =
+                recordingClient(
+                    sentFrames = sentFrames,
+                    authorizer =
+                        ChannelAuthorizationHandler { request ->
+                            authCalls += 1
+                            ChannelAuthorizationData(auth = "app-key:sig-${request.socketId}")
+                        },
+                )
+
+            client.connect()
+            client.flushEventThreadForTest()
+            replayRaw(
+                client,
+                """{"event":"sockudo:connection_established","data":{"socket_id":"1.1","activity_timeout":120}}""",
+            )
+
+            val channel = client.subscribe("private-cancel-reconnect")
+            waitFor { sentFrames.any { it.contains("app-key:sig-1.1") } }
+            assertTrue(channel.subscriptionPending)
+            assertTrue(channel.subscribeSent)
+
+            // User unsubscribes while subscribe frame is already on the wire.
+            client.unsubscribe("private-cancel-reconnect")
+            client.flushEventThreadForTest()
+
+            // Socket drops before server responds, then reconnects with a new socket_id.
+            invokeHandleSocketClosed(client, 4200, null)
+            replayRaw(
+                client,
+                """{"event":"sockudo:connection_established","data":{"socket_id":"2.2","activity_timeout":120}}""",
+            )
+            client.flushEventThreadForTest()
+            delay(50)
+
+            assertNull(client.channel("private-cancel-reconnect"))
+            assertEquals(1, authCalls)
+            assertEquals(1, sentFrames.count { it.contains("\"event\":\"sockudo:subscribe\"") })
+            client.close()
+        }
+
+    @Test
+    fun `unsubscribe during pending and sent emits sockudo unsubscribe once subscription succeeds`() =
+        runBlocking {
+            val sentFrames = CopyOnWriteArrayList<String>()
+            val client =
+                recordingClient(
+                    sentFrames = sentFrames,
+                    authorizer = ChannelAuthorizationHandler { ChannelAuthorizationData(auth = "app-key:sig") },
+                )
+
+            client.connect()
+            client.flushEventThreadForTest()
+            replayRaw(
+                client,
+                """{"event":"sockudo:connection_established","data":{"socket_id":"1.1","activity_timeout":120}}""",
+            )
+
+            client.subscribe("private-cancel-ack")
+            waitFor { sentFrames.any { it.contains("\"event\":\"sockudo:subscribe\"") } }
+
+            client.unsubscribe("private-cancel-ack")
+            client.flushEventThreadForTest()
+
+            replayRaw(
+                client,
+                """{"event":"sockudo_internal:subscription_succeeded","channel":"private-cancel-ack","data":{}}""",
+            )
+            client.flushEventThreadForTest()
+
+            assertNull(client.channel("private-cancel-ack"))
+            assertTrue(
+                sentFrames.any {
+                    it.contains("\"event\":\"sockudo:unsubscribe\"") && it.contains("private-cancel-ack")
+                },
+                "Expected sockudo:unsubscribe after late subscription_succeeded, got: $sentFrames",
+            )
+            client.close()
+        }
+
+    @Test
+    fun `connect cancels a pending scheduled retry and does not kill the new socket`() =
+        runBlocking {
+            val sockets = CopyOnWriteArrayList<RecordingWebSocket>()
+            val client =
+                SockudoClient(
+                    key = "app-key",
+                    options =
+                        SockudoOptions(
+                            cluster = "local",
+                            forceTls = false,
+                            enabledTransports = listOf(SockudoTransport.ws),
+                            wsHost = "127.0.0.1",
+                            wsPort = 6001,
+                            maxReconnectGapInSeconds = 0.25,
+                        ),
+                    httpClient = OkHttpClient(),
+                    webSocketFactory = { _, request, _ ->
+                        RecordingWebSocket(request, CopyOnWriteArrayList()).also { sockets += it }
+                    },
+                )
+
+            client.connect()
+            client.flushEventThreadForTest()
+            assertEquals(1, sockets.size)
+
+            replayRaw(
+                client,
+                """{"event":"sockudo:connection_established","data":{"socket_id":"1.1","activity_timeout":120}}""",
+            )
+
+            // Schedule a 250 ms retry (reconnectAttempts = 1 -> min(1.0, 0.25) = 0.25 s).
+            setReconnectAttempts(client, 1)
+            invokeHandleSocketClosed(client, 4100, null)
+
+            // Explicitly call connect() before the scheduled retry fires.
+            client.connect()
+            client.flushEventThreadForTest()
+            assertEquals(2, sockets.size)
+            val manualSocket = sockets[1]
+
+            // Wait past the original 250 ms retry timer and verify it was cancelled.
+            delay(400)
+            client.flushEventThreadForTest()
+
+            assertEquals(2, sockets.size, "Pending retry should have been cancelled without opening a third socket")
+            assertFalse(manualSocket.cancelled, "Manual connect socket must not be cancelled by stale retry")
+            assertEquals(ConnectionState.CONNECTING, client.connectionState)
+            client.close()
+        }
+
+    @Test
+    fun `subscribe and connect after close do not wedge or throw`() {
+        val client = testClient()
+        client.close()
+
+        val channel = client.subscribe("private-after-close")
+        client.connect()
+        client.unsubscribe("private-after-close")
+
+        assertFalse(channel.subscriptionPending)
+        assertEquals(ConnectionState.DISCONNECTED, client.connectionState)
+    }
+
+    private class RecordingWebSocket(
+        private val originalRequest: Request,
+        private val sentFrames: CopyOnWriteArrayList<String>,
+    ) : WebSocket {
+        @Volatile
+        var cancelled: Boolean = false
+            private set
+
+        @Volatile
+        var closed: Boolean = false
+            private set
+
+        override fun request(): Request = originalRequest
+
+        override fun queueSize(): Long = 0L
+
+        override fun send(text: String): Boolean {
+            sentFrames += text
+            return true
+        }
+
+        override fun send(bytes: ByteString): Boolean = true
+
+        override fun close(code: Int, reason: String?): Boolean {
+            closed = true
+            return true
+        }
+
+        override fun cancel() {
+            cancelled = true
+        }
+    }
+
+    private fun recordingClient(
+        sentFrames: CopyOnWriteArrayList<String>,
+        authorizer: ChannelAuthorizationHandler,
+    ): SockudoClient =
+        SockudoClient(
+            key = "app-key",
+            options =
+                SockudoOptions(
+                    cluster = "local",
+                    forceTls = false,
+                    enabledTransports = listOf(SockudoTransport.ws),
+                    wsHost = "127.0.0.1",
+                    wsPort = 6001,
+                    channelAuthorization = ChannelAuthorizationOptions(customHandler = authorizer),
+                ),
+            httpClient = OkHttpClient(),
+            webSocketFactory = { _, request, _ ->
+                RecordingWebSocket(request, sentFrames)
+            },
+        )
 
     private fun testClient(maxReconnectAttempts: Int? = 6): SockudoClient =
         SockudoClient(
@@ -222,23 +1209,17 @@ class ReconnectionTest {
         )
 
     private fun replayRaw(client: SockudoClient, raw: String) {
-        val method = SockudoClient::class.java.getDeclaredMethod("handleRawMessage", Any::class.java)
-        method.isAccessible = true
-        try {
-            method.invoke(client, raw)
-        } catch (error: InvocationTargetException) {
-            throw error.targetException
-        }
+        client.processRawForTest(raw)
     }
 
     private fun invokeHandleSocketClosed(client: SockudoClient, code: Int, reason: String?) {
-        val method = SockudoClient::class.java.getDeclaredMethod("handleSocketClosed", Int::class.java, String::class.java)
-        method.isAccessible = true
-        try {
-            method.invoke(client, code, reason)
-        } catch (error: InvocationTargetException) {
-            throw error.targetException
-        }
+        client.closeSocketForTest(code, reason)
+    }
+
+    private fun getWebSocket(client: SockudoClient): WebSocket? {
+        val field = SockudoClient::class.java.getDeclaredField("webSocket")
+        field.isAccessible = true
+        return field.get(client) as? WebSocket
     }
 
     private fun getReconnectAttempts(client: SockudoClient): Int {

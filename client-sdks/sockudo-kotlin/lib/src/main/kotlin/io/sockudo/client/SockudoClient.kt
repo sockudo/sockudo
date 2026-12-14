@@ -10,6 +10,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import okhttp3.OkHttpClient
@@ -21,20 +22,43 @@ import okhttp3.WebSocketListener
 import okhttp3.MediaType.Companion.toMediaType
 import okio.ByteString.Companion.toByteString
 import java.net.URI
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.random.Random
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
 
 private const val INBOX_CAPACITY = 256
 
-class SockudoClient(
+private val CHANNEL_AUTH_ERROR_MESSAGES =
+    listOf(
+        "Channel requires authentication",
+        "Authentication signature required",
+        "Invalid signature",
+        "Invalid key",
+    )
+
+class SockudoClient internal constructor(
     val key: String,
     val options: SockudoOptions,
-    internal val httpClient: OkHttpClient = OkHttpClient.Builder().readTimeout(0, TimeUnit.MILLISECONDS).build(),
+    internal val httpClient: OkHttpClient,
+    private val webSocketFactory: (OkHttpClient, Request, WebSocketListener) -> WebSocket,
 ) {
+    constructor(
+        key: String,
+        options: SockudoOptions,
+        httpClient: OkHttpClient = OkHttpClient.Builder().readTimeout(0, TimeUnit.MILLISECONDS).build(),
+    ) : this(
+        key = key,
+        options = options,
+        httpClient = httpClient,
+        webSocketFactory = { client, request, listener -> client.newWebSocket(request, listener) },
+    )
+
     init {
         require(key.isNotBlank()) { throw SockudoException.InvalidAppKey }
         require(options.cluster.isNotBlank()) {
@@ -42,12 +66,27 @@ class SockudoClient(
         }
     }
 
-    private val eventDispatcher: CoroutineDispatcher =
+    private data class InboundFrame(
+        val generation: Long,
+        val payload: Any,
+    )
+
+    @Volatile
+    private var eventThread: Thread? = null
+
+    private val eventExecutor: ExecutorService =
         Executors.newSingleThreadExecutor { runnable ->
-            Thread(runnable, "sockudo-event").apply { isDaemon = true }
-        }.asCoroutineDispatcher()
+            Thread(runnable, "sockudo-event").also {
+                it.isDaemon = true
+                eventThread = it
+            }
+        }
+
+    private val eventDispatcher: CoroutineDispatcher = eventExecutor.asCoroutineDispatcher()
 
     private val scope = CoroutineScope(SupervisorJob() + eventDispatcher)
+    private val closed = AtomicBoolean(false)
+    private val overflowNotificationPending = AtomicBoolean(false)
 
     // Decode and subscriber callbacks run on the event dispatcher, never on OkHttp's reader thread.
     private val inbox = Channel<Any>(capacity = INBOX_CAPACITY)
@@ -57,8 +96,14 @@ class SockudoClient(
     private val dispatcher = EventDispatcher()
     private val connectionStateListeners =
         CopyOnWriteArrayList<Pair<EventBindingToken, SockudoConnectionEventListener>>()
-    private val channels = linkedMapOf<String, SockudoChannel>()
+    private val channels = ConcurrentHashMap<String, SockudoChannel>()
+    // Wire-routing tables owned exclusively by the sockudo-event thread so queued inbound
+    // frames cannot race with caller-thread subscribe()/unsubscribe() map updates.
+    private val activeChannels = hashMapOf<String, SockudoChannel>()
+    private val cancelledPendingChannels = hashMapOf<String, SockudoChannel>()
+    @Volatile
     private var webSocket: WebSocket? = null
+    private var socketGeneration: Long = 0L
     private var activityJob: Job? = null
     private var unavailableJob: Job? = null
     private var retryJob: Job? = null
@@ -76,14 +121,16 @@ class SockudoClient(
         }
     private val deduplicator: MessageDeduplicator? =
         if (options.messageDeduplication) MessageDeduplicator(options.messageDeduplicationCapacity) else null
-    private val channelPositions = linkedMapOf<String, RecoveryPosition>()
+    private val channelPositions = ConcurrentHashMap<String, RecoveryPosition>()
 
     val user = UserFacade()
     val watchlist = WatchlistFacade()
 
+    @Volatile
     var connectionState: ConnectionState = ConnectionState.INITIALIZED
         private set
 
+    @Volatile
     var socketId: String? = null
         private set
 
@@ -96,11 +143,52 @@ class SockudoClient(
         startEventLoop()
     }
 
+    // Always enqueue onto sockudo-event (never re-enter inline) so every event-thread turn runs
+    // atomically to completion even when listeners invoke connect/disconnect/subscribe/unsubscribe.
+    private inline fun dispatchOnEventThread(crossinline block: () -> Unit) {
+        if (closed.get()) {
+            return
+        }
+        scope.launch {
+            if (!closed.get()) {
+                block()
+            }
+        }
+    }
+
+    private inline fun <T> runOnEventThreadForTest(crossinline block: () -> T): T =
+        if (Thread.currentThread() === eventThread) {
+            block()
+        } else {
+            runBlocking(eventDispatcher) { block() }
+        }
+
+    internal fun processRawForTest(raw: Any) {
+        runOnEventThreadForTest { handleRawMessage(raw) }
+    }
+
+    internal fun closeSocketForTest(code: Int, reason: String?) {
+        runOnEventThreadForTest { handleSocketClosed(code, reason) }
+    }
+
+    internal fun flushEventThreadForTest() {
+        runOnEventThreadForTest {}
+    }
+
     private fun startEventLoop() {
         scope.launch {
             for (raw in inbox) {
+                val payload =
+                    if (raw is InboundFrame) {
+                        if (raw.generation != socketGeneration) {
+                            continue
+                        }
+                        raw.payload
+                    } else {
+                        raw
+                    }
                 try {
-                    handleRawMessage(raw)
+                    handleRawMessage(payload)
                 } catch (error: Throwable) {
                     reportError(error)
                 }
@@ -142,7 +230,18 @@ class SockudoClient(
     fun allChannels(): List<SockudoChannel> = channels.values.sortedBy { it.name }
 
     fun subscribe(channelName: String, options: SubscriptionOptions? = null): SockudoChannel {
-        val channel = channels.getOrPut(channelName) { createChannel(channelName) }
+        val channel = channels.computeIfAbsent(channelName) { createChannel(channelName) }
+        dispatchOnEventThread {
+            performSubscribe(channel, options)
+        }
+        return channel
+    }
+
+    private fun performSubscribe(channel: SockudoChannel, options: SubscriptionOptions?) {
+        if (channels[channel.name] !== channel) {
+            return
+        }
+        activeChannels[channel.name] = channel
         options?.let {
             channel.filter = it.filter
             channel.deltaSettings = it.delta
@@ -151,33 +250,65 @@ class SockudoClient(
             channel.rewind = it.rewind
             channel.annotationSubscribe = it.annotationSubscribe
         }
-        channel.subscribeIfPossible()
-        return channel
+        // If an earlier subscribe frame for this channel is still awaiting a server reply after
+        // unsubscribe(), defer subscribing the replacement until that reply settles so the late
+        // ack cannot prematurely subscribe this replacement with stale credentials/options.
+        if (!cancelledPendingChannels.containsKey(channel.name)) {
+            channel.subscribeIfPossible()
+        }
     }
 
     fun subscribe(channelName: String, filter: FilterNode): SockudoChannel =
         subscribe(channelName, SubscriptionOptions(filter = filter))
 
     fun unsubscribe(channelName: String) {
-        val channel = channels[channelName]
-        when {
-            channel == null -> return
-            channel.subscriptionPending -> channel.subscriptionCancelled = true
-            channel.isSubscribed -> {
-                channels.remove(channelName)
-                channel.unsubscribe()
-            }
-
-            else -> channels.remove(channelName)
+        if (closed.get()) {
+            return
         }
+        val removed = channels.remove(channelName)
+        dispatchOnEventThread {
+            performUnsubscribe(channelName, removed)
+        }
+    }
+
+    private fun performUnsubscribe(channelName: String, channel: SockudoChannel?) {
         channelPositions.remove(channelName)
         deltaManager?.clearChannelState(channelName)
+        if (channel == null) {
+            return
+        }
+        if (activeChannels[channelName] === channel) {
+            activeChannels.remove(channelName)
+        }
+        when {
+            channel.subscriptionPending && !channel.subscribeSent -> {
+                channel.cancelPendingSubscription()
+            }
+
+            channel.subscriptionPending -> {
+                channel.subscriptionCancelled = true
+                cancelledPendingChannels[channelName] = channel
+            }
+
+            channel.isSubscribed -> {
+                channel.unsubscribe()
+            }
+        }
     }
 
     fun connect() {
+        dispatchOnEventThread {
+            performConnect()
+        }
+    }
+
+    private fun performConnect() {
         if (webSocket != null || connectionState == ConnectionState.CONNECTING) {
             return
         }
+        retryJob?.cancel()
+        retryJob = null
+        clearUnavailableTimer()
         val transports = transportSequence()
         if (transports.isEmpty()) {
             updateState(ConnectionState.FAILED)
@@ -187,12 +318,15 @@ class SockudoClient(
         attemptedFallback = false
         reconnectAttempts = 0
         updateState(ConnectionState.CONNECTING)
+        if (closed.get()) {
+            return
+        }
         if (options.protocolVersion >= 2 && options.authTokenProvider != null) {
             scope.launch {
                 runCatching {
                     refreshAuthToken(ClientAuthTokenReason.INITIAL, sendRefreshFrame = false)
                 }.onSuccess {
-                    if (manuallyDisconnected) {
+                    if (manuallyDisconnected || closed.get()) {
                         return@onSuccess
                     }
                     openWebSocket(transports.first())
@@ -209,13 +343,24 @@ class SockudoClient(
     }
 
     fun disconnect() {
+        dispatchOnEventThread {
+            performDisconnect()
+        }
+    }
+
+    private fun performDisconnect() {
         manuallyDisconnected = true
         reconnectAttempts = 0
         invalidateTimers()
-        webSocket?.close(1000, null)
+        socketGeneration++
+        val socketToClose = webSocket
         webSocket = null
+        socketId = null
         currentTransport = null
-        channels.values.forEach { it.disconnect() }
+        socketToClose?.close(1000, null)
+        activeChannels.values.toList().forEach { it.disconnect() }
+        cancelledPendingChannels.values.forEach { it.disconnect() }
+        cancelledPendingChannels.clear()
         updateState(ConnectionState.DISCONNECTED)
     }
 
@@ -250,9 +395,25 @@ class SockudoClient(
     }
 
     fun close() {
-        disconnect()
+        if (!closed.compareAndSet(false, true)) {
+            return
+        }
+        if (Thread.currentThread() === eventThread) {
+            performDisconnect()
+        } else {
+            runCatching {
+                runBlocking {
+                    withTimeout(2_000) {
+                        withContext(eventDispatcher) {
+                            performDisconnect()
+                        }
+                    }
+                }
+            }
+        }
         inbox.close()
         scope.cancel()
+        eventExecutor.shutdown()
     }
 
     internal suspend fun fetchPresenceHistory(
@@ -526,8 +687,13 @@ class SockudoClient(
         return decodeVersionedMessageAckFields(payload)
     }
 
-    internal fun launchSubscription(block: suspend () -> Unit) {
-        scope.launch { block() }
+    internal fun launchSubscription(block: suspend () -> Unit): Job = scope.launch { block() }
+
+    internal fun removeChannelIfPresent(name: String, expected: SockudoChannel) {
+        channels.remove(name, expected)
+        if (activeChannels[name] === expected) {
+            activeChannels.remove(name)
+        }
     }
 
     internal fun sendEvent(name: String, data: Any?, channel: String?): Boolean {
@@ -545,7 +711,11 @@ class SockudoClient(
     }
 
     private fun subscribeAll() {
-        channels.values.forEach { it.subscribeIfPossible() }
+        activeChannels.values.toList().forEach { channel ->
+            if (!cancelledPendingChannels.containsKey(channel.name)) {
+                channel.subscribeIfPossible()
+            }
+        }
     }
 
     private fun launchAuthRefresh(reason: ClientAuthTokenReason = ClientAuthTokenReason.REFRESH) {
@@ -612,6 +782,7 @@ class SockudoClient(
 
     private fun openWebSocket(transport: SockudoTransport) {
         currentTransport = transport
+        val generation = ++socketGeneration
         val url = socketUrl(transport)
         val request = Request.Builder().url(url).build()
         val webSocketClient =
@@ -624,33 +795,50 @@ class SockudoClient(
                 httpClient
             }
         webSocket =
-            webSocketClient.newWebSocket(
+            webSocketFactory(
+                webSocketClient,
                 request,
                 object : WebSocketListener() {
                     override fun onOpen(webSocket: WebSocket, response: Response) = Unit
 
                     override fun onMessage(webSocket: WebSocket, text: String) {
-                        if (inbox.trySend(text).isFailure) {
-                            onInboxOverflow()
+                        if (inbox.trySend(InboundFrame(generation, text)).isFailure) {
+                            scheduleInboxOverflow()
                         }
                     }
 
                     override fun onMessage(webSocket: WebSocket, bytes: okio.ByteString) {
-                        if (inbox.trySend(bytes).isFailure) {
-                            onInboxOverflow()
+                        if (inbox.trySend(InboundFrame(generation, bytes)).isFailure) {
+                            scheduleInboxOverflow()
                         }
                     }
 
                     override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                        reportError(t)
-                        handleSocketClosed(1006, t.message)
+                        scope.launch {
+                            if (generation != socketGeneration) return@launch
+                            reportError(t)
+                            if (generation != socketGeneration) return@launch
+                            handleSocketClosed(1006, t.message)
+                        }
                     }
 
                     override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-                        handleSocketClosed(code, reason)
+                        scope.launch {
+                            if (generation != socketGeneration) return@launch
+                            handleSocketClosed(code, reason)
+                        }
                     }
                 },
             )
+    }
+
+    private fun scheduleInboxOverflow() {
+        if (overflowNotificationPending.compareAndSet(false, true)) {
+            dispatchOnEventThread {
+                overflowNotificationPending.set(false)
+                onInboxOverflow()
+            }
+        }
     }
 
     private fun onInboxOverflow() {
@@ -695,7 +883,11 @@ class SockudoClient(
                             .milliseconds()
                     clearUnavailableTimer()
                     reconnectAttempts = 0
+                    val establishedGeneration = socketGeneration
                     updateState(ConnectionState.CONNECTED, mapOf("socket_id" to newSocketId))
+                    if (socketGeneration != establishedGeneration || connectionState != ConnectionState.CONNECTED) {
+                        return
+                    }
                     subscribeAll()
                     if (options.connectionRecovery && channelPositions.isNotEmpty()) {
                         sendEvent(
@@ -725,7 +917,14 @@ class SockudoClient(
                     if (isTokenExpiredPayload(event.data)) {
                         launchAuthRefresh(ClientAuthTokenReason.EXPIRED)
                     }
-                    reportError(event.data)
+                    val sockudoError = toSockudoError(event.data)
+                    val (channelNotifications, resumedChannelNames) =
+                        prepareChannelProtocolError(event.channel, sockudoError)
+                    reportError(event.data, sockudoError)
+                    channelNotifications.forEach { it() }
+                    resumedChannelNames.forEach { name ->
+                        activeChannels[name]?.subscribeIfPossible()
+                    }
                 }
                 eventName == p.event("auth_success") -> dispatcher.emit(eventName, event.data)
                 eventName == p.event("token_expired") -> {
@@ -753,7 +952,7 @@ class SockudoClient(
                     event.channel?.let { channelName ->
                         val reconstructed = deltaManager?.handleDeltaMessage(channelName, event.data)
                         if (reconstructed != null) {
-                            channels[channelName]?.handle(reconstructed)
+                            (activeChannels[channelName] ?: channels[channelName])?.handle(reconstructed)
                             dispatcher.emit(reconstructed.event, reconstructed.data)
                         }
                     }
@@ -776,7 +975,7 @@ class SockudoClient(
                     if (failedChannelName.isNotEmpty()) {
                         channelPositions.remove(failedChannelName)
                         SockudoLogger.warn("Connection recovery failed for channel", failedChannelName)
-                        channels[failedChannelName]?.subscribeIfPossible()
+                        activeChannels[failedChannelName]?.subscribeIfPossible()
                     }
                     dispatcher.emit(eventName, failData)
                 }
@@ -789,7 +988,29 @@ class SockudoClient(
                             event
                         }
                     normalizedEvent.channel?.let { channelName ->
-                        channels[channelName]?.handle(normalizedEvent)
+                        if (eventName == p.internal_("subscription_succeeded")) {
+                            val cancelled = cancelledPendingChannels.remove(channelName)
+                            if (cancelled != null) {
+                                cancelled.completeCancelledSubscription()
+                                activeChannels[channelName]?.subscribeIfPossible()
+                                return@let
+                            }
+                            val activeChannel = activeChannels[channelName]
+                            if (activeChannel != null) {
+                                if (channels[channelName] !== activeChannel) {
+                                    // Caller already called unsubscribe() before this queued ack was processed;
+                                    // mark subscribed quietly so the queued performUnsubscribe() sends sockudo:unsubscribe.
+                                    activeChannel.markSubscriptionSucceededQuietly()
+                                } else {
+                                    activeChannel.handle(normalizedEvent)
+                                }
+                                return@let
+                            }
+                        }
+                        val targetChannel = activeChannels[channelName] ?: channels[channelName]
+                        if (targetChannel != null) {
+                            targetChannel.handle(normalizedEvent)
+                        }
                         if (!p.isPlatformEvent(eventName) &&
                             !p.isInternalEvent(eventName) &&
                             normalizedEvent.sequence != null
@@ -830,8 +1051,12 @@ class SockudoClient(
     private fun handleSocketClosed(code: Int, reason: String?) {
         invalidateActivityTimer()
         clearUnavailableTimer()
+        socketGeneration++
         webSocket = null
-        channels.values.forEach { it.disconnect() }
+        socketId = null
+        activeChannels.values.toList().forEach { it.disconnect() }
+        cancelledPendingChannels.values.forEach { it.disconnect() }
+        cancelledPendingChannels.clear()
 
         val action = closeAction(code)
         when (action) {
@@ -1022,9 +1247,16 @@ class SockudoClient(
         retryJob =
             scope.launch {
                 delay(after)
+                if (manuallyDisconnected || closed.get()) {
+                    return@launch
+                }
+                socketGeneration++
                 webSocket?.cancel()
                 webSocket = null
                 updateState(ConnectionState.RECONNECTING)
+                if (closed.get()) {
+                    return@launch
+                }
                 val transports = transportSequence()
                 val transport = if (currentTransport == SockudoTransport.ws && !attemptedFallback && transports.contains(
                     SockudoTransport.wss
@@ -1039,7 +1271,7 @@ class SockudoClient(
                     runCatching {
                         refreshAuthToken(ClientAuthTokenReason.RECONNECT, sendRefreshFrame = false)
                     }.onSuccess {
-                        if (!manuallyDisconnected) {
+                        if (!manuallyDisconnected && !closed.get()) {
                             openWebSocket(transport)
                             setUnavailableTimer()
                         }
@@ -1084,8 +1316,63 @@ class SockudoClient(
         dispatcher.emit(state.name.lowercase(), metadata)
     }
 
-    private fun reportError(raw: Any?) {
-        val error = when (raw) {
+    private fun prepareChannelProtocolError(
+        channelName: String?,
+        error: SockudoError,
+    ): Pair<List<() -> Unit>, List<String>> {
+        val code = error.code?.toIntOrNull()
+        val resumedChannelNames = mutableListOf<String>()
+        val targets =
+            when {
+                channelName != null -> {
+                    val cancelled = cancelledPendingChannels.remove(channelName)
+                    if (cancelled != null) {
+                        resumedChannelNames += channelName
+                        listOf(cancelled)
+                    } else {
+                        listOfNotNull(activeChannels[channelName] ?: channels[channelName])
+                    }
+                }
+                // Legacy fallback for servers that omit `channel` on subscribe errors:
+                code == 4009 && isChannelAuthErrorMessage(error.message) -> {
+                    val cancelledTargets =
+                        cancelledPendingChannels.entries
+                            .filter { (_, ch) -> ch.subscriptionPending && ch is PrivateChannel }
+                            .map { (name, ch) ->
+                                resumedChannelNames += name
+                                ch
+                            }
+                    resumedChannelNames.forEach { cancelledPendingChannels.remove(it) }
+                    cancelledTargets + activeChannels.values.filter { it.subscriptionPending && it is PrivateChannel }
+                }
+                code == 4300 -> {
+                    val cancelledTargets =
+                        cancelledPendingChannels.entries
+                            .filter { (_, ch) -> ch.subscriptionPending }
+                            .map { (name, ch) ->
+                                resumedChannelNames += name
+                                ch
+                            }
+                    resumedChannelNames.forEach { cancelledPendingChannels.remove(it) }
+                    cancelledTargets + activeChannels.values.filter { it.subscriptionPending }
+                }
+                else -> emptyList()
+            }
+        val notifications =
+            targets.mapNotNull { channel ->
+                channel.prepareSubscriptionError(
+                    error = error,
+                    isAuthFailure = code == 4009 && channel is PrivateChannel,
+                )
+            }
+        return notifications to resumedChannelNames
+    }
+
+    private fun isChannelAuthErrorMessage(message: String): Boolean =
+        CHANNEL_AUTH_ERROR_MESSAGES.any { message.contains(it, ignoreCase = true) }
+
+    private fun toSockudoError(raw: Any?): SockudoError =
+        when (raw) {
             is SockudoError -> raw
             is Throwable -> SockudoError(message = raw.message ?: raw.toString(), cause = raw)
             is Map<*, *> -> {
@@ -1098,8 +1385,10 @@ class SockudoClient(
 
             else -> SockudoError(message = raw?.toString() ?: "Unknown error")
         }
+
+    private fun reportError(raw: Any?, resolvedError: SockudoError = toSockudoError(raw)) {
         dispatcher.emit("error", raw)
-        connectionStateListeners.forEach { (_, listener) -> listener.onError(error) }
+        connectionStateListeners.forEach { (_, listener) -> listener.onError(resolvedError) }
     }
 
     class UserFacade {
@@ -1290,7 +1579,7 @@ class SockudoClient(
             headers: Map<String, String>,
             params: Map<String, AuthValue>,
             parse: (Map<String, Any?>) -> T,
-        ): T {
+        ): T = withContext(Dispatchers.IO) {
             val request =
                 Request.Builder()
                     .url(endpoint)
@@ -1312,7 +1601,7 @@ class SockudoClient(
                     ?: throw SockudoException.AuthFailure(it.code, "Auth endpoint returned an empty body")
                 val parsed = JsonSupport.fromJsonElement(JsonSupport.decode(body)) as? Map<String, Any?>
                     ?: throw SockudoException.AuthFailure(200, "JSON returned from auth endpoint was invalid")
-                return parse(parsed)
+                parse(parsed)
             }
         }
     }

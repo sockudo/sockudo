@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- Fixed wedged channel subscriptions after reconnects and server-side `4009` / `4300` subscription errors:
+  - Confined connection and channel lifecycle mutations (`connect`, `disconnect`, `subscribe`, `unsubscribe`, socket close/retry) and coalesced `client_overloaded` overflow reports to the `sockudo-event` thread without blocking caller threads, and shut down the `sockudo-event` executor in `close()`.
+  - Added `socketGeneration` guards across `WebSocketListener` callbacks (including revalidation after `onError` / `CONNECTED` listeners) and queued inbox frames so stale sockets or in-callback reconnects can never disrupt a newer connection, and cancelled pending reconnect retries on explicit `connect()`.
+  - Added per-attempt subscription IDs alongside `socketId` and channel-identity validation across `authorize()` so stale attempts cannot corrupt newer attempts, cleared `socketId` on disconnect/close, offloaded default auth HTTP calls to `Dispatchers.IO`, rejected blank auth tokens locally, and serialized replacement `subscribe()` calls after pending-and-sent `unsubscribe()` so late acknowledgements cannot prematurely subscribe a replacement channel.
+  - Cleared pending subscription state before notifying connection or channel error listeners on channel-scoped `sockudo:error` / `pusher:error` frames (with a legacy `channel == null` fallback for `4009` / `4300`), enabling immediate `unsubscribe()` + `subscribe()` recovery from listeners.
+  - Made `EventDispatcher` (lock-free `CopyOnWriteArrayList` hot path) and `PresenceMembers` thread-safe.
+
 ## 2.3.1 - 2026-10-17
 
 - Fixed a `NoSuchMethodError` crash on Android 12 and below (API < 33) on every connect and push registration: URL encoding used `URLEncoder.encode(String, Charset)`, which Android only added in API 33.

@@ -1,6 +1,8 @@
 package io.sockudo.client
 
 import com.iwebpp.crypto.TweetNaclFast
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import java.util.Base64
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.time.Duration
@@ -16,12 +18,16 @@ open class SockudoChannel internal constructor(
     internal val listeners =
         CopyOnWriteArrayList<Pair<EventBindingToken, SockudoChannelEventListener>>()
 
+    @Volatile
     var isSubscribed: Boolean = false
         internal set
+    @Volatile
     var subscriptionPending: Boolean = false
         internal set
+    @Volatile
     var subscriptionCancelled: Boolean = false
         internal set
+    @Volatile
     var subscriptionCount: Int? = null
         internal set
     var filter: FilterNode? = null
@@ -30,8 +36,14 @@ open class SockudoChannel internal constructor(
     var expressionFilter: SubscriptionExpression? = null
     var rewind: SubscriptionRewind? = null
     var annotationSubscribe: Boolean = false
+    @Volatile
     var attachSerial: Long? = null
         internal set
+
+    private var subscribeJob: Job? = null
+    private var subscriptionAttemptId: Long = 0L
+    internal var subscribeSent: Boolean = false
+        private set
 
     fun on(eventName: String, callback: (Any?, EventMetadata?) -> Unit): EventBindingToken =
         dispatcher.bind(eventName, callback)
@@ -78,21 +90,89 @@ open class SockudoChannel internal constructor(
     internal fun subscribeIfPossible() {
         if (subscriptionPending && subscriptionCancelled) {
             subscriptionCancelled = false
-        } else if (!subscriptionPending && client.connectionState == ConnectionState.CONNECTED) {
-            client.launchSubscription { subscribe() }
+        } else if (!subscriptionPending && !isSubscribed && client.connectionState == ConnectionState.CONNECTED) {
+            val attemptId = ++subscriptionAttemptId
+            subscriptionPending = true
+            subscriptionCancelled = false
+            subscribeSent = false
+            subscribeJob = client.launchSubscription {
+                try {
+                    subscribe(attemptId)
+                } finally {
+                    if (subscriptionAttemptId == attemptId) {
+                        subscribeJob = null
+                    }
+                }
+            }
         }
     }
 
-    internal suspend fun subscribe() {
+    internal fun cancelPendingSubscription() {
+        subscriptionAttemptId++
+        subscriptionCancelled = true
+        subscribeJob?.cancel()
+        subscribeJob = null
+        subscriptionPending = false
+        subscribeSent = false
+    }
+
+    internal fun completeCancelledSubscription() {
+        subscriptionAttemptId++
+        subscriptionPending = false
+        subscribeSent = false
+        subscriptionCancelled = false
+        unsubscribe()
+    }
+
+    internal fun markSubscriptionSucceededQuietly() {
+        subscriptionAttemptId++
+        subscriptionPending = false
+        subscribeSent = false
+        isSubscribed = true
+    }
+
+    protected fun markSubscriptionSucceeded() {
+        markSubscriptionSucceededQuietly()
+    }
+
+    internal suspend fun subscribe(attemptId: Long = ++subscriptionAttemptId) {
+        if (subscriptionAttemptId != attemptId) {
+            return
+        }
         if (isSubscribed) {
+            subscriptionPending = false
+            return
+        }
+        val targetSocketId = client.socketId?.takeIf { it.isNotBlank() } ?: run {
+            subscriptionPending = false
             return
         }
 
         subscriptionPending = true
         subscriptionCancelled = false
+        subscribeSent = false
 
         try {
-            val auth = authorize(client.socketId.orEmpty())
+            val auth = authorize(targetSocketId)
+            if (subscriptionAttemptId != attemptId) {
+                return
+            }
+            if (
+                client.connectionState != ConnectionState.CONNECTED ||
+                client.socketId != targetSocketId ||
+                client.channel(name) !== this ||
+                isSubscribed
+            ) {
+                subscriptionPending = false
+                return
+            }
+            if (subscriptionCancelled) {
+                subscriptionPending = false
+                subscriptionCancelled = false
+                client.removeChannelIfPresent(name, this)
+                return
+            }
+
             val payload = linkedMapOf<String, Any?>(
                 "auth" to auth.auth,
                 "channel" to name,
@@ -113,9 +193,27 @@ open class SockudoChannel internal constructor(
             if (annotationSubscribe) {
                 payload["modes"] = listOf("SUBSCRIBE", "ANNOTATION_SUBSCRIBE")
             }
-            client.sendEvent(client.p.event("subscribe"), payload, null)
-        } catch (error: Throwable) {
+            subscribeSent = true
+            val sent = client.sendEvent(client.p.event("subscribe"), payload, null)
+            if (!sent && subscriptionAttemptId == attemptId) {
+                subscriptionPending = false
+                subscribeSent = false
+            }
+        } catch (error: CancellationException) {
+            if (subscriptionAttemptId == attemptId) {
+                subscriptionPending = false
+                subscribeSent = false
+            }
+            throw error
+        } catch (error: Exception) {
+            if (subscriptionAttemptId != attemptId) {
+                return
+            }
             subscriptionPending = false
+            subscribeSent = false
+            if (client.socketId != targetSocketId || client.connectionState != ConnectionState.CONNECTED) {
+                return
+            }
             val message = error.message ?: "Unknown auth error"
             dispatcher.emit(
                 client.p.event("subscription_error"),
@@ -261,20 +359,64 @@ open class SockudoChannel internal constructor(
 
     internal open fun unsubscribe() {
         isSubscribed = false
+        subscribeSent = false
         client.sendEvent(client.p.event("unsubscribe"), mapOf("channel" to name), null)
     }
 
     internal open fun disconnect() {
+        subscriptionAttemptId++
+        subscribeJob?.cancel()
+        subscribeJob = null
         isSubscribed = false
         subscriptionPending = false
+        subscribeSent = false
+        if (subscriptionCancelled) {
+            subscriptionCancelled = false
+            client.removeChannelIfPresent(name, this)
+        }
+    }
+
+    internal fun prepareSubscriptionError(
+        error: SockudoError,
+        isAuthFailure: Boolean,
+    ): (() -> Unit)? {
+        if (!subscriptionPending) {
+            return null
+        }
+        subscriptionAttemptId++
+        subscriptionPending = false
+        subscribeSent = false
+        if (subscriptionCancelled || client.channel(name) !== this) {
+            subscriptionCancelled = false
+            client.removeChannelIfPresent(name, this)
+            return null
+        }
+        return {
+            dispatcher.emit(
+                client.p.event("subscription_error"),
+                buildMap {
+                    put("type", if (isAuthFailure) "AuthError" else "ChannelError")
+                    put("error", error.message)
+                    error.code?.let { put("code", it) }
+                },
+            )
+            listeners.forEach { (_, listener) ->
+                listener.onError(this, error)
+                if (isAuthFailure) {
+                    listener.onAuthenticationFailure(
+                        this,
+                        SockudoAuthError(message = error.message, cause = error.cause),
+                    )
+                }
+            }
+        }
     }
 
     internal open fun handle(event: SockudoEvent) {
         val p = client.p
         when {
             event.event == p.internal_("subscription_succeeded") -> {
-                subscriptionPending = false
-                isSubscribed = true
+                markSubscriptionSucceeded()
                 if (subscriptionCancelled) {
                     client.unsubscribe(name)
                 } else {
@@ -316,73 +458,105 @@ open class PrivateChannel internal constructor(
     name: String,
     client: SockudoClient,
 ) : SockudoChannel(name, client) {
-    override suspend fun authorize(socketId: String): ChannelAuthorizationData =
-        client.config.channelAuthorizer.authorize(ChannelAuthorizationRequest(socketId, name))
+    override suspend fun authorize(socketId: String): ChannelAuthorizationData {
+        val result = client.config.channelAuthorizer.authorize(ChannelAuthorizationRequest(socketId, name))
+        if (result.auth.isBlank()) {
+            throw SockudoException.AuthFailure(null, "Empty auth token returned for channel '$name'")
+        }
+        return result
+    }
 }
 
 class PresenceMembers {
+    private val lock = Any()
     private val members = linkedMapOf<String, Any?>()
 
+    @Volatile
     var count: Int = 0
         internal set
+    @Volatile
     var myId: String? = null
         internal set
+    @Volatile
     var me: PresenceMember? = null
         internal set
 
-    fun member(id: String): PresenceMember? = members[id]?.let { PresenceMember(id, it) }
+    fun member(id: String): PresenceMember? =
+        synchronized(lock) {
+            if (members.containsKey(id)) PresenceMember(id, members[id]) else null
+        }
 
     fun forEach(body: (PresenceMember) -> Unit) {
-        members.forEach { (id, info) -> body(PresenceMember(id, info)) }
+        val snapshot = synchronized(lock) { members.entries.map { (id, info) -> PresenceMember(id, info) } }
+        snapshot.forEach(body)
     }
 
     internal fun rememberMyId(id: String) {
-        myId = id
+        synchronized(lock) {
+            myId = id
+        }
     }
 
     internal fun applySubscriptionData(data: Map<String, Any?>) {
         val presence = data["presence"] as? Map<*, *>
         val hash =
             (presence?.get("hash") as? Map<*, *>)?.entries?.associate { it.key.toString() to it.value } ?: emptyMap()
-        members.clear()
-        members.putAll(hash)
-        count = (presence?.get("count") as? Number)?.toInt() ?: hash.size
-        me = myId?.let(::member)
+        synchronized(lock) {
+            members.clear()
+            members.putAll(hash)
+            count = (presence?.get("count") as? Number)?.toInt() ?: hash.size
+            me = myId?.let { id -> if (members.containsKey(id)) PresenceMember(id, members[id]) else null }
+        }
     }
 
     internal fun add(data: Map<String, Any?>): PresenceMember? {
         val userId = data["user_id"] as? String ?: return null
         val info = data["user_info"]
-        if (!members.containsKey(userId)) {
-            count += 1
+        synchronized(lock) {
+            if (!members.containsKey(userId)) {
+                count += 1
+            }
+            members[userId] = info
         }
-        members[userId] = info
         return PresenceMember(userId, info)
     }
 
     internal fun update(data: Map<String, Any?>): PresenceMember? {
         val userId = data["user_id"] as? String ?: return null
-        if (!members.containsKey(userId)) {
-            return null
-        }
         val info = data["user_info"]
-        members[userId] = info
-        me = myId?.let(::member)
+        synchronized(lock) {
+            if (!members.containsKey(userId)) {
+                return null
+            }
+            members[userId] = info
+            if (myId == userId) {
+                me = PresenceMember(userId, info)
+            }
+        }
         return PresenceMember(userId, info)
     }
 
     internal fun remove(data: Map<String, Any?>): PresenceMember? {
         val userId = data["user_id"] as? String ?: return null
-        val info = members.remove(userId) ?: return null
-        count = maxOf(0, count - 1)
+        val info =
+            synchronized(lock) {
+                if (!members.containsKey(userId)) {
+                    return null
+                }
+                val removed = members.remove(userId)
+                count = maxOf(0, count - 1)
+                removed
+            }
         return PresenceMember(userId, info)
     }
 
     internal fun reset() {
-        members.clear()
-        count = 0
-        myId = null
-        me = null
+        synchronized(lock) {
+            members.clear()
+            count = 0
+            myId = null
+            me = null
+        }
     }
 }
 
@@ -426,8 +600,7 @@ class PresenceChannel internal constructor(
         val p = client.p
         when {
             event.event == p.internal_("subscription_succeeded") -> {
-                subscriptionPending = false
-                isSubscribed = true
+                markSubscriptionSucceeded()
                 if (subscriptionCancelled) {
                     client.unsubscribe(name)
                 } else {
