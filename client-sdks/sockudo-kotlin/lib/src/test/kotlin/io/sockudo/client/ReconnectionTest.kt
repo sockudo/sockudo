@@ -871,6 +871,91 @@ class ReconnectionTest {
         }
 
     @Test
+    fun `legacy channel-less 4009 across multiple cancelled replacements reconnects instead of completing wrong channel`() =
+        runBlocking {
+            val sentFrames = CopyOnWriteArrayList<String>()
+            val sockets = CopyOnWriteArrayList<RecordingWebSocket>()
+            val listeners = CopyOnWriteArrayList<WebSocketListener>()
+
+            val client =
+                SockudoClient(
+                    key = "app-key",
+                    options =
+                        SockudoOptions(
+                            cluster = "local",
+                            forceTls = false,
+                            enabledTransports = listOf(SockudoTransport.ws),
+                            wsHost = "127.0.0.1",
+                            wsPort = 6001,
+                            channelAuthorization =
+                                ChannelAuthorizationOptions(
+                                    customHandler =
+                                        ChannelAuthorizationHandler { request ->
+                                            ChannelAuthorizationData(auth = "app-key:${request.channelName}-${request.socketId}")
+                                        },
+                                ),
+                        ),
+                    httpClient = OkHttpClient(),
+                    webSocketFactory = { _, request, listener ->
+                        RecordingWebSocket(request, sentFrames).also {
+                            sockets += it
+                            listeners += listener
+                        }
+                    },
+                )
+
+            client.connect()
+            client.flushEventThreadForTest()
+            listeners[0].onMessage(
+                sockets[0],
+                """{"event":"sockudo:connection_established","data":{"socket_id":"1.1","activity_timeout":120}}""",
+            )
+            waitFor { client.connectionState == ConnectionState.CONNECTED }
+
+            // Subscribe both private-a and private-b with v1 filters and wait for both subscribe frames.
+            client.subscribe("private-a", SubscriptionOptions(filter = Filter.eq("version", "v1")))
+            client.subscribe("private-b", SubscriptionOptions(filter = Filter.eq("version", "v1")))
+            waitFor {
+                sentFrames.any { it.contains("private-a-1.1") } &&
+                    sentFrames.any { it.contains("private-b-1.1") }
+            }
+
+            // Cancel and replace both channels with v2 options before either original subscribe settles.
+            client.unsubscribe("private-a")
+            val replacementA = client.subscribe("private-a", SubscriptionOptions(filter = Filter.eq("version", "v2")))
+            client.unsubscribe("private-b")
+            val replacementB = client.subscribe("private-b", SubscriptionOptions(filter = Filter.eq("version", "v2")))
+            client.flushEventThreadForTest()
+
+            // Legacy server sends channel-less 4009 (only A failed), followed by original B's ack on socket 1.
+            listeners[0].onMessage(
+                sockets[0],
+                """{"event":"sockudo:error","data":{"code":4009,"message":"Invalid signature"}}""",
+            )
+            listeners[0].onMessage(
+                sockets[0],
+                """{"event":"sockudo_internal:subscription_succeeded","channel":"private-b","data":{}}""",
+            )
+
+            // Client must reconnect cleanly instead of clearing cancelledPendingChannels and letting B's old ack hit replacementB.
+            waitFor { sockets.size >= 2 }
+            assertTrue(sockets[0].cancelled, "Ambiguous legacy error must reset the old socket")
+            assertFalse(replacementA.isSubscribed, "Replacement A must not be marked subscribed by old socket")
+            assertFalse(replacementB.isSubscribed, "Replacement B must not be marked subscribed by old B's ack")
+
+            // On the fresh replacement socket, both replacement channels subscribe with v2 options.
+            listeners[1].onMessage(
+                sockets[1],
+                """{"event":"sockudo:connection_established","data":{"socket_id":"2.2","activity_timeout":120}}""",
+            )
+            waitFor {
+                sentFrames.any { it.contains("private-a-2.2") && it.contains("v2") } &&
+                    sentFrames.any { it.contains("private-b-2.2") && it.contains("v2") }
+            }
+            client.close()
+        }
+
+    @Test
     fun `inbox overflow from WebSocket reader thread reports client_overloaded on event thread and coalesces bursts`() =
         runBlocking {
             val sockets = CopyOnWriteArrayList<RecordingWebSocket>()

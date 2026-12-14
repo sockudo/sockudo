@@ -71,6 +71,12 @@ class SockudoClient internal constructor(
         val payload: Any,
     )
 
+    private data class ChannelProtocolErrorPlan(
+        val notifications: List<() -> Unit>,
+        val resumedChannelNames: List<String> = emptyList(),
+        val reconnectToResetCancelled: Boolean = false,
+    )
+
     @Volatile
     private var eventThread: Thread? = null
 
@@ -931,12 +937,18 @@ class SockudoClient internal constructor(
                         launchAuthRefresh(ClientAuthTokenReason.EXPIRED)
                     }
                     val sockudoError = toSockudoError(event.data)
-                    val (channelNotifications, resumedChannelNames) =
-                        prepareChannelProtocolError(event.channel, sockudoError)
+                    val errorPlan = prepareChannelProtocolError(event.channel, sockudoError)
+                    val errorGeneration = socketGeneration
                     reportError(event.data, sockudoError)
-                    channelNotifications.forEach { it() }
-                    resumedChannelNames.forEach { name ->
-                        activeChannels[name]?.subscribeIfPossible()
+                    errorPlan.notifications.forEach { it() }
+                    if (errorPlan.reconnectToResetCancelled) {
+                        if (socketGeneration == errorGeneration && !manuallyDisconnected && !closed.get()) {
+                            scheduleRetry(Duration.ZERO)
+                        }
+                    } else {
+                        errorPlan.resumedChannelNames.forEach { name ->
+                            activeChannels[name]?.subscribeIfPossible()
+                        }
                     }
                 }
                 eventName == p.event("auth_success") -> dispatcher.emit(eventName, event.data)
@@ -1342,9 +1354,10 @@ class SockudoClient internal constructor(
     private fun prepareChannelProtocolError(
         channelName: String?,
         error: SockudoError,
-    ): Pair<List<() -> Unit>, List<String>> {
+    ): ChannelProtocolErrorPlan {
         val code = error.code?.toIntOrNull()
         val resumedChannelNames = mutableListOf<String>()
+        var reconnectToResetCancelled = false
         val targets =
             when {
                 channelName != null -> {
@@ -1357,27 +1370,31 @@ class SockudoClient internal constructor(
                     }
                 }
                 // Legacy fallback for servers that omit `channel` on subscribe errors:
-                code == 4009 && isChannelAuthErrorMessage(error.message) -> {
-                    val cancelledTargets =
-                        cancelledPendingChannels.entries
-                            .filter { (_, ch) -> ch.subscriptionPending && ch is PrivateChannel }
-                            .map { (name, ch) ->
-                                resumedChannelNames += name
-                                ch
-                            }
-                    resumedChannelNames.forEach { cancelledPendingChannels.remove(it) }
-                    cancelledTargets + activeChannels.values.filter { it.subscriptionPending && it is PrivateChannel }
-                }
-                code == 4300 -> {
-                    val cancelledTargets =
-                        cancelledPendingChannels.entries
-                            .filter { (_, ch) -> ch.subscriptionPending }
-                            .map { (name, ch) ->
-                                resumedChannelNames += name
-                                ch
-                            }
-                    resumedChannelNames.forEach { cancelledPendingChannels.remove(it) }
-                    cancelledTargets + activeChannels.values.filter { it.subscriptionPending }
+                (code == 4009 && isChannelAuthErrorMessage(error.message)) || code == 4300 -> {
+                    val matches: (SockudoChannel) -> Boolean =
+                        if (code == 4009) {
+                            { ch -> ch.subscriptionPending && ch is PrivateChannel }
+                        } else {
+                            { ch -> ch.subscriptionPending }
+                        }
+                    val cancelledMatches = cancelledPendingChannels.entries.filter { (_, ch) -> matches(ch) }
+                    val activeMatches = activeChannels.values.filter(matches)
+                    when {
+                        cancelledMatches.isEmpty() -> activeMatches
+                        cancelledMatches.size == 1 && activeMatches.isEmpty() -> {
+                            val (name, ch) = cancelledMatches.single()
+                            cancelledPendingChannels.remove(name)
+                            resumedChannelNames += name
+                            listOf(ch)
+                        }
+                        else -> {
+                            // Ambiguous legacy error across multiple pending/cancelled attempts:
+                            // keep cancelled attempts tracked so a late ack for an unrelated
+                            // channel cannot complete a replacement, and reconnect to reset cleanly.
+                            reconnectToResetCancelled = true
+                            emptyList()
+                        }
+                    }
                 }
                 else -> emptyList()
             }
@@ -1388,7 +1405,11 @@ class SockudoClient internal constructor(
                     isAuthFailure = code == 4009 && channel is PrivateChannel,
                 )
             }
-        return notifications to resumedChannelNames
+        return ChannelProtocolErrorPlan(
+            notifications = notifications,
+            resumedChannelNames = resumedChannelNames,
+            reconnectToResetCancelled = reconnectToResetCancelled,
+        )
     }
 
     private fun isChannelAuthErrorMessage(message: String): Boolean =
