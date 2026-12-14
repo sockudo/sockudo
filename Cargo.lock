@@ -78,7 +78,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "df3ca8d1551af9c10613a1d38022524dc2ea76206f87b36e9d273bbe8e3e8d05"
 dependencies = [
  "cfg-if",
- "getrandom 0.3.4",
  "getrandom 0.4.3",
  "once_cell",
  "serde",
@@ -2373,9 +2372,9 @@ dependencies = [
 
 [[package]]
 name = "fanring"
-version = "0.3.12"
+version = "0.3.13"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c6e4e1667d04b51f74904b2bff5245040f3effdb70ef0fc8b0bb9c7d5e7598be"
+checksum = "d455c45490fe49beef846de4576fe12262f8faf069748258118df31e9d0029b7"
 dependencies = [
  "arc-swap",
  "atomic-waker",
@@ -4650,9 +4649,9 @@ dependencies = [
 
 [[package]]
 name = "omq-proto"
-version = "0.42.2"
+version = "0.44.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8de42c72d1af77214e0b5eeab072fed7cda19ffaa12a3dd0071fc54db4046de4"
+checksum = "60c22c1a1c29f6dd20b78a68a4529c346f6141a33cab4bc964ef99db9e3172e3"
 dependencies = [
  "bytes",
  "concurrent-queue",
@@ -4666,9 +4665,9 @@ dependencies = [
 
 [[package]]
 name = "omq-shm"
-version = "0.10.2"
+version = "0.12.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d5348117bf44bbc63ca264cebd02fc5a1438c0f09b354784da7692ecf2c1d941"
+checksum = "b52cac77b91102a0ffb6e68d8a2a3e9c6209238fcfd6bfa57eb72f3b7322c433"
 dependencies = [
  "arc-swap",
  "bytes",
@@ -4680,9 +4679,9 @@ dependencies = [
 
 [[package]]
 name = "omq-tokio"
-version = "0.39.2"
+version = "0.42.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "682d03a33f442e03bec9166b35adbb8ab28b98a633a13ac37727a4b42dbc13f1"
+checksum = "fbeaaba767429480017bc56e1fec039a42f28931f9faa1468034c5661d417670"
 dependencies = [
  "arc-swap",
  "bytes",
@@ -8423,7 +8422,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.3.4",
+ "getrandom 0.4.3",
  "once_cell",
  "rustix",
  "windows-sys 0.61.2",
