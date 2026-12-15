@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2.3.2 - 2026-12-15
 
 - Fixed wedged channel subscriptions after reconnects and server-side `4009` / `4300` subscription errors:
   - Confined connection and channel lifecycle mutations (`connect`, `disconnect`, `subscribe`, `unsubscribe`, socket close/retry) and coalesced `client_overloaded` overflow reports to the `sockudo-event` thread without blocking caller threads, and shut down the `sockudo-event` executor in `close()`.
