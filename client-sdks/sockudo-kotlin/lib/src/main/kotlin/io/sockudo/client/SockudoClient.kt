@@ -813,7 +813,7 @@ class SockudoClient internal constructor(
             } else {
                 httpClient
             }
-        webSocket =
+        val created =
             webSocketFactory(
                 webSocketClient,
                 request,
@@ -849,6 +849,13 @@ class SockudoClient internal constructor(
                     }
                 },
             )
+        webSocket = created
+        if (closed.get()) {
+            if (webSocket === created) {
+                webSocket = null
+            }
+            created.cancel()
+        }
     }
 
     private fun scheduleInboxOverflow() {
@@ -1256,6 +1263,19 @@ class SockudoClient internal constructor(
         return (cappedSeconds - Random.nextDouble(cappedSeconds * jitter)).seconds
     }
 
+    private fun resetActiveTransport() {
+        invalidateActivityTimer()
+        clearUnavailableTimer()
+        socketGeneration++
+        val socketToCancel = webSocket
+        webSocket = null
+        socketId = null
+        socketToCancel?.cancel()
+        activeChannels.values.toList().forEach { it.disconnect() }
+        cancelledPendingChannels.values.forEach { it.disconnect() }
+        cancelledPendingChannels.clear()
+    }
+
     private fun scheduleRetry(after: Duration) {
         if (manuallyDisconnected) {
             return
@@ -1263,6 +1283,7 @@ class SockudoClient internal constructor(
 
         val maxAttempts = options.maxReconnectAttempts
         if (maxAttempts != null && reconnectAttempts >= maxAttempts) {
+            resetActiveTransport()
             updateState(ConnectionState.DISCONNECTED)
             return
         }
@@ -1278,16 +1299,7 @@ class SockudoClient internal constructor(
                 // Reset active channel state and socketId before superseding the socket:
                 // bumping socketGeneration suppresses the cancelled socket's onFailure/onClosed
                 // callback, so direct callers like V1 pong timeouts must reset channels here.
-                invalidateActivityTimer()
-                clearUnavailableTimer()
-                socketGeneration++
-                val socketToCancel = webSocket
-                webSocket = null
-                socketId = null
-                socketToCancel?.cancel()
-                activeChannels.values.toList().forEach { it.disconnect() }
-                cancelledPendingChannels.values.forEach { it.disconnect() }
-                cancelledPendingChannels.clear()
+                resetActiveTransport()
                 updateState(ConnectionState.RECONNECTING)
                 if (closed.get()) {
                     return@launch

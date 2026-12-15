@@ -956,6 +956,88 @@ class ReconnectionTest {
         }
 
     @Test
+    fun `legacy channel-less 4009 with maxReconnectAttempts zero resets socket and allows manual reconnect`() =
+        runBlocking {
+            val sentFrames = CopyOnWriteArrayList<String>()
+            val sockets = CopyOnWriteArrayList<RecordingWebSocket>()
+            val listeners = CopyOnWriteArrayList<WebSocketListener>()
+
+            val client =
+                SockudoClient(
+                    key = "app-key",
+                    options =
+                        SockudoOptions(
+                            cluster = "local",
+                            forceTls = false,
+                            enabledTransports = listOf(SockudoTransport.ws),
+                            wsHost = "127.0.0.1",
+                            wsPort = 6001,
+                            maxReconnectAttempts = 0,
+                            channelAuthorization =
+                                ChannelAuthorizationOptions(
+                                    customHandler =
+                                        ChannelAuthorizationHandler { request ->
+                                            ChannelAuthorizationData(auth = "app-key:${request.channelName}-${request.socketId}")
+                                        },
+                                ),
+                        ),
+                    httpClient = OkHttpClient(),
+                    webSocketFactory = { _, request, listener ->
+                        RecordingWebSocket(request, sentFrames).also {
+                            sockets += it
+                            listeners += listener
+                        }
+                    },
+                )
+
+            client.connect()
+            client.flushEventThreadForTest()
+            listeners[0].onMessage(
+                sockets[0],
+                """{"event":"sockudo:connection_established","data":{"socket_id":"1.1","activity_timeout":120}}""",
+            )
+            waitFor { client.connectionState == ConnectionState.CONNECTED }
+
+            client.subscribe("private-a", SubscriptionOptions(filter = Filter.eq("version", "v1")))
+            client.subscribe("private-b", SubscriptionOptions(filter = Filter.eq("version", "v1")))
+            waitFor {
+                sentFrames.any { it.contains("private-a-1.1") } &&
+                    sentFrames.any { it.contains("private-b-1.1") }
+            }
+
+            client.unsubscribe("private-a")
+            val replacementA = client.subscribe("private-a", SubscriptionOptions(filter = Filter.eq("version", "v2")))
+            client.unsubscribe("private-b")
+            val replacementB = client.subscribe("private-b", SubscriptionOptions(filter = Filter.eq("version", "v2")))
+            client.flushEventThreadForTest()
+
+            listeners[0].onMessage(
+                sockets[0],
+                """{"event":"sockudo:error","data":{"code":4009,"message":"Invalid signature"}}""",
+            )
+            waitFor { client.connectionState == ConnectionState.DISCONNECTED }
+
+            assertTrue(sockets[0].cancelled, "Socket must be cancelled even when maxReconnectAttempts == 0")
+            assertNull(getWebSocket(client), "webSocket must be cleared so manual connect() can recover")
+            assertNull(client.socketId)
+            assertFalse(replacementA.isSubscribed)
+            assertFalse(replacementB.isSubscribed)
+
+            // Manual connect() must succeed and subscribe both replacements cleanly with v2 options.
+            client.connect()
+            waitFor { sockets.size >= 2 }
+            listeners[1].onMessage(
+                sockets[1],
+                """{"event":"sockudo:connection_established","data":{"socket_id":"2.2","activity_timeout":120}}""",
+            )
+            waitFor {
+                sentFrames.any { it.contains("private-a-2.2") && it.contains("v2") } &&
+                    sentFrames.any { it.contains("private-b-2.2") && it.contains("v2") }
+            }
+            client.close()
+        }
+
+    @Test
     fun `inbox overflow from WebSocket reader thread reports client_overloaded on event thread and coalesces bursts`() =
         runBlocking {
             val sockets = CopyOnWriteArrayList<RecordingWebSocket>()
