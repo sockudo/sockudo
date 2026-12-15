@@ -575,9 +575,13 @@ run out.
 - **Connection:** bind `"error"` on the client. Payloads include
   `SockudoError` values such as `connectionUnavailable` as well as server
   error events.
-- **Subscription:** a failed auth request emits `sockudo:subscription_error`
-  (`pusher:subscription_error` on V1) on the channel with `type` and `error`
-  keys. Treat it as a permission problem, not a reason to reconnect.
+- **Subscription:** a failed auth request (including blank auth tokens) or a
+  server-side channel error (such as `4009` authentication failure or `4300`
+  rejection) clears pending subscription state before notifying listeners and
+  emits `sockudo:subscription_error` (`pusher:subscription_error` on V1) on the
+  channel with `type`, `error`, and optional `code` keys. Listeners can
+  immediately retry via `subscribe()` or `unsubscribe()` + `subscribe()` with
+  fresh credentials without getting wedged.
 - **Recovery:** on `sockudo:resume_failed`, reload authoritative application
   state.
 - **Helpers:** history, versioned-message, and push helpers deliver

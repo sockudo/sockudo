@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Fixed wedged channel subscriptions after reconnects and server-side `4009` / `4300` subscription errors:
+  - Replaced loose connection/socket flags with an explicit `TransportState` + `SocketSession` owning a single structured `async` receive loop, clearing `socketID` immediately on disconnect, socket close, and retry/retry-limit reset, preserving server close codes on `receive()` failure, disabling `URLSessionConfiguration.waitsForConnectivity` so connect refusals fail fast into backoff, turning `unavailableTimeout` into a connect/handshake watchdog that tears down hung attempts and retries with backoff, and preventing stale socket/ping/close callbacks from disrupting newer connections.
+  - Replaced channel subscription booleans with an explicit `SubscriptionState` enum (`unsubscribed`, `authorizing`, `subscribing`, `subscribed`) that guards in-flight `authorize()` completions against reconnects and unsubscribes, commits `PresenceChannel` / `EncryptedChannel` auth state only after the stale-attempt check passes, rejects blank auth tokens locally, and defers replacement `subscribe()` calls after pending-and-sent `unsubscribe()` until the cancelled attempt settles.
+  - Cleared pending subscription state before emitting `"error"` and `sockudo:subscription_error` / `pusher:subscription_error` (with `type`, `error`, and optional `code`) on channel-scoped server errors (with a legacy `channel == nil` fallback for `4009` / `4300`), enabling immediate recovery via `subscribe()` or `unsubscribe()` + `subscribe()` from listeners.
+
 ## 3.0.0 - 2026-08-17
 
 ### Breaking changes
