@@ -80,8 +80,9 @@ client.connect()
 ```
 
 Connection state exposes the current value directly, plus a Pusher-style listener API for transitions and errors.
-Listeners run synchronously on the thread performing the transition — an OkHttp callback or background coroutine
-thread — so UI consumers must switch context when needed.
+Listeners run on the client's dedicated `sockudo-event` thread (never on OkHttp's reader thread), and lifecycle calls
+(`connect()`, `disconnect()`, `subscribe()`, `unsubscribe()`) enqueue onto `sockudo-event` without blocking the caller,
+so UI consumers must still switch to the main thread before touching Android views.
 
 ```kotlin
 client.bindConnectionListener(object : SockudoConnectionEventListener {

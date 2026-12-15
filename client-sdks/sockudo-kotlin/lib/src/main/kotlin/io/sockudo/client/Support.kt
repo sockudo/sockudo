@@ -9,6 +9,8 @@ import kotlinx.serialization.json.JsonPrimitive
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.math.floor
 
 data class EventMetadata(val userId: String? = null)
@@ -127,18 +129,22 @@ object QueryString {
 internal class EventDispatcher(
     private val failThrough: ((String, Any?) -> Unit)? = null,
 ) {
-    private val callbacks = linkedMapOf<String, LinkedHashMap<EventBindingToken, (Any?, EventMetadata?) -> Unit>>()
-    private val globalCallbacks = linkedMapOf<EventBindingToken, (String, Any?) -> Unit>()
+    private val callbacks =
+        ConcurrentHashMap<String, CopyOnWriteArrayList<Pair<EventBindingToken, (Any?, EventMetadata?) -> Unit>>>()
+    private val globalCallbacks =
+        CopyOnWriteArrayList<Pair<EventBindingToken, (String, Any?) -> Unit>>()
 
     fun bind(eventName: String, callback: (Any?, EventMetadata?) -> Unit): EventBindingToken {
         val token = EventBindingToken()
-        callbacks.getOrPut(eventName) { linkedMapOf() }[token] = callback
+        callbacks.compute(eventName) { _, existing ->
+            (existing ?: CopyOnWriteArrayList()).apply { add(token to callback) }
+        }
         return token
     }
 
     fun bindGlobal(callback: (String, Any?) -> Unit): EventBindingToken {
         val token = EventBindingToken()
-        globalCallbacks[token] = callback
+        globalCallbacks.add(token to callback)
         return token
     }
 
@@ -146,16 +152,20 @@ internal class EventDispatcher(
         when {
             eventName != null && token == null -> callbacks.remove(eventName)
             eventName != null && token != null -> {
-                callbacks[eventName]?.remove(token)
-                if (callbacks[eventName].isNullOrEmpty()) {
-                    callbacks.remove(eventName)
+                callbacks.computeIfPresent(eventName) { _, list ->
+                    list.removeIf { it.first == token }
+                    if (list.isEmpty()) null else list
                 }
             }
 
             token != null -> {
-                callbacks.values.forEach { it.remove(token) }
-                callbacks.entries.removeIf { it.value.isEmpty() }
-                globalCallbacks.remove(token)
+                for (key in callbacks.keys) {
+                    callbacks.computeIfPresent(key) { _, list ->
+                        list.removeIf { it.first == token }
+                        if (list.isEmpty()) null else list
+                    }
+                }
+                globalCallbacks.removeIf { it.first == token }
             }
 
             else -> {
@@ -166,13 +176,17 @@ internal class EventDispatcher(
     }
 
     fun emit(eventName: String, data: Any?, metadata: EventMetadata? = null) {
-        globalCallbacks.values.forEach { it(eventName, data) }
+        for ((_, callback) in globalCallbacks) {
+            callback(eventName, data)
+        }
         val listeners = callbacks[eventName]
         if (listeners.isNullOrEmpty()) {
             failThrough?.invoke(eventName, data)
             return
         }
-        listeners.values.forEach { it(data, metadata) }
+        for ((_, callback) in listeners) {
+            callback(data, metadata)
+        }
     }
 }
 
