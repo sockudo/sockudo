@@ -1,6 +1,7 @@
 package io.sockudo.client
 
 import com.iwebpp.crypto.TweetNaclFast
+import java.nio.charset.StandardCharsets
 import java.util.Base64
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
@@ -15,8 +16,10 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.milliseconds
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.WebSocket
@@ -1527,6 +1530,547 @@ class ReconnectionTest {
         assertEquals(ConnectionState.DISCONNECTED, client.connectionState)
     }
 
+    @Test
+    fun `legacy channel-less 4009 does not abort a channel still awaiting HTTP authorization`() =
+        runBlocking {
+            val sentFrames = CopyOnWriteArrayList<String>()
+            val authGate = CompletableDeferred<ChannelAuthorizationData>()
+            val authorizingStarted = CompletableDeferred<Unit>()
+            val client =
+                recordingClient(
+                    sentFrames = sentFrames,
+                    authorizer =
+                        ChannelAuthorizationHandler { request ->
+                            when (request.channelName) {
+                                "private-sent" -> ChannelAuthorizationData(auth = "app-key:sent-sig")
+                                "private-authorizing" -> {
+                                    authorizingStarted.complete(Unit)
+                                    authGate.await()
+                                }
+                                else -> ChannelAuthorizationData(auth = "app-key:other")
+                            }
+                        },
+                )
+
+            client.connect()
+            client.flushEventThreadForTest()
+            replayRaw(
+                client,
+                """{"event":"sockudo:connection_established","data":{"socket_id":"1.1","activity_timeout":120}}""",
+            )
+
+            val sentChannel = client.subscribe("private-sent")
+            val authorizingChannel = client.subscribe("private-authorizing")
+            val sentFailures = CopyOnWriteArrayList<SockudoAuthError>()
+            val authorizingFailures = CopyOnWriteArrayList<SockudoAuthError>()
+            sentChannel.bindChannelListener(
+                object : SockudoChannelEventListener {
+                    override fun onAuthenticationFailure(channel: SockudoChannel, error: SockudoAuthError) {
+                        sentFailures += error
+                    }
+                },
+            )
+            authorizingChannel.bindChannelListener(
+                object : SockudoChannelEventListener {
+                    override fun onAuthenticationFailure(channel: SockudoChannel, error: SockudoAuthError) {
+                        authorizingFailures += error
+                    }
+                },
+            )
+
+            waitFor { sentFrames.any { it.contains("private-sent") } }
+            authorizingStarted.await()
+            assertTrue(sentChannel.subscribeSent)
+            assertTrue(authorizingChannel.subscriptionPending)
+            assertFalse(authorizingChannel.subscribeSent)
+
+            // Legacy server omits `channel` on 4009; only the wire-sent channel may be failed.
+            replayRaw(
+                client,
+                """{"event":"sockudo:error","data":{"code":4009,"message":"Invalid signature"}}""",
+            )
+            client.flushEventThreadForTest()
+
+            assertEquals(1, sentFailures.size)
+            assertFalse(sentChannel.subscriptionPending)
+            assertTrue(authorizingFailures.isEmpty(), "Authorizing channel must not receive 4009 before subscribe is sent")
+            assertTrue(authorizingChannel.subscriptionPending)
+            assertFalse(authorizingChannel.subscribeSent)
+
+            // Completing authorization for private-authorizing must still send subscribe and succeed.
+            authGate.complete(ChannelAuthorizationData(auth = "app-key:authorizing-sig"))
+            waitFor { sentFrames.any { it.contains("app-key:authorizing-sig") } }
+            assertTrue(authorizingChannel.subscribeSent)
+
+            replayRaw(
+                client,
+                """{"event":"sockudo_internal:subscription_succeeded","channel":"private-authorizing","data":{}}""",
+            )
+            client.flushEventThreadForTest()
+
+            assertTrue(authorizingChannel.isSubscribed)
+            assertTrue(authorizingFailures.isEmpty())
+            client.close()
+        }
+
+    @Test
+    fun `stale initial authTokenProvider fetch after disconnect and reconnect does not open a duplicate socket`() =
+        runBlocking {
+            val sockets = CopyOnWriteArrayList<RecordingWebSocket>()
+            val firstTokenContinuation = CompletableDeferred<Continuation<String>>()
+            var tokenCallCount = 0
+            val client =
+                SockudoClient(
+                    key = "app-key",
+                    options =
+                        SockudoOptions(
+                            cluster = "local",
+                            protocolVersion = 2,
+                            forceTls = false,
+                            enabledTransports = listOf(SockudoTransport.ws),
+                            wsHost = "127.0.0.1",
+                            wsPort = 6001,
+                            authTokenProvider =
+                                ClientAuthTokenProvider {
+                                    tokenCallCount += 1
+                                    if (tokenCallCount == 1) {
+                                        // Use non-cancellable suspendCoroutine so the stale completion actually runs.
+                                        suspendCoroutine { cont -> firstTokenContinuation.complete(cont) }
+                                    } else {
+                                        "token-second"
+                                    }
+                                },
+                        ),
+                    httpClient = OkHttpClient(),
+                    webSocketFactory = { _, request, _ ->
+                        RecordingWebSocket(request, CopyOnWriteArrayList()).also { sockets += it }
+                    },
+                )
+
+            client.connect()
+            val staleContinuation = firstTokenContinuation.await()
+            assertEquals(0, sockets.size)
+
+            client.disconnect()
+            client.flushEventThreadForTest()
+
+            client.connect()
+            waitFor { sockets.size == 1 }
+            assertTrue(sockets[0].request().url.toString().contains("token=token-second"))
+
+            // Resume the stale first token fetch; TransportState.FetchingInitialToken attemptId must reject it.
+            staleContinuation.resume("token-stale")
+            client.flushEventThreadForTest()
+            delay(50)
+
+            assertEquals(1, sockets.size, "Stale token fetch must not open a duplicate WebSocket")
+            assertEquals(sockets[0], getWebSocket(client))
+            assertFalse(sockets[0].cancelled)
+            assertFalse(sockets[0].closed)
+            client.close()
+        }
+
+    @Test
+    fun `stale user signIn auth completion after reconnect does not send signin for old socket`() =
+        runBlocking {
+            val sentFrames = CopyOnWriteArrayList<String>()
+            val firstSignInContinuation = CompletableDeferred<Continuation<UserAuthenticationData>>()
+            val client =
+                SockudoClient(
+                    key = "app-key",
+                    options =
+                        SockudoOptions(
+                            cluster = "local",
+                            forceTls = false,
+                            enabledTransports = listOf(SockudoTransport.ws),
+                            wsHost = "127.0.0.1",
+                            wsPort = 6001,
+                            userAuthentication =
+                                UserAuthenticationOptions(
+                                    customHandler =
+                                        UserAuthenticationHandler { request ->
+                                            if (request.socketId == "1.1") {
+                                                suspendCoroutine { cont -> firstSignInContinuation.complete(cont) }
+                                            } else {
+                                                UserAuthenticationData(
+                                                    auth = "app-key:signin-2.2",
+                                                    userData = """{"id":"user-2"}""",
+                                                )
+                                            }
+                                        },
+                                ),
+                        ),
+                    httpClient = OkHttpClient(),
+                    webSocketFactory = { _, request, _ ->
+                        RecordingWebSocket(request, sentFrames)
+                    },
+                )
+
+            client.connect()
+            client.flushEventThreadForTest()
+            replayRaw(
+                client,
+                """{"event":"sockudo:connection_established","data":{"socket_id":"1.1","activity_timeout":120}}""",
+            )
+
+            client.signIn()
+            val staleContinuation = firstSignInContinuation.await()
+
+            invokeHandleSocketClosed(client, 4200, null)
+            replayRaw(
+                client,
+                """{"event":"sockudo:connection_established","data":{"socket_id":"2.2","activity_timeout":120}}""",
+            )
+            waitFor { sentFrames.any { it.contains("app-key:signin-2.2") } }
+
+            staleContinuation.resume(
+                UserAuthenticationData(
+                    auth = "app-key:signin-1.1",
+                    userData = """{"id":"user-1"}""",
+                ),
+            )
+            client.flushEventThreadForTest()
+            delay(50)
+
+            assertFalse(
+                sentFrames.any { it.contains("app-key:signin-1.1") },
+                "Stale sign-in auth for old socket_id must not be sent: $sentFrames",
+            )
+            assertEquals(1, sentFrames.count { it.contains("\"event\":\"sockudo:signin\"") })
+            client.close()
+        }
+
+    @Test
+    fun `stale in-place token refresh after reconnect does not send auth frame on replacement socket`() =
+        runBlocking {
+            val sentFrames = CopyOnWriteArrayList<String>()
+            val expiredRefreshContinuation = CompletableDeferred<Continuation<String>>()
+            val client =
+                SockudoClient(
+                    key = "app-key",
+                    options =
+                        SockudoOptions(
+                            cluster = "local",
+                            protocolVersion = 2,
+                            forceTls = false,
+                            enabledTransports = listOf(SockudoTransport.ws),
+                            wsHost = "127.0.0.1",
+                            wsPort = 6001,
+                            authTokenProvider =
+                                ClientAuthTokenProvider { request ->
+                                    when (request.reason) {
+                                        ClientAuthTokenReason.INITIAL -> "token-initial"
+                                        ClientAuthTokenReason.EXPIRED ->
+                                            suspendCoroutine { cont -> expiredRefreshContinuation.complete(cont) }
+                                        ClientAuthTokenReason.RECONNECT -> "token-reconnect"
+                                        ClientAuthTokenReason.REFRESH -> "token-refresh"
+                                    }
+                                },
+                        ),
+                    httpClient = OkHttpClient(),
+                    webSocketFactory = { _, request, _ ->
+                        RecordingWebSocket(request, sentFrames)
+                    },
+                )
+
+            client.connect()
+            waitFor { getWebSocket(client) != null }
+            replayRaw(
+                client,
+                """{"event":"sockudo:connection_established","data":{"socket_id":"1.1","activity_timeout":120}}""",
+            )
+
+            replayRaw(client, """{"event":"sockudo:token_expired","data":{"code":40142}}""")
+            val staleContinuation = expiredRefreshContinuation.await()
+
+            // Reconnect before the in-place refresh completes.
+            invokeHandleSocketClosed(client, 4200, null)
+            waitFor { getWebSocket(client) != null }
+            replayRaw(
+                client,
+                """{"event":"sockudo:connection_established","data":{"socket_id":"2.2","activity_timeout":120}}""",
+            )
+
+            staleContinuation.resume("token-stale-expired")
+            client.flushEventThreadForTest()
+            delay(50)
+
+            assertFalse(
+                sentFrames.any { it.contains("token-stale-expired") },
+                "Stale in-place refresh must not send sockudo:auth on replacement socket: $sentFrames",
+            )
+            client.close()
+        }
+
+    @Test
+    fun `initial authTokenProvider withTimeout transitions to FAILED and allows retry connect without disconnect`() =
+        runBlocking {
+            val sockets = CopyOnWriteArrayList<RecordingWebSocket>()
+            val errors = CopyOnWriteArrayList<SockudoError>()
+            var attempt = 0
+            val client =
+                SockudoClient(
+                    key = "app-key",
+                    options =
+                        SockudoOptions(
+                            cluster = "local",
+                            protocolVersion = 2,
+                            forceTls = false,
+                            enabledTransports = listOf(SockudoTransport.ws),
+                            wsHost = "127.0.0.1",
+                            wsPort = 6001,
+                            authTokenProvider =
+                                ClientAuthTokenProvider {
+                                    attempt += 1
+                                    if (attempt == 1) {
+                                        withTimeout(20) {
+                                            delay(5_000)
+                                            "never"
+                                        }
+                                    } else {
+                                        "token-after-timeout"
+                                    }
+                                },
+                        ),
+                    httpClient = OkHttpClient(),
+                    webSocketFactory = { _, request, _ ->
+                        RecordingWebSocket(request, CopyOnWriteArrayList()).also { sockets += it }
+                    },
+                )
+            client.bindConnectionListener(
+                object : SockudoConnectionEventListener {
+                    override fun onError(error: SockudoError) {
+                        errors += error
+                    }
+                },
+            )
+
+            client.connect()
+            waitFor { client.connectionState == ConnectionState.FAILED }
+            assertTrue(errors.any { it.cause is TimeoutCancellationException })
+            assertTrue(sockets.isEmpty())
+
+            // Caller can retry connect() directly without needing to call disconnect() first.
+            client.connect()
+            waitFor { sockets.size == 1 }
+            assertEquals(ConnectionState.CONNECTING, client.connectionState)
+            assertTrue(sockets[0].request().url.toString().contains("token=token-after-timeout"))
+            client.close()
+        }
+
+    @Test
+    fun `channel authorizer withTimeout emits auth failure and allows resubscribe`() =
+        runBlocking {
+            val sentFrames = CopyOnWriteArrayList<String>()
+            var attempt = 0
+            val client =
+                recordingClient(
+                    sentFrames = sentFrames,
+                    authorizer =
+                        ChannelAuthorizationHandler {
+                            attempt += 1
+                            if (attempt == 1) {
+                                withTimeout(20) {
+                                    delay(5_000)
+                                    ChannelAuthorizationData(auth = "never")
+                                }
+                            } else {
+                                ChannelAuthorizationData(auth = "app-key:after-timeout")
+                            }
+                        },
+                )
+
+            client.connect()
+            client.flushEventThreadForTest()
+            replayRaw(
+                client,
+                """{"event":"sockudo:connection_established","data":{"socket_id":"1.1","activity_timeout":120}}""",
+            )
+
+            val channel = client.subscribe("private-timeout")
+            val failures = CopyOnWriteArrayList<SockudoAuthError>()
+            channel.bindChannelListener(
+                object : SockudoChannelEventListener {
+                    override fun onAuthenticationFailure(channel: SockudoChannel, error: SockudoAuthError) {
+                        failures += error
+                    }
+                },
+            )
+
+            waitFor { failures.size == 1 }
+            assertTrue(failures[0].cause is TimeoutCancellationException)
+            assertFalse(channel.subscriptionPending)
+
+            client.subscribe("private-timeout")
+            waitFor { sentFrames.any { it.contains("app-key:after-timeout") } }
+            assertTrue(channel.subscribeSent)
+            client.close()
+        }
+
+    @Test
+    fun `proactive JWT refresh overlapping slow handshake still sends auth and continues refreshing`() =
+        runBlocking {
+            val sentFrames = CopyOnWriteArrayList<String>()
+            val firstRefreshStarted = CompletableDeferred<Unit>()
+            val releaseFirstRefresh = CompletableDeferred<Unit>()
+            val secondRefreshSeen = CompletableDeferred<Unit>()
+            var refreshCalls = 0
+            val client =
+                SockudoClient(
+                    key = "app-key",
+                    options =
+                        SockudoOptions(
+                            cluster = "local",
+                            protocolVersion = 2,
+                            forceTls = false,
+                            enabledTransports = listOf(SockudoTransport.ws),
+                            wsHost = "127.0.0.1",
+                            wsPort = 6001,
+                            authTokenProvider =
+                                ClientAuthTokenProvider { request ->
+                                    when (request.reason) {
+                                        ClientAuthTokenReason.INITIAL -> immediateRefreshJwt("initial")
+                                        ClientAuthTokenReason.REFRESH -> {
+                                            refreshCalls += 1
+                                            if (refreshCalls == 1) {
+                                                firstRefreshStarted.complete(Unit)
+                                                releaseFirstRefresh.await()
+                                                immediateRefreshJwt("refresh-1")
+                                            } else {
+                                                secondRefreshSeen.complete(Unit)
+                                                longLivedJwt("refresh-2")
+                                            }
+                                        }
+                                        else -> longLivedJwt("other")
+                                    }
+                                },
+                        ),
+                    httpClient = OkHttpClient(),
+                    webSocketFactory = { _, request, _ ->
+                        RecordingWebSocket(request, sentFrames)
+                    },
+                )
+
+            client.connect()
+            firstRefreshStarted.await()
+            assertNull(client.socketId)
+
+            // Handshake finishes while refresh #1 is suspended (socketId transitions null -> "1.1").
+            replayRaw(
+                client,
+                """{"event":"sockudo:connection_established","data":{"socket_id":"1.1","activity_timeout":120}}""",
+            )
+            releaseFirstRefresh.complete(Unit)
+
+            secondRefreshSeen.await()
+            waitFor { sentFrames.count { it.contains("\"event\":\"sockudo:auth\"") } >= 2 }
+            assertEquals(2, refreshCalls)
+            client.close()
+        }
+
+    @Test
+    fun `proactive JWT refresh completing before handshake still fires next refresh after connection_established`() =
+        runBlocking {
+            val sentFrames = CopyOnWriteArrayList<String>()
+            val firstRefreshCompleted = CompletableDeferred<Unit>()
+            val allowSecondRefresh = CompletableDeferred<Unit>()
+            val secondRefreshSeen = CompletableDeferred<Unit>()
+            var refreshCalls = 0
+            val client =
+                SockudoClient(
+                    key = "app-key",
+                    options =
+                        SockudoOptions(
+                            cluster = "local",
+                            protocolVersion = 2,
+                            forceTls = false,
+                            enabledTransports = listOf(SockudoTransport.ws),
+                            wsHost = "127.0.0.1",
+                            wsPort = 6001,
+                            authTokenProvider =
+                                ClientAuthTokenProvider { request ->
+                                    when (request.reason) {
+                                        ClientAuthTokenReason.INITIAL -> immediateRefreshJwt("initial")
+                                        ClientAuthTokenReason.REFRESH -> {
+                                            refreshCalls += 1
+                                            if (refreshCalls == 1) {
+                                                firstRefreshCompleted.complete(Unit)
+                                                // Short-lived JWT so the timer for refresh #2 is scheduled before handshake
+                                                // and wakes after connection_established assigns socketId.
+                                                unsignedJwt(
+                                                    mapOf(
+                                                        "sub" to "refresh-1",
+                                                        "exp" to (System.currentTimeMillis() / 1000L + 1),
+                                                    ),
+                                                )
+                                            } else {
+                                                allowSecondRefresh.await()
+                                                secondRefreshSeen.complete(Unit)
+                                                longLivedJwt("refresh-2")
+                                            }
+                                        }
+                                        else -> longLivedJwt("other")
+                                    }
+                                },
+                        ),
+                    httpClient = OkHttpClient(),
+                    webSocketFactory = { _, request, _ ->
+                        RecordingWebSocket(request, sentFrames)
+                    },
+                )
+
+            client.connect()
+            firstRefreshCompleted.await()
+            waitFor { sentFrames.count { it.contains("\"event\":\"sockudo:auth\"") } == 1 }
+            assertNull(client.socketId)
+
+            // Handshake finishes after refresh #1 already scheduled refresh #2 with (session1, socketId=null).
+            replayRaw(
+                client,
+                """{"event":"sockudo:connection_established","data":{"socket_id":"1.1","activity_timeout":120}}""",
+            )
+            allowSecondRefresh.complete(Unit)
+
+            secondRefreshSeen.await()
+            waitFor { sentFrames.count { it.contains("\"event\":\"sockudo:auth\"") } >= 2 }
+            assertEquals(2, refreshCalls)
+            client.close()
+        }
+
+    private fun immediateRefreshJwt(subject: String): String {
+        val nowSeconds = System.currentTimeMillis() / 1000L
+        return unsignedJwt(
+            mapOf(
+                "sub" to subject,
+                "iat" to (nowSeconds - 10),
+                "exp" to (nowSeconds + 1),
+            ),
+        )
+    }
+
+    private fun longLivedJwt(subject: String): String {
+        val nowSeconds = System.currentTimeMillis() / 1000L
+        return unsignedJwt(
+            mapOf(
+                "sub" to subject,
+                "iat" to nowSeconds,
+                "exp" to (nowSeconds + 3600),
+            ),
+        )
+    }
+
+    private fun unsignedJwt(payload: Map<String, Any?>): String {
+        val header =
+            Base64.getUrlEncoder()
+                .withoutPadding()
+                .encodeToString("""{"alg":"none","typ":"JWT"}""".toByteArray(StandardCharsets.UTF_8))
+        val body =
+            Base64.getUrlEncoder()
+                .withoutPadding()
+                .encodeToString(JsonSupport.encode(payload).toByteArray(StandardCharsets.UTF_8))
+        return "$header.$body.signature"
+    }
+
     private class RecordingWebSocket(
         private val originalRequest: Request,
         private val sentFrames: CopyOnWriteArrayList<String>,
@@ -1602,11 +2146,7 @@ class ReconnectionTest {
         client.closeSocketForTest(code, reason)
     }
 
-    private fun getWebSocket(client: SockudoClient): WebSocket? {
-        val field = SockudoClient::class.java.getDeclaredField("webSocket")
-        field.isAccessible = true
-        return field.get(client) as? WebSocket
-    }
+    private fun getWebSocket(client: SockudoClient): WebSocket? = client.activeWebSocketForTest()
 
     private fun getReconnectAttempts(client: SockudoClient): Int {
         val field = SockudoClient::class.java.getDeclaredField("reconnectAttempts")

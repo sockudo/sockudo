@@ -302,9 +302,7 @@ class PlatformPrimitiveTest {
         client: SockudoClient,
         socket: WebSocket,
     ) {
-        val field = SockudoClient::class.java.getDeclaredField("webSocket")
-        field.isAccessible = true
-        field.set(client, socket)
+        client.attachWebSocketForTest(socket)
     }
 
     private fun unsignedJwt(payload: Map<String, Any?>): String {
