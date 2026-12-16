@@ -354,3 +354,49 @@ async fn native_ping_resets_activity_timer_and_receives_pong() {
         "native ping must reset the timer without causing pusher:ping"
     );
 }
+
+#[tokio::test]
+async fn v1_native_pong_keeps_connection_alive() {
+    let harness = build_harness().await;
+    let mut client = start_handled_socket(&harness, ProtocolVersion::V1).await;
+
+    let mut native_pings = 0;
+    let closed = timeout(Duration::from_secs(5 + PONG_TIMEOUT + 5), async {
+        loop {
+            match client.next().await {
+                Some(Ok(Message::Ping(_))) => native_pings += 1,
+                Some(Ok(Message::Close(_))) | None | Some(Err(_)) => break,
+                Some(Ok(_)) => continue,
+            }
+        }
+    })
+    .await;
+
+    assert!(native_pings > 0, "V1 must send a native WebSocket Ping");
+    assert!(
+        closed.is_err(),
+        "a native Pong must count as a reply to the server ping"
+    );
+}
+
+#[tokio::test]
+async fn v1_silent_client_is_closed_with_4201() {
+    let harness = build_harness().await;
+    let mut client = start_handled_socket(&harness, ProtocolVersion::V1).await;
+
+    sleep(Duration::from_secs(5 + PONG_TIMEOUT + 2)).await;
+
+    let close = timeout(Duration::from_secs(2), async {
+        loop {
+            match client.next().await {
+                Some(Ok(Message::Close(reason))) => break reason,
+                Some(Ok(_)) => continue,
+                other => panic!("expected a close frame, got {other:?}"),
+            }
+        }
+    })
+    .await
+    .expect("timed out waiting for the close frame");
+
+    assert_eq!(close.map(|reason| reason.code), Some(4201));
+}

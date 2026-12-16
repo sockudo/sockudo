@@ -63,7 +63,7 @@ use std::borrow::Cow;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
-use tracing::{debug, error, trace, warn};
+use tracing::{debug, error, warn};
 
 type FastDashMap<K, V> = DashMap<K, V, ahash::RandomState>;
 type SharedRateLimiter = Arc<dyn RateLimiter + Send + Sync>;
@@ -1229,11 +1229,8 @@ impl ConnectionHandler {
                         }
                     }
                 }
-                Message::Ping(_) => {
+                Message::Ping(_) | Message::Pong(_) => {
                     Box::pin(self.handle_ping_frame(socket_id, app_config)).await?;
-                }
-                Message::Pong(_) => {
-                    trace!(socket_id = %socket_id, "websocket control frame handled");
                 }
             }
         }

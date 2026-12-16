@@ -449,7 +449,7 @@ then deliver only fields that belong to that protocol.
 | Event metadata | Pusher-compatible event, channel, and data | Adds serials, message IDs, stream IDs, extras, tags, and headers where enabled. |
 | Recovery | Client reconnects and resubscribes | Client can resume from continuity metadata when recovery is configured. |
 | Mutable messages | Not exposed | Message updates, deletes, appends, versions, and annotations are explicit V2 events. |
-| Heartbeats | Pusher application `ping`/`pong` | Native WebSocket Ping/Pong, with `sockudo:ping` fallback. |
+| Heartbeats | Pusher application `ping`/`pong` plus a native WebSocket Ping; either `pusher:pong` or a native Pong counts as the reply | Native WebSocket Ping/Pong, with `sockudo:ping` fallback. |
 | Server publish | Pusher-shaped HTTP API | Same trusted API plus V2 acknowledgement fields when enabled. |
 
 For mixed deployments, treat Protocol V1 as a stable contract and Protocol V2 as an opt-in
