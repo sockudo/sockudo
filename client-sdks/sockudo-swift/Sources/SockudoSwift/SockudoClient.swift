@@ -496,12 +496,13 @@ import Network
         case .failure(let error):
           self.transport = .idle
           self.clearUnavailableTimer()
-          self.dispatcher.emit("error", data: error)
-          guard self.manuallyDisconnected == false, self.transport.isIdle else { return }
           if isReconnect {
+            self.dispatcher.emit("error", data: error)
+            guard self.manuallyDisconnected == false, self.transport.isIdle else { return }
             self.scheduleRetry(after: self.reconnectDelay(for: .backoff))
           } else {
             self.updateState(.failed)
+            self.dispatcher.emit("error", data: error)
           }
         }
       }

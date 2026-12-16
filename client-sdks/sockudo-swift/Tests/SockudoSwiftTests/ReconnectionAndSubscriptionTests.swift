@@ -1415,4 +1415,47 @@ struct ReconnectionAndSubscriptionTests {
     try await waitUntil { harness3.tasks.count == 2 }
     #expect(client3.shouldUseTLS == true)
   }
+
+  @Test func initialCapabilityTokenFailureAllowsRetryFromErrorListener() async throws {
+    let harness = FakeSocketHarness()
+    let callCount = AtomicCounter()
+    let options = SockudoClient.Options(
+      cluster: "local",
+      protocolVersion: 2,
+      forceTLS: false,
+      enabledTransports: [.ws],
+      wsHost: "127.0.0.1",
+      wsPort: 6001,
+      capabilityToken: .init(provider: { completion in
+        let attempt = callCount.next()
+        if attempt == 1 {
+          completion(.failure(URLError(.timedOut)))
+        } else {
+          completion(.success("token-\(attempt)"))
+        }
+      })
+    )
+    let client = try SockudoClient("app-key", options: options, urlSession: nil) {
+      [weak harness] _, didClose in
+      let task = FakeWebSocketTask(onClose: didClose)
+      harness?.tasks.append(task)
+      return task
+    }
+    defer { client.disconnect() }
+
+    var stateDuringError: ConnectionState?
+    var retried = false
+    client.bind("error") { _, _ in
+      guard !retried else { return }
+      retried = true
+      stateDuringError = client.connectionState
+      client.connect()
+    }
+
+    client.connect()
+    try await waitUntil(timeout: 2) { harness.tasks.count == 1 }
+    #expect(stateDuringError == .failed)
+    #expect(client.connectionState == .connecting)
+    #expect(client.config.capabilityToken == "token-2")
+  }
 }
