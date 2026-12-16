@@ -1,8 +1,10 @@
 # Changelog
 
-## Unreleased
+## 2.3.3 - 2026-12-16
 
 - Replaced scattered mutable lifecycle flags in `SockudoChannel` and `SockudoClient` with internal `sealed interface` state machines (`SubscriptionState`, `TransportState`, `ProtocolErrorResolution`), eliminating torn cross-thread state reads and closing races where legacy channel-less `4009`/`4300` errors aborted channels still awaiting HTTP authorization, stale initial `authTokenProvider` fetches opened duplicate sockets after `disconnect()` + `connect()`, or stale in-place token refreshes / user sign-in completions acted on a replacement session.
+- Treated `withTimeout` cancellation of `authTokenProvider` and channel authorization as recoverable failures: a timed-out initial token fetch now transitions to `FAILED` and allows `connect()` retry without `disconnect()`, and a timed-out channel authorization emits an auth failure so the channel can resubscribe.
+- Allowed proactive token refreshes scheduled before `connection_established` to survive the handshake socket-ID assignment, so a slow handshake no longer drops the refresh.
 
 ## 2.3.2 - 2026-12-15
 
