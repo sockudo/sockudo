@@ -875,7 +875,7 @@ jobs:
 
   client-swift:
     name: Gate SockudoSwift
-    runs-on: macos-26
+    runs-on: macos-15
     if: >-
       ${{
         (github.event_name == 'workflow_dispatch' && (inputs.package == 'all' || inputs.package == 'client-swift')) ||
@@ -889,8 +889,26 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v7
 
-      - name: Install SwiftLint
-        run: brew install swiftlint
+      # macos-15 defaults to Xcode 16.4 (Swift 6.1); SockudoSwift needs Swift
+      # 6.2+ from the newest installed Xcode 26+ toolchain.
+      - name: Select Xcode 26+ toolchain
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          candidates=()
+          for app in /Applications/Xcode_2[6-9]*.app; do
+            [ -d "$app" ] && candidates+=("$app")
+          done
+          if [ "${#candidates[@]}" -eq 0 ]; then
+            echo "no Xcode 26+ toolchain on this image" >&2
+            exit 1
+          fi
+          selected="$(printf '%s\n' "${candidates[@]}" | sort -V | tail -n 1)"
+          sudo xcode-select -s "$selected"
+          swift --version
+
+      - name: Ensure SwiftLint
+        run: command -v swiftlint >/dev/null || brew install swiftlint
 
       - name: Verify package
         run: |
@@ -921,8 +939,8 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v7
 
-      - name: Install SwiftLint
-        run: brew install swiftlint
+      - name: Ensure SwiftLint
+        run: command -v swiftlint >/dev/null || brew install swiftlint
 
       - name: Verify package
         run: |

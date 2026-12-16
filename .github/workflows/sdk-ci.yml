@@ -276,10 +276,6 @@ jobs:
           - name: Sockudo.Client
             kind: client
             root: client-sdks/sockudo-dotnet
-            os: macos-15
-          - name: Sockudo.Client
-            kind: client
-            root: client-sdks/sockudo-dotnet
             os: windows-2025
           - name: SockudoServer and PusherServer
             kind: server
@@ -288,12 +284,8 @@ jobs:
           - name: SockudoServer and PusherServer
             kind: server
             root: server-sdks/sockudo-http-dotnet
-            os: macos-15
-          - name: SockudoServer and PusherServer
-            kind: server
-            root: server-sdks/sockudo-http-dotnet
             os: windows-2025
-    steps:
+    steps: &dotnet-steps
       - name: Checkout
         uses: actions/checkout@v7
 
@@ -340,6 +332,80 @@ jobs:
           dotnet pack SockudoServer/SockudoServer.csproj --configuration Release --no-build --output artifacts
           dotnet pack PusherServer/PusherServer.csproj --configuration Release --no-build --output artifacts
 
+  # macOS runners are the scarcest GitHub-hosted pool (5 concurrent macOS jobs
+  # per org, arm64 capacity constraints). Only spend a macOS runner when Swift or
+  # .NET SDK files (or this workflow) changed; always run on workflow_dispatch
+  # and fail open if a push diff cannot be resolved.
+  macos-changes:
+    name: macOS SDKs / Detect Changes
+    runs-on: ubuntu-24.04
+    outputs:
+      swift: ${{ steps.detect.outputs.swift }}
+      dotnet: ${{ steps.detect.outputs.dotnet }}
+    steps:
+      - name: Detect Swift and .NET SDK changes
+        id: detect
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          BEFORE_SHA: ${{ github.event.before }}
+          HEAD_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          fail_open() {
+            echo "swift=true" >> "$GITHUB_OUTPUT"
+            echo "dotnet=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          }
+          if [ "${EVENT_NAME}" = "pull_request" ]; then
+            items="$(gh api --paginate --slurp "repos/${REPO}/pulls/${PR_NUMBER}/files" | jq -c '[add[]? | {f: .filename, p: .previous_filename}]')" || fail_open
+            if [ "$(jq 'length' <<< "$items")" -ge 3000 ]; then
+              fail_open
+            fi
+          elif [ "${EVENT_NAME}" = "push" ]; then
+            if [ -z "${BEFORE_SHA}" ] || [ "${BEFORE_SHA}" = "0000000000000000000000000000000000000000" ]; then
+              fail_open
+            fi
+            items="$(gh api "repos/${REPO}/compare/${BEFORE_SHA}...${HEAD_SHA}" | jq -c '[(.files // [])[] | {f: .filename, p: .previous_filename}]')" || fail_open
+            if [ "$(jq 'length' <<< "$items")" -ge 300 ]; then
+              fail_open
+            fi
+          else
+            fail_open
+          fi
+          files="$(jq -r '.[] | .f, (.p // empty)' <<< "$items")"
+          if grep -Eq '^(client-sdks/sockudo-swift/|server-sdks/sockudo-http-swift/|tests/ai-conformance/fixtures/forward-compat/|\.github/workflows/sdk-ci\.yml$)' <<< "$files"; then
+            echo "swift=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "swift=false" >> "$GITHUB_OUTPUT"
+          fi
+          if grep -Eq '^(client-sdks/sockudo-dotnet/|server-sdks/sockudo-http-dotnet/|tests/ai-conformance/fixtures/forward-compat/|\.github/workflows/sdk-ci\.yml$)' <<< "$files"; then
+            echo "dotnet=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "dotnet=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  dotnet-sdks-macos:
+    name: .NET SDKs / macOS
+    needs: macos-changes
+    if: github.event_name != 'pull_request' && needs.macos-changes.outputs.dotnet == 'true'
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Sockudo.Client
+            kind: client
+            root: client-sdks/sockudo-dotnet
+            os: macos-15
+          - name: SockudoServer and PusherServer
+            kind: server
+            root: server-sdks/sockudo-http-dotnet
+            os: macos-15
+    steps: *dotnet-steps
+
   jvm-sdks:
     name: JVM SDKs / ${{ matrix.name }}
     runs-on: ubuntu-24.04
@@ -374,33 +440,66 @@ jobs:
         working-directory: ${{ matrix.path }}
         run: ../../scripts/retry-gradle-transient-downloads.sh ${{ matrix.command }}
 
+  # Run both Swift packages sequentially in a single macos-15 job (off the
+  # capacity-constrained macos-26 pool) so Swift PRs consume 1 macOS slot
+  # instead of 4 while keeping full Apple-platform build, tests, and SwiftLint.
   swift-sdks:
-    name: Swift SDKs / ${{ matrix.name }}
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - name: SockudoSwift
-            path: client-sdks/sockudo-swift
-            os: macos-26
-          - name: Sockudo HTTP Swift
-            path: server-sdks/sockudo-http-swift
-            os: macos-15
+    name: Swift SDKs
+    needs: macos-changes
+    if: needs.macos-changes.outputs.swift == 'true'
+    runs-on: macos-15
     steps:
       - name: Checkout
         uses: actions/checkout@v7
 
-      - name: Install SwiftLint
-        run: brew install swiftlint
+      # macos-15 defaults to Xcode 16.4 (Swift 6.1); SockudoSwift needs Swift
+      # 6.2+ from the newest installed Xcode 26+ toolchain.
+      - name: Select Xcode 26+ toolchain
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          candidates=()
+          for app in /Applications/Xcode_2[6-9]*.app; do
+            [ -d "$app" ] && candidates+=("$app")
+          done
+          if [ "${#candidates[@]}" -eq 0 ]; then
+            echo "no Xcode 26+ toolchain on this image" >&2
+            exit 1
+          fi
+          selected="$(printf '%s\n' "${candidates[@]}" | sort -V | tail -n 1)"
+          sudo xcode-select -s "$selected"
+          swift --version
 
-      - name: Verify Swift package
-        working-directory: ${{ matrix.path }}
+      - name: Ensure SwiftLint
+        run: command -v swiftlint >/dev/null || brew install swiftlint
+
+      - name: Cache SwiftPM builds
+        uses: actions/cache@v6
+        with:
+          path: |
+            client-sdks/sockudo-swift/.build
+            server-sdks/sockudo-http-swift/.build
+          key: ${{ runner.os }}-${{ runner.arch }}-swift-${{ hashFiles('client-sdks/sockudo-swift/Package.resolved', 'client-sdks/sockudo-swift/Package.swift', 'server-sdks/sockudo-http-swift/Package.resolved', 'server-sdks/sockudo-http-swift/Package.swift') }}
+          restore-keys: |
+            ${{ runner.os }}-${{ runner.arch }}-swift-
+
+      - name: Verify SockudoSwift
+        working-directory: client-sdks/sockudo-swift
         run: |
           swift package resolve
           swift build
           swift test
-          swift package dump-package > /tmp/package.json
+          swift package dump-package > /tmp/package-client.json
+          swiftlint lint --lenient Sources
+          swiftlint lint --lenient Tests
+
+      - name: Verify Sockudo HTTP Swift
+        working-directory: server-sdks/sockudo-http-swift
+        run: |
+          swift package resolve
+          swift build
+          swift test
+          swift package dump-package > /tmp/package-server.json
           swiftlint lint --lenient Sources
           swiftlint lint --lenient Tests
 
