@@ -113,7 +113,13 @@ impl ConnectionHandler {
                     );
                     let ping_message = PusherMessage::ping();
                     ws.send_message(&ping_message).inspect(|()| {
-                        let _ = ws.send_frame(Message::Ping(Bytes::new()));
+                        if let Err(e) = ws.send_frame(Message::Ping(Bytes::new())) {
+                            warn!(
+                                socket_id = %socket_id_clone,
+                                error = %e,
+                                "native ping send failed"
+                            );
+                        }
                     })
                 };
 
