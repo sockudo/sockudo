@@ -3,7 +3,6 @@ use super::document::{DocumentBackend, StoredDocument};
 use super::helpers::*;
 use crate::storage::PushStorageResult;
 use async_trait::async_trait;
-use surrealdb_types::SurrealValue;
 
 #[cfg(feature = "surrealdb")]
 #[derive(Clone)]
