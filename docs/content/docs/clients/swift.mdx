@@ -551,15 +551,21 @@ let client = try SockudoClient(
         cluster: "local",
         maxReconnectAttempts: 10,
         maxReconnectGapInSeconds: 60,
-        reconnectJitter: 0.5
+        reconnectJitter: 0.5,
+        retryJitterMs: 250
     )
 )
 ```
 
 Jitter is off by default. Set `reconnectJitter` (0 to 1) to randomize each
-delay by that fraction so clients dropped by one event do not retry in
-lockstep. Close codes `4200`–`4299` and the TLS-upgrade code `4000` reconnect
-immediately; codes `4001`–`4099` are refused and are not retried.
+backoff delay by that fraction, and `retryJitterMs` (milliseconds, default `0`)
+to spread immediate `4200`–`4299` reconnects so clients dropped by one event do
+not retry in lockstep. Close codes `4200`–`4299` and the TLS-upgrade code `4000`
+reconnect immediately; codes `4001`–`4099` are refused and are not retried.
+Reachability monitoring starts on `connect()`, resets the attempt counter when
+connectivity returns, and resumes connections whose retry budget was exhausted
+while offline (without overriding explicit `disconnect()` or server-refused
+closes).
 
 <Callout type="tip" title="Tune reconnects for background apps">
 Apply an app-specific reconnect limit for backgrounded mobile processes, and

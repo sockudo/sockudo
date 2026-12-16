@@ -1201,4 +1201,218 @@ struct ReconnectionAndSubscriptionTests {
     }
     #expect(authFrames.count == 1)
   }
+
+  @Test func connectStartsReachabilityBeforeHandshakeAndSkipsOnEmptyTransports() async throws {
+    let harness = FakeSocketHarness()
+    let client = try harness.makeClient()
+    defer { client.disconnect() }
+
+    #expect(client.isReachabilityMonitoringStarted == false)
+    client.connect()
+    #expect(client.isReachabilityMonitoringStarted == true)
+
+    let badOptions = SockudoClient.Options(
+      cluster: "local",
+      enabledTransports: []
+    )
+    let failedClient = try SockudoClient("app-key", options: badOptions, urlSession: nil) {
+      _, didClose in FakeWebSocketTask(onClose: didClose)
+    }
+    failedClient.connect()
+    #expect(failedClient.connectionState == .failed)
+    #expect(failedClient.isReachabilityMonitoringStarted == false)
+  }
+
+  @Test func onlineResetsAttemptsAndResumesExhaustedBudgetButNotRefusedOrManual() async throws {
+    // 1. Exhausted retry budget resumes via connect() on online.
+    let harness = FakeSocketHarness()
+    let client = try harness.makeClient(maxReconnectAttempts: 1)
+    defer { client.disconnect() }
+
+    client.connect()
+    let socket1 = try #require(harness.latestTask)
+    socket1.deliverText(connectionEstablishedFrame(socketID: "socket-1"))
+    try await waitUntil { client.socketID == "socket-1" }
+
+    client.reconnectAttempts = 1
+    client.scheduleRetry(after: 0)
+    #expect(client.connectionState == .disconnected)
+
+    client.handleReachabilityChange(isOnline: true)
+    try await waitUntil { harness.tasks.count == 2 }
+    #expect(client.connectionState == .connecting)
+
+    // 2. While reconnecting with high attempt count, online resets attempts and retries immediately.
+    client.reconnectAttempts = 5
+    client.scheduleRetry(after: 60)
+    client.handleReachabilityChange(isOnline: true)
+    try await waitUntil { harness.tasks.count == 3 }
+    #expect(client.reconnectAttempts <= 1)
+
+    // 3. Refused (4009) must NOT auto-reconnect on online.
+    let socket3 = harness.tasks[2]
+    socket3.triggerDidClose(code: .init(rawValue: 4009)!, reason: "Unauthorized")
+    try await waitUntil { client.connectionState == .disconnected }
+    client.handleReachabilityChange(isOnline: true)
+    try await Task.sleep(nanoseconds: 50_000_000)
+    #expect(client.connectionState == .disconnected)
+    #expect(harness.tasks.count == 3)
+
+    // 4. Manual disconnect must NOT auto-reconnect on online.
+    client.connect()
+    try await waitUntil { harness.tasks.count == 4 }
+    client.disconnect()
+    client.handleReachabilityChange(isOnline: true)
+    try await Task.sleep(nanoseconds: 50_000_000)
+    #expect(client.connectionState == .disconnected)
+    #expect(harness.tasks.count == 4)
+  }
+
+  @Test func openWebSocketThrowResetsTransportAndDoesNotRearmUnavailableTimer() async throws {
+    let harness = FakeSocketHarness()
+    // URLComponents rejects a non-empty path without a leading "/", causing socketURL to throw.
+    let options = SockudoClient.Options(
+      cluster: "local",
+      protocolVersion: 2,
+      forceTLS: false,
+      enabledTransports: [.ws],
+      wsHost: "127.0.0.1",
+      wsPort: 6001,
+      wsPath: "invalid-no-leading-slash",
+      unavailableTimeout: 0.03
+    )
+    let client = try SockudoClient("app-key", options: options, urlSession: nil) {
+      [weak harness] _, didClose in
+      let task = FakeWebSocketTask(onClose: didClose)
+      harness?.tasks.append(task)
+      return task
+    }
+    defer { client.disconnect() }
+
+    var sawUnavailable = false
+    client.bind("unavailable") { _, _ in sawUnavailable = true }
+
+    client.connect()
+    #expect(client.connectionState == .failed)
+    try await Task.sleep(nanoseconds: 80_000_000)
+
+    #expect(sawUnavailable == false)
+    #expect(client.connectionState == .failed)
+    #expect(harness.tasks.isEmpty)
+  }
+
+  @Test func capabilityTokenFailureDuringReconnectRetriesInsteadOfFailing() async throws {
+    let harness = FakeSocketHarness()
+    let callCount = AtomicCounter()
+    let options = SockudoClient.Options(
+      cluster: "local",
+      protocolVersion: 2,
+      forceTLS: false,
+      enabledTransports: [.ws],
+      wsHost: "127.0.0.1",
+      wsPort: 6001,
+      capabilityToken: .init(provider: { completion in
+        let attempt = callCount.next()
+        if attempt == 2 {
+          completion(.failure(URLError(.notConnectedToInternet)))
+        } else {
+          completion(.success("token-\(attempt)"))
+        }
+      }),
+      maxReconnectAttempts: 5
+    )
+    let client = try SockudoClient("app-key", options: options, urlSession: nil) {
+      [weak harness] _, didClose in
+      let task = FakeWebSocketTask(onClose: didClose)
+      harness?.tasks.append(task)
+      return task
+    }
+    defer { client.disconnect() }
+
+    // Initial connect succeeds with token-1.
+    client.connect()
+    try await waitUntil { harness.tasks.count == 1 }
+    let socket1 = harness.tasks[0]
+    socket1.deliverText(connectionEstablishedFrame(socketID: "socket-1"))
+    try await waitUntil { client.connectionState == .connected }
+
+    // Socket drops (4200 -> 0s retry). Attempt 2 token fetch fails; must retry instead of .failed.
+    socket1.triggerDidClose(code: .init(rawValue: 4200)!, reason: nil)
+    try await waitUntil(timeout: 3) { harness.tasks.count == 2 }
+    #expect(client.connectionState != .failed)
+    #expect(client.config.capabilityToken == "token-3")
+  }
+
+  @Test func retryJitterMsBoundsImmediateRetryDelayAndClampsNegative() throws {
+    let jittered = try SockudoClient(
+      "app-key",
+      options: .init(cluster: "local", retryJitterMs: 250)
+    )
+    var sawNonZero = false
+    for _ in 0..<100 {
+      let delay = jittered.reconnectDelay(for: .retry)
+      #expect(delay >= 0)
+      #expect(delay <= 0.25)
+      if delay > 0 { sawNonZero = true }
+    }
+    #expect(sawNonZero == true)
+    #expect(jittered.reconnectDelay(for: .tlsOnly) == 0)
+
+    let negative = try SockudoClient(
+      "app-key",
+      options: .init(cluster: "local", retryJitterMs: -100)
+    )
+    #expect(negative.reconnectDelay(for: .retry) == 0)
+  }
+
+  @Test func errorFrame4000PlusWhileConnectingAppliesCloseAction() async throws {
+    // 1. Fatal 4009 error frame before connection_established tears down and refuses retry.
+    let harness1 = FakeSocketHarness()
+    let client1 = try harness1.makeClient()
+    defer { client1.disconnect() }
+
+    client1.connect()
+    let socket1 = try #require(harness1.latestTask)
+    socket1.deliverText(protocolErrorFrame(code: 4009, message: "Connection is unauthorized"))
+    try await waitUntil { client1.connectionState == .disconnected }
+    try await Task.sleep(nanoseconds: 50_000_000)
+    #expect(socket1.cancelCount == 1)
+    #expect(harness1.tasks.count == 1)
+
+    // 2. 4200 error frame while .connecting (even during .reconnecting) triggers immediate retry.
+    let harness2 = FakeSocketHarness()
+    let client2 = try harness2.makeClient()
+    defer { client2.disconnect() }
+
+    client2.connect()
+    let first = try #require(harness2.latestTask)
+    first.deliverText(#"{"event":"sockudo:error","data":{"code":"4200","message":"Try again"}}"#)
+    try await waitUntil { harness2.tasks.count == 2 }
+    #expect(first.cancelCount == 1)
+
+    // 3. 4000 error frame while .connecting switches to TLS and retries.
+    let harness3 = FakeSocketHarness()
+    let options3 = SockudoClient.Options(
+      cluster: "local",
+      protocolVersion: 2,
+      forceTLS: false,
+      wsHost: "127.0.0.1",
+      wsPort: 6001,
+      wssPort: 6001
+    )
+    let client3 = try SockudoClient("app-key", options: options3, urlSession: nil) {
+      [weak harness3] _, didClose in
+      let task = FakeWebSocketTask(onClose: didClose)
+      harness3?.tasks.append(task)
+      return task
+    }
+    defer { client3.disconnect() }
+
+    client3.connect()
+    #expect(client3.shouldUseTLS == false)
+    let wsSocket = try #require(harness3.latestTask)
+    wsSocket.deliverText(protocolErrorFrame(code: 4000, message: "SSL only"))
+    try await waitUntil { harness3.tasks.count == 2 }
+    #expect(client3.shouldUseTLS == true)
+  }
 }

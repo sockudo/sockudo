@@ -39,6 +39,8 @@ import Network
     public var maxReconnectGapInSeconds: Double = 120
     /// Fraction of the reconnect delay to randomize, 0 (off) to 1 (full jitter).
     public var reconnectJitter: Double = 0
+    /// Maximum random delay in milliseconds added to immediate 4200–4299 retries (0 = immediate).
+    public var retryJitterMs: Int = 0
 
     public init(
       cluster: String,
@@ -75,7 +77,8 @@ import Network
       appendRollupWindow: Int? = nil,
       maxReconnectAttempts: Int? = 6,
       maxReconnectGapInSeconds: Double = 120,
-      reconnectJitter: Double = 0
+      reconnectJitter: Double = 0,
+      retryJitterMs: Int = 0
     ) {
       self.cluster = cluster
       self.protocolVersion = protocolVersion
@@ -112,6 +115,7 @@ import Network
       self.maxReconnectAttempts = maxReconnectAttempts
       self.maxReconnectGapInSeconds = maxReconnectGapInSeconds
       self.reconnectJitter = reconnectJitter
+      self.retryJitterMs = retryJitterMs
     }
   }
 
@@ -156,9 +160,12 @@ import Network
   private var currentTransport: Transport?
   private var attemptedFallback = false
   private var manuallyDisconnected = false
+  private var retryBudgetExhausted = false
   private var initialCapabilityTokenUsed = false
   var reconnectAttempts = 0
   private var cachedDeltaStats: DeltaStats?
+
+  var isReachabilityMonitoringStarted: Bool { reachability.hasStarted }
 
   public convenience init(_ key: String, options: Options, urlSession: URLSession? = nil) throws {
     try self.init(key, options: options, urlSession: urlSession, webSocketFactory: nil)
@@ -222,17 +229,7 @@ import Network
 
     reachability.stateDidChange = { [weak self] isOnline in
       Task { @SockudoActor in
-        guard let self else { return }
-        if isOnline {
-          if self.connectionState == .connecting
-            || self.connectionState == .reconnecting
-            || self.connectionState == .unavailable
-          {
-            self.scheduleRetry(after: 0)
-          }
-        } else if self.transport.session != nil {
-          self.sendPing()
-        }
+        self?.handleReachabilityChange(isOnline: isOnline)
       }
     }
 
@@ -401,6 +398,22 @@ import Network
     }
   }
 
+  func handleReachabilityChange(isOnline: Bool) {
+    if isOnline {
+      if connectionState == .disconnected, retryBudgetExhausted, manuallyDisconnected == false {
+        connect()
+      } else if connectionState == .connecting
+        || connectionState == .reconnecting
+        || connectionState == .unavailable
+      {
+        reconnectAttempts = 0
+        scheduleRetry(after: 0)
+      }
+    } else if transport.session != nil {
+      sendPing()
+    }
+  }
+
   public func connect() {
     guard transport.isIdle, connectionState != .connecting else { return }
     retryTimer.cancel()
@@ -411,16 +424,19 @@ import Network
       return
     }
     manuallyDisconnected = false
+    retryBudgetExhausted = false
     attemptedFallback = false
     reconnectAttempts = 0
     updateState(.connecting)
     guard manuallyDisconnected == false, transport.isIdle else { return }
-    openWebSocketAfterInitialAuth(using: transports[0])
+    reachability.start()
     setUnavailableTimer()
+    openWebSocketAfterInitialAuth(using: transports[0])
   }
 
   public func disconnect() {
     manuallyDisconnected = true
+    retryBudgetExhausted = false
     reconnectAttempts = 0
     invalidateTimers()
     teardownTransport(closeCode: .normalClosure)
@@ -445,7 +461,10 @@ import Network
     cancelledPendingChannels.removeAll()
   }
 
-  private func openWebSocketAfterInitialAuth(using preferredTransport: Transport) {
+  private func openWebSocketAfterInitialAuth(
+    using preferredTransport: Transport,
+    isReconnect: Bool = false
+  ) {
     guard config.protocolVersion == 2 else {
       openWebSocket(using: preferredTransport)
       return
@@ -477,8 +496,13 @@ import Network
         case .failure(let error):
           self.transport = .idle
           self.clearUnavailableTimer()
-          self.updateState(.failed)
           self.dispatcher.emit("error", data: error)
+          guard self.manuallyDisconnected == false, self.transport.isIdle else { return }
+          if isReconnect {
+            self.scheduleRetry(after: self.reconnectDelay(for: .backoff))
+          } else {
+            self.updateState(.failed)
+          }
         }
       }
     }
@@ -588,6 +612,8 @@ import Network
         )
       }
     } catch {
+      transport = .idle
+      clearUnavailableTimer()
       updateState(.failed)
       dispatcher.emit("error", data: error)
     }
@@ -735,6 +761,18 @@ import Network
           let resolution = resolveChannelProtocolError(channelName: event.channel, data: event.data)
           let session = transport.session
           dispatcher.emit("error", data: event.data)
+          // Check transport (not connectionState): during reconnect the state is .reconnecting.
+          if case .connecting(let current) = transport,
+            current === session,
+            let payload = event.data as? [String: Any],
+            let code = wireInt64(payload["code"]).flatMap(Int.init(exactly:)),
+            code >= 4000,
+            let action = closeAction(forCode: code)
+          {
+            teardownTransport()
+            applyCloseAction(action)
+            return
+          }
           switch resolution {
           case .none:
             break
@@ -960,8 +998,15 @@ import Network
 
   private func handleSocketClosed(code: URLSessionWebSocketTask.CloseCode, reason: String?) {
     teardownTransport(closeCode: code)
+    applyCloseAction(closeAction(for: code))
 
-    let action = closeAction(for: code)
+    if let reason, reason.isEmpty == false {
+      dispatcher.emit("error", data: SockudoError.connectionUnavailable)
+      Logger.warn("Socket closed", code.rawValue, reason)
+    }
+  }
+
+  private func applyCloseAction(_ action: CloseAction?) {
     switch action {
     case .tlsOnly:
       config.useTLS = true
@@ -971,21 +1016,21 @@ import Network
     case .retry:
       scheduleRetry(after: reconnectDelay(for: action))
     case .refused:
+      retryBudgetExhausted = false
       updateState(.disconnected)
     case .none:
       if manuallyDisconnected == false {
         scheduleRetry(after: reconnectDelay(for: nil))
       }
     }
-
-    if let reason, reason.isEmpty == false {
-      dispatcher.emit("error", data: SockudoError.connectionUnavailable)
-      Logger.warn("Socket closed", code.rawValue, reason)
-    }
   }
 
   func reconnectDelay(for action: CloseAction?) -> TimeInterval {
-    if action == .retry { return 0 }  // close codes 4200-4299: reconnect immediately
+    if action == .retry {
+      // close codes 4200-4299: reconnect immediately (with optional bounded jitter)
+      let jitter = config.retryJitterMs
+      return jitter > 0 ? TimeInterval(Int.random(in: 0...jitter)) / 1000 : 0
+    }
     if action == .tlsOnly { return 0 }  // TLS upgrade: reconnect immediately
     let interval = Double(reconnectAttempts * reconnectAttempts)
     let delay = min(interval, config.maxReconnectGapInSeconds)
@@ -996,7 +1041,10 @@ import Network
   }
 
   private func closeAction(for code: URLSessionWebSocketTask.CloseCode) -> CloseAction? {
-    let value = Int(code.rawValue)
+    closeAction(forCode: Int(code.rawValue))
+  }
+
+  private func closeAction(forCode value: Int) -> CloseAction? {
     if value < 4000 {
       if (1002...1004).contains(value) { return .backoff }
       return nil
@@ -1102,6 +1150,7 @@ import Network
   func scheduleRetry(after seconds: TimeInterval) {
     guard manuallyDisconnected == false else { return }
     if let max = config.maxReconnectAttempts, reconnectAttempts >= max {
+      retryBudgetExhausted = true
       teardownTransport()
       updateState(.disconnected)
       return
@@ -1113,16 +1162,16 @@ import Network
       self.updateState(.reconnecting)
       guard self.manuallyDisconnected == false, self.transport.isIdle else { return }
       let transports = self.transportSequence()
+      self.setUnavailableTimer()
       if self.currentTransport == .ws, self.attemptedFallback == false,
         transports.contains(.wss)
       {
         self.attemptedFallback = true
-        self.openWebSocketAfterInitialAuth(using: .wss)
+        self.openWebSocketAfterInitialAuth(using: .wss, isReconnect: true)
       } else {
         self.attemptedFallback = false
-        self.openWebSocketAfterInitialAuth(using: transports.first ?? .wss)
+        self.openWebSocketAfterInitialAuth(using: transports.first ?? .wss, isReconnect: true)
       }
-      self.setUnavailableTimer()
     }
   }
 
@@ -1441,6 +1490,7 @@ extension SockudoClient {
     let maxReconnectAttempts: Int?
     let maxReconnectGapInSeconds: Double
     let reconnectJitter: Double
+    let retryJitterMs: Int
 
     init(options: Options) {
       cluster = options.cluster
@@ -1475,6 +1525,7 @@ extension SockudoClient {
       maxReconnectAttempts = options.maxReconnectAttempts
       maxReconnectGapInSeconds = options.maxReconnectGapInSeconds
       reconnectJitter = clampJitter(options.reconnectJitter)
+      retryJitterMs = max(0, options.retryJitterMs)
       channelAuthorizer =
         options.channelAuthorization.customHandler
         ?? Self.makeChannelAuthorizer(options.channelAuthorization)
@@ -2433,7 +2484,7 @@ enum CloseAction {
   // NWPathMonitor is single-use: once started (or cancelled in SockudoClient.deinit), it cannot be restarted.
   private let monitor = NWPathMonitor()
   private let queue = DispatchQueue(label: "sockudo.reachability")
-  private var hasStarted = false
+  private(set) var hasStarted = false
   private var lastIsOnline: Bool?
   var stateDidChange: (@Sendable (Bool) -> Void)?
 
