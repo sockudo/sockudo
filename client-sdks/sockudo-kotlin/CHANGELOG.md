@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Replaced scattered mutable lifecycle flags in `SockudoChannel` and `SockudoClient` with internal `sealed interface` state machines (`SubscriptionState`, `TransportState`, `ProtocolErrorResolution`), eliminating torn cross-thread state reads and closing races where legacy channel-less `4009`/`4300` errors aborted channels still awaiting HTTP authorization, stale initial `authTokenProvider` fetches opened duplicate sockets after `disconnect()` + `connect()`, or stale in-place token refreshes / user sign-in completions acted on a replacement session.
+
 ## 2.3.2 - 2026-12-15
 
 - Fixed wedged channel subscriptions after reconnects and server-side `4009` / `4300` subscription errors:

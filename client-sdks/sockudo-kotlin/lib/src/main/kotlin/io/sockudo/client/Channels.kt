@@ -2,11 +2,30 @@ package io.sockudo.client
 
 import com.iwebpp.crypto.TweetNaclFast
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.isActive
 import java.util.Base64
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
+
+internal sealed interface SubscriptionState {
+    data object Unsubscribed : SubscriptionState
+
+    data class Authorizing(
+        val attemptId: Long,
+        val socketId: String,
+        val job: Job,
+    ) : SubscriptionState
+
+    data class Subscribing(
+        val cancelled: Boolean = false,
+    ) : SubscriptionState
+
+    data object Subscribed : SubscriptionState
+}
 
 open class SockudoChannel internal constructor(
     val name: String,
@@ -19,14 +38,25 @@ open class SockudoChannel internal constructor(
         CopyOnWriteArrayList<Pair<EventBindingToken, SockudoChannelEventListener>>()
 
     @Volatile
-    var isSubscribed: Boolean = false
-        internal set
-    @Volatile
-    var subscriptionPending: Boolean = false
-        internal set
-    @Volatile
-    var subscriptionCancelled: Boolean = false
-        internal set
+    internal var subscriptionState: SubscriptionState = SubscriptionState.Unsubscribed
+        private set
+
+    val isSubscribed: Boolean
+        get() = subscriptionState is SubscriptionState.Subscribed
+
+    val subscriptionPending: Boolean
+        get() =
+            when (subscriptionState) {
+                is SubscriptionState.Authorizing, is SubscriptionState.Subscribing -> true
+                SubscriptionState.Unsubscribed, SubscriptionState.Subscribed -> false
+            }
+
+    val subscriptionCancelled: Boolean
+        get() = (subscriptionState as? SubscriptionState.Subscribing)?.cancelled == true
+
+    internal val subscribeSent: Boolean
+        get() = subscriptionState is SubscriptionState.Subscribing
+
     @Volatile
     var subscriptionCount: Int? = null
         internal set
@@ -40,10 +70,7 @@ open class SockudoChannel internal constructor(
     var attachSerial: Long? = null
         internal set
 
-    private var subscribeJob: Job? = null
-    private var subscriptionAttemptId: Long = 0L
-    internal var subscribeSent: Boolean = false
-        private set
+    private var nextSubscriptionAttemptId: Long = 0L
 
     fun on(eventName: String, callback: (Any?, EventMetadata?) -> Unit): EventBindingToken =
         dispatcher.bind(eventName, callback)
@@ -90,130 +117,107 @@ open class SockudoChannel internal constructor(
     protected open fun onAuthorized(auth: ChannelAuthorizationData): ChannelAuthorizationData = auth
 
     internal fun subscribeIfPossible() {
-        if (subscriptionPending && subscriptionCancelled) {
-            subscriptionCancelled = false
-        } else if (!subscriptionPending && !isSubscribed && client.connectionState == ConnectionState.CONNECTED) {
-            val attemptId = ++subscriptionAttemptId
-            subscriptionPending = true
-            subscriptionCancelled = false
-            subscribeSent = false
-            subscribeJob = client.launchSubscription {
-                try {
-                    subscribe(attemptId)
-                } finally {
-                    if (subscriptionAttemptId == attemptId) {
-                        subscribeJob = null
-                    }
+        when (val state = subscriptionState) {
+            is SubscriptionState.Subscribing -> {
+                if (state.cancelled) {
+                    subscriptionState = SubscriptionState.Subscribing(cancelled = false)
                 }
             }
+
+            SubscriptionState.Unsubscribed -> {
+                if (client.connectionState != ConnectionState.CONNECTED) {
+                    return
+                }
+                val targetSocketId = client.socketId?.takeIf { it.isNotBlank() } ?: return
+                val attemptId = ++nextSubscriptionAttemptId
+                val job =
+                    client.launchSubscription(start = CoroutineStart.LAZY) {
+                        subscribe(attemptId, targetSocketId)
+                    }
+                subscriptionState =
+                    SubscriptionState.Authorizing(
+                        attemptId = attemptId,
+                        socketId = targetSocketId,
+                        job = job,
+                    )
+                job.start()
+            }
+
+            is SubscriptionState.Authorizing, SubscriptionState.Subscribed -> Unit
         }
     }
 
-    internal fun cancelPendingSubscription() {
-        subscriptionAttemptId++
-        subscriptionCancelled = true
-        subscribeJob?.cancel()
-        subscribeJob = null
-        subscriptionPending = false
-        subscribeSent = false
+    internal fun cancelAuthorizingSubscription() {
+        val state = subscriptionState as? SubscriptionState.Authorizing ?: return
+        subscriptionState = SubscriptionState.Unsubscribed
+        state.job.cancel()
+    }
+
+    internal fun markSubscribingCancelled() {
+        if (subscriptionState is SubscriptionState.Subscribing) {
+            subscriptionState = SubscriptionState.Subscribing(cancelled = true)
+        }
     }
 
     internal fun completeCancelledSubscription() {
-        subscriptionAttemptId++
-        subscriptionPending = false
-        subscribeSent = false
-        subscriptionCancelled = false
+        subscriptionState = SubscriptionState.Unsubscribed
         unsubscribe()
     }
 
     internal fun markSubscriptionSucceededQuietly() {
-        subscriptionAttemptId++
-        subscriptionPending = false
-        subscribeSent = false
-        isSubscribed = true
+        val previous = subscriptionState
+        subscriptionState = SubscriptionState.Subscribed
+        if (previous is SubscriptionState.Authorizing) {
+            previous.job.cancel()
+        }
     }
 
     protected fun markSubscriptionSucceeded() {
         markSubscriptionSucceededQuietly()
     }
 
-    internal suspend fun subscribe(attemptId: Long = ++subscriptionAttemptId) {
-        if (subscriptionAttemptId != attemptId) {
-            return
-        }
-        if (isSubscribed) {
-            subscriptionPending = false
-            return
-        }
-        val targetSocketId = client.socketId?.takeIf { it.isNotBlank() } ?: run {
-            subscriptionPending = false
-            return
-        }
+    private fun isCurrentAuthorizingAttempt(attemptId: Long, targetSocketId: String): Boolean {
+        val current = subscriptionState as? SubscriptionState.Authorizing ?: return false
+        return current.attemptId == attemptId && current.socketId == targetSocketId
+    }
 
-        subscriptionPending = true
-        subscriptionCancelled = false
-        subscribeSent = false
+    private suspend fun subscribe(attemptId: Long, targetSocketId: String) {
+        if (!isCurrentAuthorizingAttempt(attemptId, targetSocketId)) {
+            return
+        }
 
         try {
             val auth = authorize(targetSocketId)
-            if (subscriptionAttemptId != attemptId) {
+            if (!isCurrentAuthorizingAttempt(attemptId, targetSocketId)) {
                 return
             }
             if (
                 client.connectionState != ConnectionState.CONNECTED ||
                 client.socketId != targetSocketId ||
-                client.channel(name) !== this ||
-                isSubscribed
+                client.channel(name) !== this
             ) {
-                subscriptionPending = false
-                return
-            }
-            if (subscriptionCancelled) {
-                subscriptionPending = false
-                subscriptionCancelled = false
-                client.removeChannelIfPresent(name, this)
+                subscriptionState = SubscriptionState.Unsubscribed
                 return
             }
 
             val committedAuth = onAuthorized(auth)
-            val payload = linkedMapOf<String, Any?>(
-                "auth" to committedAuth.auth,
-                "channel" to name,
-            )
-            committedAuth.channelData?.let { payload["channel_data"] = it }
-            if (eventsFilter != null || expressionFilter != null) {
-                payload["filter"] =
-                    linkedMapOf<String, Any?>().apply {
-                        eventsFilter?.let { put("events", it) }
-                        filter?.let { put("tags", JsonSupport.fromJsonElement(JsonSupport.toJsonElement(it))) }
-                        expressionFilter?.let { put("expression", it.subscriptionValue()) }
-                    }
-            } else {
-                filter?.let { payload["tags_filter"] = JsonSupport.fromJsonElement(JsonSupport.toJsonElement(it)) }
-            }
-            deltaSettings?.let { payload["delta"] = it.subscriptionValue() }
-            rewind?.let { payload["rewind"] = it.subscriptionValue() }
-            if (annotationSubscribe) {
-                payload["modes"] = listOf("SUBSCRIBE", "ANNOTATION_SUBSCRIBE")
-            }
-            subscribeSent = true
+            val payload = buildSubscribePayload(committedAuth)
+            subscriptionState = SubscriptionState.Subscribing(cancelled = false)
             val sent = client.sendEvent(client.p.event("subscribe"), payload, null)
-            if (!sent && subscriptionAttemptId == attemptId) {
-                subscriptionPending = false
-                subscribeSent = false
+            if (!sent && subscriptionState is SubscriptionState.Subscribing) {
+                subscriptionState = SubscriptionState.Unsubscribed
             }
-        } catch (error: CancellationException) {
-            if (subscriptionAttemptId == attemptId) {
-                subscriptionPending = false
-                subscribeSent = false
-            }
-            throw error
         } catch (error: Exception) {
-            if (subscriptionAttemptId != attemptId) {
+            if (error is CancellationException && !currentCoroutineContext().isActive) {
+                if (isCurrentAuthorizingAttempt(attemptId, targetSocketId)) {
+                    subscriptionState = SubscriptionState.Unsubscribed
+                }
+                throw error
+            }
+            if (!isCurrentAuthorizingAttempt(attemptId, targetSocketId)) {
                 return
             }
-            subscriptionPending = false
-            subscribeSent = false
+            subscriptionState = SubscriptionState.Unsubscribed
             if (client.socketId != targetSocketId || client.connectionState != ConnectionState.CONNECTED) {
                 return
             }
@@ -229,6 +233,30 @@ open class SockudoChannel internal constructor(
                 listener.onAuthenticationFailure(this, SockudoAuthError(message = message, cause = error))
             }
         }
+    }
+
+    private fun buildSubscribePayload(committedAuth: ChannelAuthorizationData): Map<String, Any?> {
+        val payload = linkedMapOf<String, Any?>(
+            "auth" to committedAuth.auth,
+            "channel" to name,
+        )
+        committedAuth.channelData?.let { payload["channel_data"] = it }
+        if (eventsFilter != null || expressionFilter != null) {
+            payload["filter"] =
+                linkedMapOf<String, Any?>().apply {
+                    eventsFilter?.let { put("events", it) }
+                    filter?.let { put("tags", JsonSupport.fromJsonElement(JsonSupport.toJsonElement(it))) }
+                    expressionFilter?.let { put("expression", it.subscriptionValue()) }
+                }
+        } else {
+            filter?.let { payload["tags_filter"] = JsonSupport.fromJsonElement(JsonSupport.toJsonElement(it)) }
+        }
+        deltaSettings?.let { payload["delta"] = it.subscriptionValue() }
+        rewind?.let { payload["rewind"] = it.subscriptionValue() }
+        if (annotationSubscribe) {
+            payload["modes"] = listOf("SUBSCRIBE", "ANNOTATION_SUBSCRIBE")
+        }
+        return payload
     }
 
     suspend fun channelHistory(params: ChannelHistoryParams = ChannelHistoryParams()): ChannelHistoryPage =
@@ -361,21 +389,25 @@ open class SockudoChannel internal constructor(
         )
 
     internal open fun unsubscribe() {
-        isSubscribed = false
-        subscribeSent = false
+        val previous = subscriptionState
+        subscriptionState = SubscriptionState.Unsubscribed
+        if (previous is SubscriptionState.Authorizing) {
+            previous.job.cancel()
+        }
         client.sendEvent(client.p.event("unsubscribe"), mapOf("channel" to name), null)
     }
 
     internal open fun disconnect() {
-        subscriptionAttemptId++
-        subscribeJob?.cancel()
-        subscribeJob = null
-        isSubscribed = false
-        subscriptionPending = false
-        subscribeSent = false
-        if (subscriptionCancelled) {
-            subscriptionCancelled = false
-            client.removeChannelIfPresent(name, this)
+        val previous = subscriptionState
+        subscriptionState = SubscriptionState.Unsubscribed
+        when (previous) {
+            is SubscriptionState.Authorizing -> previous.job.cancel()
+            is SubscriptionState.Subscribing -> {
+                if (previous.cancelled) {
+                    client.removeChannelIfPresent(name, this)
+                }
+            }
+            SubscriptionState.Unsubscribed, SubscriptionState.Subscribed -> Unit
         }
     }
 
@@ -383,14 +415,9 @@ open class SockudoChannel internal constructor(
         error: SockudoError,
         isAuthFailure: Boolean,
     ): (() -> Unit)? {
-        if (!subscriptionPending) {
-            return null
-        }
-        subscriptionAttemptId++
-        subscriptionPending = false
-        subscribeSent = false
-        if (subscriptionCancelled || client.channel(name) !== this) {
-            subscriptionCancelled = false
+        val state = subscriptionState as? SubscriptionState.Subscribing ?: return null
+        subscriptionState = SubscriptionState.Unsubscribed
+        if (state.cancelled || client.channel(name) !== this) {
             client.removeChannelIfPresent(name, this)
             return null
         }
@@ -419,8 +446,9 @@ open class SockudoChannel internal constructor(
         val p = client.p
         when {
             event.event == p.internal_("subscription_succeeded") -> {
+                val wasCancelled = subscriptionCancelled
                 markSubscriptionSucceeded()
-                if (subscriptionCancelled) {
+                if (wasCancelled) {
                     client.unsubscribe(name)
                 } else {
                     attachSerial = parseAttachSerial(event.data)
@@ -607,8 +635,9 @@ class PresenceChannel internal constructor(
         val p = client.p
         when {
             event.event == p.internal_("subscription_succeeded") -> {
+                val wasCancelled = subscriptionCancelled
                 markSubscriptionSucceeded()
-                if (subscriptionCancelled) {
+                if (wasCancelled) {
                     client.unsubscribe(name)
                 } else {
                     val payload = event.data as? Map<String, Any?> ?: emptyMap()
