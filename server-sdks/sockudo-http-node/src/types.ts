@@ -1,3 +1,5 @@
+import type { Dispatcher } from "undici-types";
+
 export interface BaseOptions {
   appId: string | number;
   key: string;
@@ -6,7 +8,7 @@ export interface BaseOptions {
   useTLS?: boolean;
   encrypted?: boolean;
   timeout?: number;
-  dispatcher?: RequestInit["dispatcher"];
+  dispatcher?: Dispatcher;
   encryptionMasterKey?: string;
   encryptionMasterKeyBase64?: string;
   autoIdempotencyKey?: boolean;

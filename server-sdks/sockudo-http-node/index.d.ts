@@ -1,3 +1,5 @@
+import { Dispatcher, Response } from "undici-types";
+
 export = Sockudo;
 
 declare class Sockudo {
@@ -164,7 +166,7 @@ declare namespace Sockudo {
     useTLS?: boolean;
     encrypted?: boolean;
     timeout?: number;
-    dispatcher?: RequestInit["dispatcher"];
+    dispatcher?: Dispatcher;
     encryptionMasterKeyBase64?: string;
     autoIdempotencyKey?: boolean;
   }
