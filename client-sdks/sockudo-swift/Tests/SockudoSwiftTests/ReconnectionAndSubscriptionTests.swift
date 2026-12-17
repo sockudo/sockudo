@@ -47,6 +47,12 @@ private final class FakeWebSocketTask: WebSocketTaskProtocol, @unchecked Sendabl
     return _resumeCount
   }
 
+  var pendingPingCount: Int {
+    lock.lock()
+    defer { lock.unlock() }
+    return _pendingPings.count
+  }
+
   func resume() {
     lock.lock()
     _resumeCount += 1
@@ -190,6 +196,7 @@ private final class FakeWebSocketTask: WebSocketTaskProtocol, @unchecked Sendabl
 @SockudoActor
 private final class FakeSocketHarness {
   var tasks: [FakeWebSocketTask] = []
+  var onTaskCreated: ((Int, FakeWebSocketTask) -> Void)?
 
   var latestTask: FakeWebSocketTask? { tasks.last }
 
@@ -217,7 +224,11 @@ private final class FakeSocketHarness {
     return try SockudoClient("app-key", options: options, urlSession: nil) {
       [weak self] _, didClose in
       let task = FakeWebSocketTask(onClose: didClose)
-      self?.tasks.append(task)
+      if let self {
+        let index = self.tasks.count
+        self.tasks.append(task)
+        self.onTaskCreated?(index, task)
+      }
       return task
     }
   }
@@ -445,8 +456,8 @@ struct ReconnectionAndSubscriptionTests {
     socket1.deliverText(connectionEstablishedFrame(socketID: "socket-1"))
     try await waitUntil { client.socketID == "socket-1" }
 
-    // Wait for activity timer to fire sendPing on socket1.
-    try await Task.sleep(nanoseconds: 40_000_000)
+    // Wait explicitly for the activity timer to send a ping on socket1.
+    try await waitUntil(timeout: 2) { socket1.pendingPingCount == 1 }
 
     // Trigger reconnect to socket2.
     client.scheduleRetry(after: 0)
@@ -923,7 +934,14 @@ struct ReconnectionAndSubscriptionTests {
 
   @Test func hungConnectTimesOutCancelsTaskAndRetriesWithNewSocket() async throws {
     let harness = FakeSocketHarness()
-    let client = try harness.makeClient(unavailableTimeout: 0.03, maxReconnectAttempts: 3)
+    // Deliver connection_established immediately when socket2 opens so it cannot race
+    // a second unavailableTimeout on a loaded CI runner.
+    harness.onTaskCreated = { index, task in
+      if index == 1 {
+        task.deliverText(connectionEstablishedFrame(socketID: "socket-2"))
+      }
+    }
+    let client = try harness.makeClient(unavailableTimeout: 0.1, maxReconnectAttempts: 3)
     defer { client.disconnect() }
 
     var states: [String] = []
@@ -937,15 +955,12 @@ struct ReconnectionAndSubscriptionTests {
     client.connect()
     let socket1 = try #require(harness.latestTask)
 
-    // unavailableTimeout tears down socket1 and opens socket2.
-    try await waitUntil(timeout: 2) { harness.tasks.count == 2 }
+    // unavailableTimeout tears down socket1 and opens socket2, which connects cleanly.
+    try await waitUntil(timeout: 2) { client.connectionState == .connected }
+    #expect(harness.tasks.count == 2)
     #expect(socket1.cancelCount == 1)
     #expect(states.contains("unavailable"))
     #expect(states.contains("reconnecting"))
-
-    let socket2 = harness.tasks[1]
-    socket2.deliverText(connectionEstablishedFrame(socketID: "socket-2"))
-    try await waitUntil { client.connectionState == .connected }
     #expect(client.socketID == "socket-2")
   }
 
@@ -1031,10 +1046,10 @@ struct ReconnectionAndSubscriptionTests {
       }
     }
 
-    func makeJWT(exp: Int64) throws -> String {
+    func makeJWT(iat: Int64 = Int64(Date().timeIntervalSince1970), exp: Int64) throws -> String {
       let header = try JSONSerialization.data(withJSONObject: ["alg": "HS256"])
       let payload = try JSONSerialization.data(
-        withJSONObject: ["iat": Int64(Date().timeIntervalSince1970), "exp": exp])
+        withJSONObject: ["iat": iat, "exp": exp])
       let encode: (Data) -> String = {
         $0.base64EncodedString()
           .replacingOccurrences(of: "+", with: "-")
@@ -1046,6 +1061,7 @@ struct ReconnectionAndSubscriptionTests {
 
     let harness = FakeSocketHarness()
     let callbacks = TokenCallbacks()
+    // Keep the default 10 s unavailableTimeout so no second watchdog can race handshake delivery.
     let options = SockudoClient.Options(
       cluster: "local",
       protocolVersion: 2,
@@ -1053,7 +1069,6 @@ struct ReconnectionAndSubscriptionTests {
       enabledTransports: [.ws],
       wsHost: "127.0.0.1",
       wsPort: 6001,
-      unavailableTimeout: 0.03,
       capabilityToken: .init(provider: { completion in
         callbacks.append(completion)
       }),
@@ -1067,8 +1082,10 @@ struct ReconnectionAndSubscriptionTests {
     }
     defer { client.disconnect() }
 
-    // First token request hangs until unavailableTimeout abandons it and triggers retry #2.
+    // Deterministically abandon the in-flight first token request and trigger retry #2.
     client.connect()
+    try await waitUntil(timeout: 2) { callbacks.count == 1 }
+    client.scheduleRetry(after: 0)
     try await waitUntil(timeout: 2) { callbacks.count == 2 }
 
     let freshJWT = try makeJWT(exp: Int64(Date().timeIntervalSince1970) + 3600)
@@ -1114,10 +1131,10 @@ struct ReconnectionAndSubscriptionTests {
       }
     }
 
-    func makeJWT(exp: Int64) throws -> String {
+    func makeJWT(iat: Int64 = Int64(Date().timeIntervalSince1970), exp: Int64) throws -> String {
       let header = try JSONSerialization.data(withJSONObject: ["alg": "HS256"])
       let payload = try JSONSerialization.data(
-        withJSONObject: ["iat": Int64(Date().timeIntervalSince1970), "exp": exp])
+        withJSONObject: ["iat": iat, "exp": exp])
       let encode: (Data) -> String = {
         $0.base64EncodedString()
           .replacingOccurrences(of: "+", with: "-")
@@ -1162,16 +1179,19 @@ struct ReconnectionAndSubscriptionTests {
     try await waitUntil(timeout: 2) { client.socketID == "socket-1" }
     #expect(client.hasCapabilityTokenRefreshTimer == true)
 
-    socket1.failReceive(closeCode: .abnormalClosure)
+    // Close with a non-retrying code (4009) so no 0 s reconnect retry races client.disconnect().
+    socket1.failReceive(closeCode: .init(rawValue: 4009)!)
     try await waitUntil(timeout: 2) { client.socketID == nil }
     #expect(client.hasCapabilityTokenRefreshTimer == false)
 
     // 2. Even if an in-place refresh starts while transport.session == nil and completes
     // after a new socket opens, activeTokenRefresh must be cleared so subsequent
     // sockudo:token_expired events still trigger an in-place refresh.
+    // Use a positive lifetime with refreshAt in the past so a real refresh timer fires immediately.
     client.disconnect()
-    let jwtExpired = try makeJWT(exp: Int64(Date().timeIntervalSince1970) - 10)
-    client.scheduleCapabilityTokenRefreshIfNeeded(for: jwtExpired)
+    let now = Int64(Date().timeIntervalSince1970)
+    let jwtDueForRefresh = try makeJWT(iat: now - 1000, exp: now - 10)
+    client.scheduleCapabilityTokenRefreshIfNeeded(for: jwtDueForRefresh)
     try await waitUntil(timeout: 2) { callbacks.count == 2 }  // refresh #1 started with session == nil
 
     client.connect()
