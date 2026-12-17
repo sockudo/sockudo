@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+- Aligned reconnect recovery and resilience with `sockudo-kotlin` and `sockudo-js`:
+  - Started `ReachabilityMonitor` on `connect()` (not only after first handshake), reset `reconnectAttempts` on connectivity recovery, and resumed `.disconnected` clients whose retry budget was exhausted while offline without overriding manual `disconnect()` or server-refused closes.
+  - Armed `unavailableTimeout` before initial auth / socket open and reset transport + timer on synchronous `openWebSocket` URL errors so failed connects cannot trigger a stale watchdog retry.
+  - Treated `capabilityTokenProvider` failures during reconnect as retryable with backoff instead of transitioning to terminal `.failed`.
+  - Added `Options.retryJitterMs` (default `0`) to optionally spread immediate `4200`–`4299` retries.
+  - Applied close actions (`4000` TLS upgrade, `4001`–`4099`/`4300+` refused, `4100`–`4199` backoff, `4200`–`4299` immediate retry) when server `sockudo:error` / `pusher:error` frames arrive while connecting.
+- Fixed wedged channel subscriptions after reconnects and server-side `4009` / `4300` subscription errors:
+  - Replaced loose connection/socket flags with an explicit `TransportState` + `SocketSession` owning a single structured `async` receive loop, clearing `socketID` immediately on disconnect, socket close, and retry/retry-limit reset, preserving server close codes on `receive()` failure, disabling `URLSessionConfiguration.waitsForConnectivity` so connect refusals fail fast into backoff, turning `unavailableTimeout` into a connect/handshake watchdog that tears down hung attempts and retries with backoff, and preventing stale socket/ping/close callbacks from disrupting newer connections.
+  - Replaced channel subscription booleans with an explicit `SubscriptionState` enum (`unsubscribed`, `authorizing`, `subscribing`, `subscribed`) that guards in-flight `authorize()` completions against reconnects and unsubscribes, commits `PresenceChannel` / `EncryptedChannel` auth state only after the stale-attempt check passes, rejects blank auth tokens locally, and defers replacement `subscribe()` calls after pending-and-sent `unsubscribe()` until the cancelled attempt settles.
+  - Cleared pending subscription state before emitting `"error"` and `sockudo:subscription_error` / `pusher:subscription_error` (with `type`, `error`, and optional `code`) on channel-scoped server errors (with a legacy `channel == nil` fallback for `4009` / `4300`), enabling immediate recovery via `subscribe()` or `unsubscribe()` + `subscribe()` from listeners.
+
 ## 3.0.0 - 2026-08-17
 
 ### Breaking changes
