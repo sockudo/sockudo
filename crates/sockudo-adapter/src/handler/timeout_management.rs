@@ -1,9 +1,11 @@
 use super::ConnectionHandler;
+use bytes::Bytes;
 use sockudo_core::error::{Error, Result};
 use sockudo_core::websocket::{DisconnectCause, SocketId, WebSocket};
 use sockudo_protocol::ProtocolVersion;
 use sockudo_protocol::constants::PONG_TIMEOUT;
 use sockudo_protocol::messages::PusherMessage;
+use sockudo_ws::Message;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::time::sleep;
@@ -110,7 +112,15 @@ impl ConnectionHandler {
                         std::time::Instant::now(),
                     );
                     let ping_message = PusherMessage::ping();
-                    ws.send_message(&ping_message)
+                    ws.send_message(&ping_message).inspect(|()| {
+                        if let Err(e) = ws.send_frame(Message::Ping(Bytes::new())) {
+                            warn!(
+                                socket_id = %socket_id_clone,
+                                error = %e,
+                                "native ping send failed"
+                            );
+                        }
+                    })
                 };
 
                 match ping_result {

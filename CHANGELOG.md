@@ -2,7 +2,8 @@
 
 ## Unreleased
 
-Protocol V1 Pusher compatibility is unchanged. Upgrade note: the new cluster request type
+Protocol V1 Pusher compatibility is unchanged; the V1 heartbeat adds a native WebSocket Ping frame
+next to `pusher:ping` (see Fixed). Upgrade note: the new cluster request type
 `TerminateChannelConnections` is unknown to 5.3.0 nodes, so call channel termination only after
 every node runs this release.
 
@@ -33,6 +34,10 @@ every node runs this release.
 
 ### Fixed
 
+- Protocol V1 connections no longer close with `4201` every activity timeout when the client only
+  answers native WebSocket Pings, as pusher-websocket-java does. The V1 heartbeat now sends a native
+  Ping frame along with `pusher:ping`, and a native Pong counts as the reply, as the Pusher protocol
+  describes.
 - Non-fatal WebSocket `subscribe` rejections (`pusher:error` on V1, `sockudo:error` on V2) now
   include the target `channel` when non-empty and within the channel name length limit, so clients
   can distinguish channel-scoped errors (such as `4009` auth failures) from connection-level fatal
