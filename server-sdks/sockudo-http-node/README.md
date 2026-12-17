@@ -58,7 +58,7 @@ const sockudo = new Sockudo({
 | `port`    | number  | `6001`       | Sockudo server port                   |
 | `useTLS`  | boolean | `false`      | Use HTTPS/WSS                         |
 | `timeout` | number  | `30000`      | Request timeout in milliseconds       |
-| `dispatcher` | `Dispatcher` | Node default | Custom `undici` dispatcher for keep-alive pools, proxies, or TLS settings. Requires installing `undici`. |
+| `dispatcher` | `undici` dispatcher | Node default | Custom `undici` dispatcher for keep-alive pools, proxies, or TLS settings. Requires installing `undici`. |
 
 To route through a proxy, pass an `undici` dispatcher. `undici` is not bundled with this SDK, so
 install it alongside the `undici` version bundled with your Node release (`npm install undici`):
