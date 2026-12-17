@@ -75,6 +75,19 @@ High-value reference surfaces:
 - `config/config.toml`
 - `Makefile`
 
+## Agent Skills
+
+`.agents/skills/` vendors the agent skills this repo standardizes on, pinned by commit in
+`skills-lock.json`. `.claude/skills/` links the same folders for Claude Code, which does not
+read the shared directory.
+
+- Rust guidance is BeautifulRust: `rust-best-practices`, `rust-review`, `rust-port`.
+- Bump a pin with `npx skills update <name>`; it rewrites both the lock and the vendored copy.
+- Never hand-edit a vendored skill. `node scripts/check-agent-skills.mjs` re-restores each
+  pinned skill and fails on any difference, and CI runs it.
+- BeautifulRust's `lints/` clippy config is deliberately not applied here: adopting it
+  workspace-wide is a separate change, not part of the skills install.
+
 ## Core Principles
 
 - Preserve V1 compatibility unless explicitly changing it.
