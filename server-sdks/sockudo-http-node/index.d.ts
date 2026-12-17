@@ -1,6 +1,3 @@
-import { Agent } from "http";
-import { Response } from "node-fetch";
-
 export = Sockudo;
 
 declare class Sockudo {
@@ -167,7 +164,7 @@ declare namespace Sockudo {
     useTLS?: boolean;
     encrypted?: boolean;
     timeout?: number;
-    agent?: Agent;
+    dispatcher?: RequestInit["dispatcher"];
     encryptionMasterKeyBase64?: string;
     autoIdempotencyKey?: boolean;
   }

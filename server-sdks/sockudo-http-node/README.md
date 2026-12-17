@@ -4,7 +4,7 @@ Official Node.js server SDK for [Sockudo](https://github.com/sockudo/sockudo) â€
 
 ## Supported Platforms
 
-This SDK supports **Node.js 16+**.
+This SDK supports **Node.js 22+** and uses the built-in `fetch` implementation.
 
 ## Installation
 
@@ -58,7 +58,18 @@ const sockudo = new Sockudo({
 | `port`    | number  | `6001`       | Sockudo server port                   |
 | `useTLS`  | boolean | `false`      | Use HTTPS/WSS                         |
 | `timeout` | number  | `30000`      | Request timeout in milliseconds       |
-| `proxy`   | string  | â€”            | HTTP proxy URL                        |
+| `dispatcher` | `Dispatcher` | Node default | Custom `undici` dispatcher for keep-alive pools, proxies, or TLS settings. |
+
+To route through a proxy, pass an `undici` dispatcher:
+
+```javascript
+const { ProxyAgent } = require("undici")
+
+const sockudo = new Sockudo({
+  // ...
+  dispatcher: new ProxyAgent("http://proxy.internal:8080"),
+})
+```
 
 ### Instantiation from URL
 
