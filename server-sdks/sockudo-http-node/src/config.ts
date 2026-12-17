@@ -8,7 +8,7 @@ class Config {
   appId: string | number;
   token: Token;
   timeout?: number;
-  agent?: BaseOptions["agent"];
+  dispatcher?: BaseOptions["dispatcher"];
   encryptionMasterKey?: Buffer;
   host!: string;
 
@@ -28,7 +28,7 @@ class Config {
     this.appId = options.appId;
     this.token = new Token(options.key, options.secret);
     this.timeout = options.timeout;
-    this.agent = options.agent;
+    this.dispatcher = options.dispatcher;
 
     if (options.encryptionMasterKey !== undefined) {
       if (options.encryptionMasterKeyBase64 !== undefined) {

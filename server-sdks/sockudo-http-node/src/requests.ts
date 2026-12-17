@@ -1,5 +1,3 @@
-import fetch, { type Response } from "node-fetch";
-import AbortController from "abort-controller";
 import { RequestError } from "./errors";
 import { getMD5, toOrderedArray, toOrderedArrayLowercaseKeys } from "./util";
 import sockudoLibraryVersion = require("./version");
@@ -42,20 +40,20 @@ export function send(
     Object.assign(headers, options.headers);
   }
 
-  let signal: unknown;
+  let signal: AbortSignal | undefined;
   let timeout: ReturnType<typeof setTimeout> | undefined;
   if (config.timeout) {
     const controller = new AbortController();
     timeout = setTimeout(() => controller.abort(), config.timeout);
-    signal = controller.signal as unknown as AbortSignal;
+    signal = controller.signal;
   }
 
   return fetch(url, {
     method,
     body,
     headers,
-    signal: signal as any,
-    agent: config.agent,
+    signal,
+    dispatcher: config.dispatcher,
   }).then(
     (res) => {
       if (timeout) {

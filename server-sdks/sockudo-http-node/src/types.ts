@@ -1,6 +1,3 @@
-import type { Agent } from "http";
-import type { Response } from "node-fetch";
-
 export interface BaseOptions {
   appId: string | number;
   key: string;
@@ -9,7 +6,7 @@ export interface BaseOptions {
   useTLS?: boolean;
   encrypted?: boolean;
   timeout?: number;
-  agent?: Agent;
+  dispatcher?: RequestInit["dispatcher"];
   encryptionMasterKey?: string;
   encryptionMasterKeyBase64?: string;
   autoIdempotencyKey?: boolean;

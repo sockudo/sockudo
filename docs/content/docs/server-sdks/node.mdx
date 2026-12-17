@@ -4,7 +4,7 @@ description: Publish events, sign channel and user auth, validate webhooks, read
 icon: FileCode
 ---
 
-`sockudo` is the trusted backend library for calling the Sockudo HTTP API from Node.js 16+. It runs
+`sockudo` is the trusted backend library for calling the Sockudo HTTP API from Node.js 22+. It runs
 inside your API servers, workers, and serverless functions, signs every request with your app
 secret, and ships TypeScript declarations. It does not hold a WebSocket subscription; use
 [`@sockudo/client`](/docs/clients/javascript) to receive events.
@@ -28,8 +28,8 @@ npm install sockudo
 # or: bun add sockudo
 ```
 
-The package supports Node.js 16 and newer and bundles its type definitions; no separate `@types`
-package is needed. Version 2.2.0 is the current release.
+The package supports Node.js 22 and newer, uses the built-in `fetch` implementation, and bundles its
+type definitions; no separate `@types` package is needed. Version 2.2.0 is the current release.
 
 Contributors working inside the Sockudo monorepo can build the SDK from its package directory:
 
@@ -53,7 +53,7 @@ import Sockudo from "sockudo";
 
 ```ts title="src/sockudo.ts"
 import Sockudo from "sockudo";
-import { Agent } from "node:https";
+import { Agent } from "undici";
 
 export const sockudo = new Sockudo({
   appId: process.env.SOCKUDO_APP_ID!,
@@ -63,7 +63,8 @@ export const sockudo = new Sockudo({
   port: process.env.SOCKUDO_PORT ?? "6001",
   useTLS: process.env.SOCKUDO_USE_TLS === "true",
   timeout: 5_000,
-  agent: new Agent({ keepAlive: true }),
+  // Install `undici` to pass a custom dispatcher; it is not bundled with the SDK.
+  dispatcher: new Agent({ keepAliveTimeout: 10_000 }),
   // Required only for private-encrypted-* channels.
   encryptionMasterKeyBase64: process.env.SOCKUDO_ENCRYPTION_MASTER_KEY,
 });
@@ -78,7 +79,7 @@ export const sockudo = new Sockudo({
 | `port` | `string` | scheme default | HTTP API port. When omitted, the URL has no port, so `80` or `443` applies. |
 | `useTLS` | `boolean` | `false` | Use `https`. Enable it whenever traffic leaves a trusted network. |
 | `timeout` | `number` | none | Per-request timeout in milliseconds. Without it, requests wait for the socket. |
-| `agent` | `http.Agent` | Node default | Custom agent for keep-alive pools, proxies, or TLS settings. |
+| `dispatcher` | `undici` dispatcher | Node default | Custom `undici` dispatcher for keep-alive pools, proxies, or TLS settings. Requires installing `undici`. |
 | `encryptionMasterKeyBase64` | `string` | none | Base64 key that must decode to exactly 32 bytes; validated in the constructor. |
 | `autoIdempotencyKey` | `boolean` | `true` | Attach a generated key to every `trigger` and batch item that has none. |
 | `maxRetries` | `number` | `3` | Total attempts for `trigger` and `triggerBatch`, including the first. |
@@ -114,7 +115,7 @@ browser bundles, mobile apps, and logs.
 
 <Callout type="tip" title="Create one client per process">
 Construct the client once at startup and import it wherever you need it. Reuse keeps the HTTP
-agent's keep-alive pool warm and keeps the auto-idempotency serial unique within the process.
+dispatcher's keep-alive pool warm and keeps the auto-idempotency serial unique within the process.
 </Callout>
 
 ## Publish an event

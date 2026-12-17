@@ -1,10 +1,10 @@
-import { Agent } from "https";
+import { Agent } from "undici";
 
 import * as Sockudo from "sockudo";
 
 const sockudo = Sockudo.forURL(process.env.SOCKUDO_URL, {
   encryptionMasterKeyBase64: Buffer.from("01234567890123456789012345678901").toString("base64"),
-  agent: new Agent({ keepAlive: true }),
+  dispatcher: new Agent({ keepAliveTimeout: 10_000 }),
 });
 
 sockudo

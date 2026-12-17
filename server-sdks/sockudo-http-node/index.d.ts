@@ -1,5 +1,4 @@
-import { Agent } from "http";
-import { Response } from "node-fetch";
+type FetchResponse = Awaited<ReturnType<typeof fetch>>;
 
 export = Sockudo;
 
@@ -11,14 +10,14 @@ declare class Sockudo {
     event: string,
     data: any,
     params?: Sockudo.TriggerParams,
-  ): Promise<Response>;
+  ): Promise<FetchResponse>;
 
-  trigger(channel: string | Array<string>, event: string, data: any): Promise<Response>;
+  trigger(channel: string | Array<string>, event: string, data: any): Promise<FetchResponse>;
 
-  triggerBatch(events: Array<Sockudo.BatchEvent>): Promise<Response>;
+  triggerBatch(events: Array<Sockudo.BatchEvent>): Promise<FetchResponse>;
 
-  get(opts: Sockudo.GetOptions): Promise<Response>;
-  delete(opts: Sockudo.GetOptions): Promise<Response>;
+  get(opts: Sockudo.GetOptions): Promise<FetchResponse>;
+  delete(opts: Sockudo.GetOptions): Promise<FetchResponse>;
   channelHistory(channel: string, params?: Sockudo.HistoryParams): Promise<Sockudo.HistoryPage>;
   getMessage(channel: string, messageSerial: string): Promise<Sockudo.GetMessageResponse>;
   getMessageVersions(
@@ -61,7 +60,7 @@ declare class Sockudo {
     channel: string,
     params?: Sockudo.PresenceHistoryParams,
   ): Promise<Sockudo.PresenceHistoryPage>;
-  post(opts: Sockudo.PostOptions): Promise<Response>;
+  post(opts: Sockudo.PostOptions): Promise<FetchResponse>;
 
   /**
    * @deprecated Use authorizeChannel
@@ -80,15 +79,15 @@ declare class Sockudo {
 
   authenticateUser(socketId: string, userData: Sockudo.UserChannelData): Sockudo.UserAuthResponse;
 
-  sendToUser(userId: string, event: string, data: any): Promise<Response>;
+  sendToUser(userId: string, event: string, data: any): Promise<FetchResponse>;
 
-  terminateUserConnections(userId: string): Promise<Response>;
+  terminateUserConnections(userId: string): Promise<FetchResponse>;
 
-  terminateChannelConnections(channel: string): Promise<Response>;
+  terminateChannelConnections(channel: string): Promise<FetchResponse>;
 
   getConnectionCount(): Promise<Sockudo.ConnectionCountResponse>;
 
-  forceReconnectUser(userId: string): Promise<Response>;
+  forceReconnectUser(userId: string): Promise<FetchResponse>;
 
   activateDevice(
     device: Sockudo.PushDeviceDetails,
@@ -108,7 +107,7 @@ declare class Sockudo {
     deviceId: string,
     deviceIdentityToken?: string,
   ): Promise<Record<string, unknown>>;
-  deleteDeviceRegistration(deviceId: string, deviceIdentityToken?: string): Promise<Response>;
+  deleteDeviceRegistration(deviceId: string, deviceIdentityToken?: string): Promise<FetchResponse>;
   removeDeviceRegistrationsByClient(clientId: string): Promise<Record<string, unknown>>;
   upsertChannelPushSubscription(
     subscription: Sockudo.PushChannelSubscription,
@@ -143,14 +142,14 @@ declare class Sockudo {
     request: Sockudo.PushPublishRequest & { notBeforeMs: number },
   ): Promise<Sockudo.PushPublishAcceptedResponse>;
   getPublishStatus(publishId: string): Promise<Record<string, unknown>>;
-  cancelScheduledPush(publishId: string): Promise<Response>;
+  cancelScheduledPush(publishId: string): Promise<FetchResponse>;
   postPushDeliveryStatus(event: Sockudo.PushDeliveryStatusEvent): Promise<Record<string, unknown>>;
   createApnsLiveActivityChannel(
     storagePolicy?: Sockudo.ApnsChannelStoragePolicy,
   ): Promise<Sockudo.ApnsBroadcastChannel>;
   getApnsLiveActivityChannel(channelId: string): Promise<Sockudo.ApnsBroadcastChannel>;
   listApnsLiveActivityChannels(): Promise<Sockudo.ApnsBroadcastChannelList>;
-  deleteApnsLiveActivityChannel(channelId: string): Promise<Response>;
+  deleteApnsLiveActivityChannel(channelId: string): Promise<FetchResponse>;
 
   webhook(request: Sockudo.WebHookRequest): Sockudo.WebHook;
   createSignedQueryString(opts: Sockudo.SignedQueryStringOptions): string;
@@ -167,7 +166,7 @@ declare namespace Sockudo {
     useTLS?: boolean;
     encrypted?: boolean;
     timeout?: number;
-    agent?: Agent;
+    dispatcher?: unknown;
     encryptionMasterKeyBase64?: string;
     autoIdempotencyKey?: boolean;
   }
@@ -681,5 +680,5 @@ declare namespace Sockudo {
     signature: string;
   }
 
-  export { Response };
+  export type Response = FetchResponse;
 }

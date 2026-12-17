@@ -1,6 +1,6 @@
 const expect = require("expect.js");
 
-const { HttpsProxyAgent } = require("https-proxy-agent");
+const { ProxyAgent } = require("undici");
 
 const http_proxy = require("../../helpers/http_proxy");
 const Sockudo = require("../../../dist/sockudo");
@@ -19,7 +19,7 @@ describe("Sockudo (integration)", function () {
         this.skip();
       }
       sockudo = Sockudo.forURL(process.env.SOCKUDO_URL, {
-        agent: new HttpsProxyAgent("http://localhost:8321"),
+        dispatcher: new ProxyAgent("http://localhost:8321"),
       });
     });
 

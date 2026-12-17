@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+### Breaking
+
+- Require Node.js 22 or newer. The SDK now uses the built-in `fetch` and `AbortController`
+  implementations and no longer supports Node.js 16, 18, or 20.
+- Replace the `agent` option with `dispatcher`. Native `fetch` uses an `undici` dispatcher rather
+  than an `http.Agent`; install `undici` and pass `new ProxyAgent(url)` or `new Agent(options)` for
+  proxies, keep-alive pools, or custom TLS settings. The option is typed `unknown` because the
+  concrete dispatcher type differs between `undici` majors.
+- Remove the runtime dependencies `node-fetch` and `abort-controller`. Methods now resolve to the
+  runtime's `fetch` `Response` instead of `node-fetch`'s, so TypeScript consumers need
+  `@types/node` 22 or newer (or the DOM lib) for the global `fetch` types.
+- Stop compiling against the DOM lib. `tsconfig.json` now sets `"lib": ["ES2019"]`, so browser-only
+  globals are no longer accepted in SDK source.
+
 ### Added
 
 - Add `terminateChannelConnections(channel)` for
