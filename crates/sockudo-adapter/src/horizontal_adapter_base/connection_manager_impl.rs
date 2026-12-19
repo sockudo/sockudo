@@ -293,6 +293,11 @@ where
         Ok(records)
     }
 
+    fn wire_live_objects(&self, objects: &Arc<sockudo_live_objects::LiveObjects>) {
+        self.horizontal
+            .wire_live_objects(objects, self.transport.clone());
+    }
+
     fn set_realtime_egress_tap(&self, tap: Arc<dyn crate::handler::RealtimeEgressTap>) {
         let _ = self.realtime_egress_tap.set(tap);
     }

@@ -48,6 +48,30 @@ fn live_objects(c: &mut Criterion) {
                 .unwrap()
         })
     });
+    for incremental in [false, true] {
+        let (name, (_, mut updates)) = if incremental {
+            (
+                "increment_patch_102",
+                store.subscribe_patches("app", "room").unwrap(),
+            )
+        } else {
+            (
+                "increment_snapshot_102",
+                store.subscribe("app", "room", true).unwrap(),
+            )
+        };
+        c.bench_function(name, |b| {
+            b.iter_batched(
+                || inc.clone(),
+                |op| {
+                    store.publish("app", "room", op, None, None).unwrap();
+                    let change = updates.try_recv().unwrap();
+                    serde_json::to_vec(change.native.as_ref().unwrap()).unwrap()
+                },
+                BatchSize::SmallInput,
+            )
+        });
+    }
     let (_, mut receiver) = store.subscribe("app", "room", false).unwrap();
     c.bench_function("increment_ably_receiver", |b| {
         b.iter_batched(

@@ -38,6 +38,8 @@ pub(super) struct Batch<'a> {
     connection: Option<&'a str>,
     time: u64,
     encoded: usize,
+    topology_changed: bool,
+    policy: Policy,
 }
 
 impl Drop for Batch<'_> {
@@ -71,11 +73,9 @@ impl<'a> Batch<'a> {
         message: &'a str,
         client: Option<&'a str>,
         connection: Option<&'a str>,
+        policy: Policy,
     ) -> Self {
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_millis() as u64;
+        let now = now_ms();
         let time = now.max(graph.serial / 1000);
         Self {
             bytes: graph.bytes,
@@ -90,7 +90,15 @@ impl<'a> Batch<'a> {
             connection,
             time,
             encoded: 0,
+            topology_changed: false,
+            policy,
         }
+    }
+
+    pub fn only_counters(&self) -> bool {
+        self.state
+            .iter()
+            .all(|message| message["operation"]["action"] == 4)
     }
 
     pub fn snapshot(&self) -> Result<Value> {
@@ -113,6 +121,10 @@ impl<'a> Batch<'a> {
     ) -> (u64, Vec<String>, Vec<String>, Vec<Value>) {
         self.graph.serial = self.serial();
         if let Some(last) = self.state.last() {
+            self.graph.updated = self.time;
+            if self.topology_changed {
+                self.graph.mark_detached(self.time);
+            }
             self.graph.last = last["serial"].as_str().unwrap_or_default().to_owned();
         }
         self.undo.clear();
@@ -181,6 +193,10 @@ impl<'a> Batch<'a> {
         if !data.is_object() {
             return Err(LiveError::Invalid);
         }
+        let parent = op.get("parentId").map(string).transpose()?;
+        if parent.is_some() && path.is_none() {
+            return Err(LiveError::Invalid);
+        }
         if action == 0 || action == 3 {
             let kind = if action == 0 { "map" } else { "counter" };
             let object_id = if name.ends_with("WithObjectId") {
@@ -225,7 +241,7 @@ impl<'a> Batch<'a> {
                 if wildcard {
                     return Err(LiveError::Invalid);
                 }
-                for parent in self.graph.targets(&parts)? {
+                for parent in self.graph.targets(parent.unwrap_or("root"), &parts)? {
                     self.write(
                         &parent,
                         1,
@@ -236,7 +252,10 @@ impl<'a> Batch<'a> {
         } else if let Some(id) = id {
             self.write(&id, action, data)?;
         } else {
-            let targets = self.graph.targets(path.as_deref().unwrap_or_default())?;
+            let targets = self.graph.targets(
+                parent.unwrap_or("root"),
+                path.as_deref().unwrap_or_default(),
+            )?;
             for target in targets {
                 self.write(&target, action, data.clone())?;
             }
@@ -251,6 +270,10 @@ impl<'a> Batch<'a> {
         Ok(())
     }
 
+    pub fn delete(&mut self, id: &str) -> Result<()> {
+        self.write(id, 5, json!({}))
+    }
+
     fn write(&mut self, id: &str, action: usize, data: Value) -> Result<()> {
         if self.ids.len() >= MAX_BATCH {
             return Err(LiveError::Limit);
@@ -261,12 +284,13 @@ impl<'a> Batch<'a> {
         }
         let n = self.graph.serial.max(self.time * 1000) + self.state.len() as u64 + 1;
         let serial = format!("{:014}-{:03}@{SITE}", n / 1000, n % 1000);
+        self.topology_changed |= matches!(action, 0 | 3 | 5 | 6);
         match action {
             0 | 3 => {
                 if self.graph.nodes.contains_key(id) {
                     return Err(LiveError::Identity);
                 }
-                if self.graph.nodes.len() >= MAX_OBJECTS {
+                if self.graph.nodes.len() >= self.policy.max_objects {
                     return Err(LiveError::Limit);
                 }
                 let node = if action == 0 {
@@ -300,6 +324,9 @@ impl<'a> Batch<'a> {
                 let Node::Map(map) = self.graph.nodes.get_mut(id).ok_or(LiveError::Missing)? else {
                     return Err(LiveError::Type);
                 };
+                self.topology_changed |= new
+                    .as_ref()
+                    .is_some_and(|entry| entry.data.get("objectId").is_some());
                 let old = if let Some(entry) = new {
                     self.graph.bytes += key.len() + entry.size();
                     map.insert(key.to_owned(), entry)
@@ -307,6 +334,7 @@ impl<'a> Batch<'a> {
                     map.remove(key)
                 };
                 if let Some(entry) = &old {
+                    self.topology_changed |= entry.data.get("objectId").is_some();
                     self.graph.bytes -= key.len() + entry.size();
                 }
                 self.undo
@@ -345,7 +373,7 @@ impl<'a> Batch<'a> {
             }
             _ => return Err(LiveError::Invalid),
         }
-        if self.graph.bytes > MAX_BYTES {
+        if self.graph.bytes > self.policy.max_bytes {
             return Err(LiveError::Limit);
         }
         let mut msg = json!({"id":format!("{}:{}",self.message,self.state.len()),"serial":serial,"timestamp":n/1000,"serialTimestamp":n/1000,"siteCode":SITE,
@@ -413,4 +441,44 @@ fn object_id_for(kind: &str, initial: &str, nonce: &str, time: u64) -> String {
         .chain_update(nonce)
         .finalize();
     format!("{kind}:{}@{time}", URL_SAFE_NO_PAD.encode(digest))
+}
+
+/// Reapply committed, expanded operations without resolving wildcards, creating
+/// fresh IDs or acquiring new retry receipts. A discontinuity fails closed.
+#[cfg(feature = "shared")]
+pub(super) fn replay(graph: &mut Graph, messages: Vec<Value>, after: u64) -> Result<()> {
+    let before = after
+        .checked_sub(messages.len() as u64)
+        .ok_or(LiveError::Unavailable)?;
+    if messages.is_empty() || before < graph.serial {
+        return Err(LiveError::Unavailable);
+    }
+    let policy = Policy {
+        max_bytes: usize::MAX,
+        ..Default::default()
+    };
+    let mut batch = Batch::new(graph, "", None, None, policy);
+    batch.time = before / 1000;
+    for mut message in messages {
+        let op = &mut message["operation"];
+        let action = op["action"].as_u64().ok_or(LiveError::Unavailable)? as usize;
+        let kind = *ACTIONS.get(action).ok_or(LiveError::Unavailable)?;
+        let data = op[kind].take();
+        let id = op["objectId"].as_str().ok_or(LiveError::Unavailable)?;
+        batch
+            .write(id, action, data)
+            .map_err(|_| LiveError::Unavailable)?;
+        if batch
+            .state
+            .last()
+            .is_none_or(|m| m["serial"] != message["serial"])
+        {
+            return Err(LiveError::Unavailable);
+        }
+    }
+    if batch.serial() != after {
+        return Err(LiveError::Unavailable);
+    }
+    batch.commit(&mut VecDeque::new());
+    Ok(())
 }

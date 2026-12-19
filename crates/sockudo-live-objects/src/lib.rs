@@ -3,12 +3,15 @@
 //! No I/O or subscriber callbacks run under that lock.
 
 mod graph;
+mod lifecycle;
 mod operation;
+mod replica;
 #[cfg(feature = "shared")]
 mod shared;
 
 use bytes::Bytes;
 use graph::Graph;
+use lifecycle::{Policy, now_ms};
 use parking_lot::{Mutex, RwLock};
 use serde_json::{Value, json};
 use std::{
@@ -19,8 +22,6 @@ use tokio::sync::broadcast;
 
 const MAX_CHANNELS: usize = 4096;
 const MAX_BATCH: usize = 256;
-const MAX_BYTES: usize = 4 * 1024 * 1024;
-const MAX_OBJECTS: usize = 4096;
 const MAX_DEPTH: usize = 32;
 const MAX_RETRIES: usize = 1024;
 /// Site identifier shared by connection details, sync and operation messages.
@@ -68,12 +69,28 @@ pub struct Change {
     pub connection_id: Option<String>,
 }
 
+impl Change {
+    fn snapshot(value: Value) -> Self {
+        Self {
+            native: Some(value),
+            native_frames: Default::default(),
+            ably_frames: Default::default(),
+            reset: false,
+            state: Value::Null,
+            connection_id: None,
+        }
+    }
+}
+
 /// The snapshot and receiver are from the same commit boundary.
 pub type Subscription = (Value, broadcast::Receiver<Arc<Change>>);
 
 struct Room {
     #[cfg(feature = "shared")]
     watching: bool,
+    #[cfg(feature = "shared")]
+    wake: Arc<tokio::sync::Notify>,
+    replica: replica::Replica,
     graph: Graph,
     native: broadcast::Sender<Arc<Change>>,
     ably: broadcast::Sender<Arc<Change>>,
@@ -85,6 +102,9 @@ impl Default for Room {
         Self {
             #[cfg(feature = "shared")]
             watching: false,
+            #[cfg(feature = "shared")]
+            wake: Arc::default(),
+            replica: Default::default(),
             graph: Graph::default(),
             native: broadcast::channel(16).0,
             ably: broadcast::channel(64).0,
@@ -103,6 +123,11 @@ struct Registry {
 #[derive(Default)]
 pub struct LiveObjects {
     rooms: RwLock<Registry>,
+    policy: Policy,
+    #[cfg(feature = "shared")]
+    notifier: OnceLock<shared::Notifier>,
+    #[cfg(feature = "shared")]
+    admission: OnceLock<Box<[tokio::sync::Semaphore; 256]>>,
     #[cfg(feature = "shared")]
     authority: Option<shared::Authority>,
 }
@@ -134,9 +159,10 @@ impl LiveObjects {
                 channels.retain(|_, room| {
                     if Arc::strong_count(room) == 1 {
                         let room = room.lock();
-                        if (room.graph.serial == 0 || self.is_shared())
-                            && room.native.receiver_count() == 0
-                            && room.ably.receiver_count() == 0
+                        if (room.graph.serial == 0
+                            || self.is_shared()
+                            || room.graph.expiry(self.policy) <= now_ms())
+                            && room.idle()
                         {
                             freed += 1;
                             return false;
@@ -185,8 +211,9 @@ impl LiveObjects {
         let Some(room) = room else {
             return Graph::default().read(id.unwrap_or("root"), path.unwrap_or_default(), compact);
         };
-        room.lock()
-            .graph
+        let mut room = room.lock();
+        room.maintain(self.policy, now_ms())?;
+        room.graph
             .read(id.unwrap_or("root"), path.unwrap_or_default(), compact)
     }
 
@@ -195,7 +222,10 @@ impl LiveObjects {
         if self.is_shared() {
             return Err(LiveError::Unavailable);
         }
-        self.room(app, channel)?.lock().graph.snapshot()
+        let room = self.room(app, channel)?;
+        let mut room = room.lock();
+        room.maintain(self.policy, now_ms())?;
+        room.graph.snapshot()
     }
 
     /// Subscribe to native snapshots or Ably object operations.
@@ -204,12 +234,25 @@ impl LiveObjects {
             return Err(LiveError::Unavailable);
         }
         let room = self.room(app, channel)?;
-        let room = room.lock();
+        let mut room = room.lock();
+        room.maintain(self.policy, now_ms())?;
         if native {
             Ok((room.graph.snapshot()?, room.native.subscribe()))
         } else {
             Ok((room.graph.sync(), room.ably.subscribe()))
         }
+    }
+
+    /// Subscribe to serial-checked patches on a standalone in-memory channel.
+    /// Use the async API to observe shared storage and idle expiry.
+    pub fn subscribe_patches(&self, app: &str, channel: &str) -> Result<Subscription> {
+        if self.is_shared() {
+            return Err(LiveError::Unavailable);
+        }
+        let room = self.room(app, channel)?;
+        let mut room = room.lock();
+        room.maintain(self.policy, now_ms())?;
+        room.incremental()
     }
 
     /// Apply one operation or a batch atomically, recording the authenticated origin.
@@ -233,44 +276,85 @@ impl LiveObjects {
         }
         let room = self.room(app, channel)?;
         let mut room = room.lock();
+        room.maintain(self.policy, now_ms())?;
         let Room {
             graph,
             native,
-            ably,
+            replica,
             retries,
             ..
         } = &mut *room;
         let message = uuid::Uuid::new_v4().simple().to_string();
-        let mut batch = operation::Batch::new(graph, &message, client_id, connection_id);
+        let mut batch =
+            operation::Batch::new(graph, &message, client_id, connection_id, self.policy);
         for op in ops {
             batch.apply(op, retries)?;
         }
-        let snapshot = if native.receiver_count() > 0 {
-            Some(batch.snapshot()?)
-        } else {
-            None
-        };
+        let snapshot =
+            if native.receiver_count() > 0 || (replica.active() && !batch.only_counters()) {
+                Some(batch.snapshot()?)
+            } else {
+                None
+            };
         let (serial, ids, serials, state) = batch.commit(retries);
-        if !state.is_empty() && (snapshot.is_some() || ably.receiver_count() > 0) {
-            let change = Arc::new(Change {
-                native: snapshot,
-                native_frames: Default::default(),
-                ably_frames: Default::default(),
-                reset: false,
-                state: Value::Array(state),
-                connection_id: connection_id.map(str::to_owned),
-            });
-            // No receivers means the last subscriber detached during commit.
-            if native.receiver_count() > 0 {
-                let _ = native.send(Arc::clone(&change));
-            }
-            if ably.receiver_count() > 0 {
-                let _ = ably.send(change);
-            }
+        if !state.is_empty() {
+            room.deliver(state, connection_id, snapshot)?;
         }
         Ok(
             json!({"messageId":message,"channel":channel,"objectIds":ids,"serials":serials,"serial":serial}),
         )
+    }
+}
+
+impl Room {
+    fn deliver(
+        &mut self,
+        state: Vec<Value>,
+        connection_id: Option<&str>,
+        snapshot: Option<Value>,
+    ) -> Result<()> {
+        // The commit is final. A view over budget must close its stream and
+        // force resync, never cause the writer to retry a successful mutation.
+        if self.replica.active()
+            && let Err(error) = self.replica.publish(
+                &self.graph,
+                state.iter().map(replica::summary).collect(),
+                false,
+            )
+        {
+            tracing::warn!(%error, "live object replica exceeded render budget");
+            self.replica = Default::default();
+        }
+        #[cfg(feature = "shared")]
+        if self.watching && self.graph.next_gc.is_some() {
+            self.wake.notify_one();
+        }
+        let native = self.native.receiver_count() > 0;
+        if !native && self.ably.receiver_count() == 0 {
+            return Ok(());
+        }
+        let change = Arc::new(Change {
+            native: if native {
+                Some(match snapshot {
+                    Some(data) => data,
+                    None => self.graph.snapshot()?,
+                })
+            } else {
+                None
+            },
+            native_frames: Default::default(),
+            ably_frames: Default::default(),
+            reset: false,
+            state: Value::Array(state),
+            connection_id: connection_id.map(str::to_owned),
+        });
+        if native {
+            let _ = self.native.send(Arc::clone(&change));
+        }
+        if self.ably.receiver_count() > 0 {
+            let _ = self.ably.send(change);
+        }
+        Ok(())
     }
 }
 

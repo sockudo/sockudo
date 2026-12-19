@@ -137,3 +137,146 @@ fn concurrent_increments_have_one_total_order() {
     });
     assert_eq!(read(&store)["score"], 800.0);
 }
+
+#[test]
+fn orphan_grace_tracks_aliases_cycles_and_reparenting_at_commit() {
+    let store = LiveObjects::default();
+    let map = write(&store, json!({"path":"child","mapCreate":{}})).unwrap();
+    let id = &map["objectIds"][0];
+    write(
+        &store,
+        json!([
+            {"mapSet":{"key":"other","value":{"objectId":id}}},
+            {"objectId":id,"mapSet":{"key":"self","value":{"objectId":id}}},
+            {"parentId":id,"path":"points","counterCreate":{}},
+            {"parentId":id,"path":"points","counterInc":{"number":4}},
+            {"mapRemove":{"key":"child"}}
+        ]),
+    )
+    .unwrap();
+    let room = store.room("app", "board").unwrap();
+    assert!(room.lock().graph.detached.is_empty());
+    assert_eq!(read(&store)["other"]["points"], 4.0);
+    write(&store, json!({"mapRemove":{"key":"other"}})).unwrap();
+    assert_eq!(room.lock().graph.detached.len(), 2);
+    write(
+        &store,
+        json!({"mapSet":{"key":"rescued","value":{"objectId":id}}}),
+    )
+    .unwrap();
+    assert!(room.lock().graph.detached.is_empty());
+    let (_, mut native) = store.subscribe_patches("app", "board").unwrap();
+    let (_, mut ably) = store.subscribe("app", "board", false).unwrap();
+    write(&store, json!({"mapRemove":{"key":"rescued"}})).unwrap();
+    assert_eq!(
+        native.try_recv().unwrap().native.as_ref().unwrap()["detached"][id.as_str().unwrap()]["objectId"],
+        *id
+    );
+    ably.try_recv().unwrap();
+    let mut guard = room.lock();
+    let before = guard.graph.updated;
+    let deadline = guard.graph.next_gc.unwrap() + store.policy.grace_ms;
+    guard.maintain(store.policy, deadline - 1).unwrap();
+    assert!(ably.is_empty());
+    guard.maintain(store.policy, deadline).unwrap();
+    assert_eq!(guard.graph.nodes.len(), 1);
+    assert_eq!(guard.graph.updated, before);
+    assert!(guard.graph.detached.is_empty());
+    assert_eq!(guard.graph.bytes, 128);
+    let frame = ably.try_recv().unwrap();
+    assert!(
+        frame
+            .state
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|m| m["operation"]["action"] == 5)
+    );
+    let frame = native.try_recv().unwrap();
+    let deleted = frame.native.as_ref().unwrap()["deleted"]
+        .as_array()
+        .unwrap();
+    assert_eq!(deleted.len(), 2);
+    assert!(deleted.contains(id));
+}
+
+#[test]
+fn expiry_resets_receipts_and_streams_and_limits_roll_back() {
+    let store = LiveObjects {
+        policy: Policy {
+            max_objects: 2,
+            max_bytes: 512,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let create = json!({"id":"once","path":"c","counterCreate":{}});
+    let first = write(&store, create.clone()).unwrap();
+    assert_eq!(
+        write(&store, json!({"path":"d","counterCreate":{}})),
+        Err(LiveError::Limit)
+    );
+    assert_eq!(
+        write(
+            &store,
+            json!({"mapSet":{"key":"x","value":{"string":"x".repeat(513)}}})
+        ),
+        Err(LiveError::Limit)
+    );
+    let (_, mut events) = store.subscribe("app", "board", true).unwrap();
+    let room = store.room("app", "board").unwrap();
+    let expiry = room.lock().graph.expiry(store.policy);
+    room.lock().maintain(store.policy, expiry).unwrap();
+    assert!(matches!(
+        events.try_recv(),
+        Err(broadcast::error::TryRecvError::Closed)
+    ));
+    assert_eq!(read(&store), json!({}));
+    assert_ne!(
+        first["objectIds"],
+        write(&store, create).unwrap()["objectIds"]
+    );
+}
+
+#[test]
+fn patches_update_every_alias_escape_keys_and_invalidate_old_paths() {
+    let store = LiveObjects::default();
+    let create = write(&store, json!({"path":"a~/b","counterCreate":{}})).unwrap();
+    let id = &create["objectIds"][0];
+    write(
+        &store,
+        json!({"mapSet":{"key":"alias","value":{"objectId":id}}}),
+    )
+    .unwrap();
+    let (mut current, mut changes) = store.subscribe_patches("app", "board").unwrap();
+    for _ in 0..3 {
+        write(&store, json!({"objectId":id,"counterInc":{"number":1}})).unwrap();
+        let event = changes.try_recv().unwrap();
+        let frame = event.native.as_ref().unwrap();
+        assert_eq!(frame["baseSerial"], current["serial"]);
+        let patch = frame["patch"].as_array().unwrap();
+        assert_eq!(patch.len(), 2);
+        assert!(
+            patch
+                .iter()
+                .any(|op| op["path"] == "/map/entries/a~0~1b/data/counter/data/number")
+        );
+        for op in patch {
+            *current["value"]
+                .pointer_mut(op["path"].as_str().unwrap())
+                .unwrap() = op["value"].clone();
+        }
+        current["serial"] = frame["serial"].clone();
+        assert_eq!(
+            current["value"],
+            store.snapshot("app", "board").unwrap()["value"]
+        );
+    }
+    write(&store, json!({"mapRemove":{"key":"alias"}})).unwrap();
+    changes.try_recv().unwrap();
+    write(&store, json!({"objectId":id,"counterInc":{"number":2}})).unwrap();
+    let event = changes.try_recv().unwrap();
+    let frame = event.native.as_ref().unwrap();
+    assert_eq!(frame["patch"].as_array().unwrap().len(), 1);
+    assert_eq!(frame["patch"][0]["value"], 5.0);
+}

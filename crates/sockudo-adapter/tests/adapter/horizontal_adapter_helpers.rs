@@ -570,6 +570,9 @@ impl HorizontalTransport for MockTransport {
     }
 
     async fn publish_request(&self, request: &RequestBody) -> Result<()> {
+        if self.config.simulate_failures && request.app_id == "hang_request" {
+            std::future::pending::<()>().await;
+        }
         if self.config.simulate_failures && request.app_id == "fail_request" {
             return Err(Error::Internal("Simulated request failure".to_string()));
         }

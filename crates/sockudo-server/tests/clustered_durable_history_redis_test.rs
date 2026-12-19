@@ -13,7 +13,9 @@ pub(crate) mod c2_wire_meter;
 #[path = "../src/history/live_object_tests.rs"]
 pub(crate) mod live_object_tests;
 mod history {
-    pub(crate) use crate::{c2_wire_meter, live_object_tests};
+    #[cfg(feature = "versioned-messages")]
+    pub(crate) use crate::c2_wire_meter;
+    pub(crate) use crate::live_object_tests;
 }
 
 #[allow(dead_code)]

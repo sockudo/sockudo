@@ -425,22 +425,20 @@ impl ConnectionHandlerBuilder {
             memory_pressure_observer,
         );
 
+        let objects = if uses_history_object_store(&self.server_options) {
+            self.history_store
+                .as_ref()
+                .and_then(|store| store.clone().live_object_store())
+                .map(sockudo_live_objects::LiveObjects::with_store)
+                .unwrap_or_default()
+        } else if uses_shared_object_store(&self.server_options) {
+            sockudo_live_objects::LiveObjects::shared(self.cache_manager.clone())
+        } else {
+            sockudo_live_objects::LiveObjects::default()
+        };
+        let live_objects = Arc::new(objects.configured(self.server_options.live_objects));
         let handler = ConnectionHandler {
-            live_objects: if uses_history_object_store(&self.server_options) {
-                self.history_store
-                    .as_ref()
-                    .and_then(|store| store.clone().live_object_store())
-                    .map(|authority| {
-                        Arc::new(sockudo_live_objects::LiveObjects::with_store(authority))
-                    })
-                    .unwrap_or_default()
-            } else if uses_shared_object_store(&self.server_options) {
-                Arc::new(sockudo_live_objects::LiveObjects::shared(
-                    self.cache_manager.clone(),
-                ))
-            } else {
-                Arc::default()
-            },
+            live_objects,
             #[cfg(feature = "v2")]
             object_subscriptions: Arc::new(fast_dashmap()),
             app_manager: self.app_manager,
@@ -503,6 +501,11 @@ impl ConnectionHandlerBuilder {
             memory_pressure_monitor,
         };
 
+        if handler.live_objects.is_shared() {
+            handler
+                .connection_manager
+                .wire_live_objects(&handler.live_objects);
+        }
         handler.memory_pressure_monitor.start();
 
         #[cfg(feature = "ai-transport")]

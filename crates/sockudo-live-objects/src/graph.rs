@@ -42,6 +42,12 @@ impl Node {
 #[derive(serde::Serialize, serde::Deserialize)]
 pub(super) struct Graph {
     pub nodes: HashMap<String, Node>,
+    #[serde(default)]
+    pub updated: u64,
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub detached: HashMap<String, u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_gc: Option<u64>,
     pub serial: u64,
     pub last: String,
     pub bytes: usize,
@@ -51,6 +57,9 @@ impl Default for Graph {
     fn default() -> Self {
         Self {
             nodes: HashMap::from([("root".into(), Node::Map(BTreeMap::new()))]),
+            updated: 0,
+            detached: HashMap::new(),
+            next_gc: None,
             serial: 0,
             last: String::new(),
             bytes: 128,
@@ -99,8 +108,8 @@ impl Graph {
         self.nodes.get(id).ok_or(LiveError::Missing)
     }
 
-    pub fn targets(&self, parts: &[(String, bool)]) -> Result<Vec<String>> {
-        let mut current = vec!["root".to_owned()];
+    pub fn targets(&self, root: &str, parts: &[(String, bool)]) -> Result<Vec<String>> {
+        let mut current = vec![root.to_owned()];
         for (key, wildcard) in parts {
             let mut next = Vec::new();
             let mut seen = HashSet::new();
@@ -153,7 +162,7 @@ impl Graph {
         self.render(id, compact, &mut Vec::new(), &mut { MAX_VIEW_BYTES })
     }
 
-    fn render<'a>(
+    pub(super) fn render<'a>(
         &'a self,
         id: &'a str,
         compact: bool,
@@ -246,7 +255,7 @@ impl Graph {
     }
 }
 
-const MAX_VIEW_BYTES: usize = MAX_BYTES * 2;
+pub(super) const MAX_VIEW_BYTES: usize = 2 * 6_500_000;
 
 fn leaf(data: &Value, compact: bool) -> Value {
     if !compact {

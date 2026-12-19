@@ -100,4 +100,52 @@ async fn exercise_nodes(store: Arc<dyn LiveObjectStore>) {
             .as_f64(),
         Some(8.0)
     );
+
+    // Force immutable checkpoint creation, replay on a different node, then
+    // retire it by shrinking back below the inline threshold.
+    let pad = "x".repeat(72 * 1024);
+    writer
+        .publish_current(
+            "app",
+            "game",
+            json!({"mapSet":{"key":"pad","value":{"string":pad}}}),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    recovered
+        .publish_current(
+            "app",
+            "game",
+            json!({"path":"score","counterInc":{"number":1}}),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        reader
+            .read_current("app", "game", None, None, true)
+            .await
+            .unwrap(),
+        json!({"score":9.0, "pad":pad})
+    );
+    writer
+        .publish_current(
+            "app",
+            "game",
+            json!({"mapRemove":{"key":"pad"}}),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        recovered
+            .read_current("app", "game", None, None, true)
+            .await
+            .unwrap(),
+        json!({"score":9.0})
+    );
 }

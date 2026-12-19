@@ -157,14 +157,16 @@ impl ConnectionHandler {
             return deny(403, "Channel access denied");
         }
         if !publish {
-            let (mut snapshot, receiver) = match self
-                .live_objects
-                .subscribe_current(&app.id, channel, true)
-                .await
-            {
-                Ok(subscription) => subscription,
-                Err(error) => return reject_operation(&socket, channel, &request_id, error),
+            let mode = match data.get("delta") {
+                Some(Value::Bool(true)) => Delivery::Incremental,
+                None | Some(Value::Bool(false)) => Delivery::Snapshot,
+                _ => return deny(400, "Invalid object delta option"),
             };
+            let (mut snapshot, receiver) =
+                match mode.subscribe(&self.live_objects, &app.id, channel).await {
+                    Ok(subscription) => subscription,
+                    Err(error) => return reject_operation(&socket, channel, &request_id, error),
+                };
             snapshot["requestId"] = Value::String(request_id);
             socket.send_message(&frame(EVENT_OBJECT_SYNC, channel, &snapshot)?)?;
             let task = tokio::spawn(forward_changes(
@@ -173,6 +175,7 @@ impl ConnectionHandler {
                 channel.to_owned(),
                 socket,
                 receiver,
+                mode,
             ));
             // Re-sync replaces the prior receiver rather than duplicating fanout.
             self.object_subscriptions
@@ -284,12 +287,33 @@ fn shared_update(channel: &str, change: &Change, format: WireFormat) -> Option<B
         .clone()
 }
 
+#[derive(Clone, Copy)]
+enum Delivery {
+    Snapshot,
+    Incremental,
+}
+
+impl Delivery {
+    async fn subscribe(
+        self,
+        store: &LiveObjects,
+        app: &str,
+        channel: &str,
+    ) -> std::result::Result<sockudo_live_objects::Subscription, LiveError> {
+        match self {
+            Self::Snapshot => store.subscribe_current(app, channel, true).await,
+            Self::Incremental => store.subscribe_incremental(app, channel).await,
+        }
+    }
+}
+
 async fn forward_changes(
     store: Arc<LiveObjects>,
     app_id: String,
     channel: String,
     mut socket: WebSocketRef,
     mut receiver: Receiver<Arc<Change>>,
+    mode: Delivery,
 ) {
     // Silent drops could leave a replica stale forever after the final write.
     // Only the cloned handle used for this subscription changes its policy.
@@ -307,7 +331,7 @@ async fn forward_changes(
             Ok(change) => shared_update(&channel, &change, socket.wire_format),
             Err(RecvError::Lagged(count)) => {
                 warn!(%app_id, %channel, skipped_count = count, "resynchronizing lagged live object subscriber");
-                match store.subscribe_current(&app_id, &channel, true).await {
+                match mode.subscribe(&store, &app_id, &channel).await {
                     Ok((snapshot, fresh)) => {
                         receiver = fresh;
                         encode_update(&channel, &snapshot, socket.wire_format)
@@ -526,6 +550,7 @@ mod tests {
             ROOM.to_owned(),
             socket.clone(),
             receiver,
+            Delivery::Snapshot,
         ));
         let snapshot = receive(&mut client).await;
         assert_eq!(
@@ -616,6 +641,50 @@ mod tests {
                 .unwrap(),
             json!({"active":true})
         );
+    }
+
+    #[tokio::test]
+    async fn delta_requires_opt_in_and_is_serial_checked_on_all_wires() {
+        let (handler, app, socket, mut client) = pair(ProtocolVersion::V2).await;
+        socket.subscribe_to_channel(ROOM.into()).await;
+        let store = &handler.live_objects;
+        store
+            .publish(
+                &app.id,
+                ROOM,
+                json!({"mapSet":{"key":"text","value":{"string":"x".repeat(4096)}}}),
+                None,
+                None,
+            )
+            .unwrap();
+        let sync = frame(
+            EVENT_OBJECT_SYNC,
+            ROOM,
+            &json!({"requestId":"x","delta":true}),
+        )
+        .unwrap();
+        handler
+            .handle_object_request(&socket.socket_id, &app, &sync)
+            .await
+            .unwrap();
+        let initial = receive(&mut client).await;
+        let (_, mut receiver) = store.subscribe_incremental(&app.id, ROOM).await.unwrap();
+        let result = store.publish(&app.id, ROOM, set(), None, None).unwrap();
+        let update = receive(&mut client).await;
+        assert_eq!(update["data"]["baseSerial"], initial["data"]["serial"]);
+        assert_eq!(update["data"]["serial"], result["serial"]);
+        assert_eq!(update["data"]["patch"][0]["path"], "/map/entries/active");
+        assert!(update["data"].get("value").is_none());
+        let change = receiver.recv().await.unwrap();
+        for format in [
+            WireFormat::Json,
+            WireFormat::MessagePack,
+            WireFormat::Protobuf,
+        ] {
+            let frame = shared_update(ROOM, &change, format).unwrap();
+            let decoded = deserialize_message(&frame, format).unwrap();
+            assert_eq!(serde_json::to_value(decoded.data).unwrap(), update["data"]);
+        }
     }
 
     #[test]
