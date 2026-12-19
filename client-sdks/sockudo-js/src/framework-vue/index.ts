@@ -1,5 +1,11 @@
 import {
+  computed,
   getCurrentInstance,
+  getCurrentScope,
+  onScopeDispose,
+  toValue,
+  watch,
+  type MaybeRefOrGetter,
   inject,
   onBeforeUnmount,
   onMounted,
@@ -12,6 +18,12 @@ import {
   type Ref,
   type ShallowRef,
 } from "vue";
+import {
+  createObjectStore,
+  type LiveObjectOptions,
+  type LiveObjectSnapshot,
+} from "../framework/live_objects";
+export type { LiveObjectOptions, LiveObjectSnapshot } from "../framework/live_objects";
 import type Sockudo from "../core/sockudo";
 import type Channel from "../core/channels/channel";
 import type PresenceChannel from "../core/channels/presence_channel";
@@ -19,6 +31,7 @@ import {
   bindChannelState,
   createChannelSnapshot,
   emptyChannelSnapshot,
+  releaseChannel,
   subscribeToChannel,
   type ChannelHookOptions,
 } from "../framework/shared";
@@ -145,7 +158,7 @@ export function useChannel<TChannel extends Channel = Channel>(
     unbindChannel = null;
 
     if (channel.value) {
-      client.unsubscribe(channelName);
+      releaseChannel(client, channel.value);
     }
 
     applySnapshot(emptyChannelSnapshot());
@@ -173,4 +186,72 @@ export function usePresenceChannel(
   options: ChannelHookOptions = {},
 ): UseChannelResult<PresenceChannel> {
   return useChannel<PresenceChannel>(channelName, options);
+}
+
+type Source = MaybeRefOrGetter<string>;
+
+function useObjectStore<T>(
+  channelName: Source,
+  path: Source,
+  options: LiveObjectOptions,
+  kind?: "map" | "counter",
+) {
+  const client = useSockudo(options.client);
+  const state = shallowRef<LiveObjectSnapshot<T>>({
+    value: undefined,
+    object: undefined,
+    error: null,
+  });
+  let unwatch: (() => void) | undefined;
+  let stopped = false;
+  function start() {
+    if (stopped) return;
+    unwatch = watch(
+      [() => toValue(channelName), () => toValue(path), () => options.enabled !== false],
+      ([channel, key, enabled], _, cleanup) => {
+        const store = createObjectStore<T>(client, channel, key, kind, enabled);
+        cleanup(
+          store.subscribe((next) => {
+            state.value = next;
+          }),
+        );
+      },
+      { immediate: true },
+    );
+  }
+  function stop() {
+    stopped = true;
+    unwatch?.();
+    state.value = { value: undefined, object: undefined, error: null };
+  }
+  if (getCurrentScope()) onScopeDispose(stop);
+  if (getCurrentInstance()) onMounted(start);
+  else start();
+
+  return {
+    value: computed(() => state.value.value),
+    object: computed(() => state.value.object),
+    error: computed(() => state.value.error),
+    stop,
+  };
+}
+
+export function useLiveObject<T = unknown>(
+  channelName: Source,
+  path: Source = "",
+  options: LiveObjectOptions = {},
+) {
+  return useObjectStore<T>(channelName, path, options);
+}
+
+export function useLiveMap<T extends object = Record<string, unknown>>(
+  channelName: Source,
+  path: Source = "",
+  options: LiveObjectOptions = {},
+) {
+  return useObjectStore<T>(channelName, path, options, "map");
+}
+
+export function useLiveCounter(channelName: Source, path: Source, options: LiveObjectOptions = {}) {
+  return useObjectStore<number>(channelName, path, options, "counter");
 }

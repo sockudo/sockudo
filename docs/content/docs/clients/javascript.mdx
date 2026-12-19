@@ -1,6 +1,6 @@
 ---
 title: JavaScript and TypeScript
-description: Use @sockudo/client in browsers, Node.js, workers, React, Vue, React Native, and NativeScript.
+description: Use @sockudo/client in browsers, Node.js, workers, React, Vue, Svelte, React Native, and NativeScript.
 icon: Braces
 ---
 
@@ -19,6 +19,7 @@ pulling in transports the target cannot use:
 | Web Worker | `@sockudo/client/worker` |
 | React hooks | `@sockudo/client/react` |
 | Vue composables | `@sockudo/client/vue` |
+| Svelte LiveObjects stores | `@sockudo/client/svelte` |
 | React Native | `@sockudo/client/react-native` |
 | NativeScript | `@sockudo/client/nativescript` |
 | End-to-end encrypted channels | `@sockudo/client/with-encryption`, `@sockudo/client/worker/with-encryption` |
@@ -650,7 +651,7 @@ export function App() {
 }
 ```
 
-React exports: `SockudoProvider`, `useSockudo`, `useSockudoEvent`, `useChannel`, and
+React channel exports: `SockudoProvider`, `useSockudo`, `useSockudoEvent`, `useChannel`, and
 `usePresenceChannel`. Hook options include `enabled`, `filter`, `delta`, `events`, `onEvent`,
 `onSubscriptionSucceeded`, `onSubscriptionError`, `onMemberAdded`, and `onMemberRemoved`.
 
@@ -681,8 +682,90 @@ const Orders = defineComponent({
 createApp(Orders).use(createSockudoPlugin(client)).mount("#app");
 ```
 
-Vue exports: `createSockudoPlugin`, `provideSockudo`, `useSockudo`, `useSockudoEvent`,
+Vue channel exports: `createSockudoPlugin`, `provideSockudo`, `useSockudo`, `useSockudoEvent`,
 `useChannel`, and `usePresenceChannel`.
+
+### LiveObjects in React, Vue and Svelte
+
+Use a Protocol V2 client and [initialize the scoreboard once](/docs/server/live-objects#start-a-scoreboard)
+on your server. The examples follow the same counter on a private channel. To write from the
+browser, [authorize object publishing](/docs/server/live-objects#native-permissions).
+
+| Watch | React and Vue | Svelte |
+| --- | --- | --- |
+| Root or nested path | `useLiveObject` | `liveObject` |
+| Map | `useLiveMap` | `liveMap` |
+| Counter | `useLiveCounter` | `liveCounter` |
+
+The snapshot contains the current `value`, a writable `object` handle and an `error` if
+synchronization fails. While connecting, both `object` and `value` are undefined. After sync,
+a missing key has a handle with an undefined value. A counter at zero is ready to use.
+A counter or map hook reports a type error if the path contains a different kind of value.
+
+Paths use the same dot notation and backslash escaping as `root.at(path)`. Omit the path to
+watch the root map. Components sharing a client and channel share a subscription and release
+it when the last consumer leaves. Each component follows changes at its selected path.
+
+#### React
+
+Inside a `SockudoProvider`, use the hook directly. You can also pass `{ client, enabled }`
+as the third argument. Set `enabled` to false to suspend observation.
+
+```tsx title="Score.tsx"
+import { useLiveCounter } from "@sockudo/client/react"
+
+export function Score() {
+  const { value, object, error } = useLiveCounter("private-game-42", "game.score")
+  if (error) return <p>{error.message}</p>
+  return <button disabled={value === undefined} onClick={() => object?.increment()}>
+    Score {value ?? "…"}
+  </button>
+}
+```
+
+#### Vue
+
+Use the Vue plugin or pass `{ client }` as the third argument. Channel and path can be
+strings, refs or getters. Vue unwraps the returned refs in templates. Call `stop()` for
+early cleanup or let the component release its subscription on unmount.
+
+```vue title="Score.vue"
+<script setup lang="ts">
+import { useLiveCounter } from "@sockudo/client/vue"
+const { value, object, error } = useLiveCounter("private-game-42", "game.score")
+</script>
+
+<template>
+  <p v-if="error">{{ error.message }}</p>
+  <button v-else :disabled="value === undefined" @click="object?.increment()">
+    Score {{ value ?? "…" }}
+  </button>
+</template>
+```
+
+#### Svelte
+
+Pass the client as the first argument. These readable stores subscribe in the browser
+when the first subscriber appears. Svelte handles cleanup for `$score` automatically.
+
+```svelte title="Score.svelte"
+<script lang="ts">
+  import { liveCounter } from "@sockudo/client/svelte"
+  import { client } from "./realtime"
+  const score = liveCounter(client, "private-game-42", "game.score")
+</script>
+
+{#if $score.error}
+  <p>{$score.error.message}</p>
+{:else}
+  <button disabled={$score.value === undefined} onclick={() => $score.object?.increment()}>
+    Score {$score.value ?? "…"}
+  </button>
+{/if}
+```
+
+Writes return promises. Handle rejected writes in the click handler if the UI needs to
+show permission or network errors. A failed write does not update the displayed count.
 
 ### Laravel Echo
 

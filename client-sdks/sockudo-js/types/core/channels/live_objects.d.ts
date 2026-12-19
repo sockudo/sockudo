@@ -56,6 +56,7 @@ export declare class PathObject {
     get(key: string): PathObject;
     at(path: string): PathObject;
     private node;
+    kind(): "map" | "counter" | "value" | undefined;
     value(): unknown;
     compact(): unknown;
     compactJson(): unknown;
@@ -99,7 +100,7 @@ export declare class Instance {
         unsubscribe: () => void;
     };
 }
-type ObjectsEvent = "syncing" | "synced";
+type ObjectsEvent = "syncing" | "synced" | "disconnected";
 export declare class RealtimeObject {
     private channel;
     private root?;

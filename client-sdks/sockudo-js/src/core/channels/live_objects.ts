@@ -132,6 +132,12 @@ export class PathObject {
   private node() {
     return this.owner.resolve(this.segments);
   }
+  kind(): "map" | "counter" | "value" | undefined {
+    const node = this.node();
+    if (!node) return undefined;
+    if (node.map) return "map";
+    return node.counter ? "counter" : "value";
+  }
   value() {
     const n = this.node();
     return n?.map ? undefined : compact(n, false);
@@ -248,7 +254,7 @@ export class Instance {
   }
 }
 
-type ObjectsEvent = "syncing" | "synced";
+type ObjectsEvent = "syncing" | "synced" | "disconnected";
 
 /** Channel-scoped snapshot. Paths resolve against the latest sync on every read. */
 export class RealtimeObject {
@@ -258,7 +264,11 @@ export class RealtimeObject {
   private pending = new Map<string, (frame?: Frame, error?: Error) => void>();
   private listeners = new Set<(before: Node | undefined, serial: string) => void>();
   private nextId = 0;
-  private lifecycle = { syncing: new Set<() => void>(), synced: new Set<() => void>() };
+  private lifecycle = {
+    syncing: new Set<() => void>(),
+    synced: new Set<() => void>(),
+    disconnected: new Set<() => void>(),
+  };
   on(event: ObjectsEvent, callback: () => void) {
     this.lifecycle[event].add(callback);
     return { unsubscribe: () => this.off(event, callback) };
@@ -306,6 +316,7 @@ export class RealtimeObject {
 
   disconnect() {
     this.root = this.serial = undefined;
+    for (const fn of this.lifecycle.disconnected) fn();
     for (const finish of this.pending.values())
       finish(undefined, new Error("Channel disconnected"));
   }

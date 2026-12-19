@@ -101,6 +101,10 @@ export function createChannelSnapshot<TChannel extends Channel = Channel>(
   };
 }
 
+// All framework bundles must see the same owner count on the SDK channel.
+const ownership = Symbol.for("@sockudo/client.framework.subscriptions");
+type ManagedChannel = Channel & { [ownership]?: number };
+
 export function subscribeToChannel<TChannel extends Channel = Channel>(
   client: Sockudo,
   channelName: string,
@@ -116,7 +120,20 @@ export function subscribeToChannel<TChannel extends Channel = Channel>(
         }
       : undefined;
 
-  return client.subscribe(channelName, subscribeOptions) as TChannel;
+  const previous = client.channel?.(channelName);
+  const external = previous && !previous.subscriptionCancelled;
+  const channel: ManagedChannel = client.subscribe(channelName, subscribeOptions);
+  if (!external || channel[ownership] !== undefined) {
+    channel[ownership] = (channel[ownership] ?? 0) + 1;
+  }
+  return channel as TChannel;
+}
+
+export function releaseChannel(client: Sockudo, channel: ManagedChannel) {
+  // A channel opened by the application belongs to the application.
+  if (!channel[ownership] || --channel[ownership] > 0) return;
+  delete channel[ownership];
+  if (!client.channel || client.channel(channel.name) === channel) client.unsubscribe(channel.name);
 }
 
 /**

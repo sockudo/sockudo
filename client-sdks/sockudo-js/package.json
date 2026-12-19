@@ -48,6 +48,10 @@
       "types": "./react/index.d.ts",
       "default": "./react/index.js"
     },
+    "./svelte": {
+      "types": "./svelte/index.d.ts",
+      "default": "./svelte/index.js"
+    },
     "./vue": {
       "types": "./vue/index.d.ts",
       "default": "./vue/index.js"
@@ -69,6 +73,7 @@
     "worker",
     "with-encryption",
     "react",
+    "svelte",
     "vue",
     "echo",
     "react-native",
@@ -78,15 +83,15 @@
     "clean": "rm -rf dist",
     "build": "bun run clean && bun run build:web",
     "build:all": "bun run clean && bun run build:web && bun run build:node",
-    "build:web": "vite build && vite build --config vite.config.react.ts && vite build --config vite.config.vue.ts && vite build --config vite.config.echo.ts && vite build --config vite.config.filter.ts && vite build --config vite.config.with-encryption.ts",
+    "build:web": "vite build && vite build --config vite.config.react.ts && vite build --config vite.config.vue.ts && vite build --config vite.config.svelte.ts && vite build --config vite.config.echo.ts && vite build --config vite.config.filter.ts && vite build --config vite.config.with-encryption.ts",
     "build:node": "vite build --config vite.config.node.ts && vite build --config vite.config.filter.node.ts && vite build --config vite.config.worker.ts && vite build --config vite.config.worker.with-encryption.ts && vite build --config vite.config.react-native.ts && vite build --config vite.config.nativescript.ts",
     "build:watch": "vite build --watch",
     "check": "bun run typecheck && bun run lint && bun run test",
     "typecheck": "tsc --noEmit",
-    "lint": "oxlint --config .oxlintrc.json src test vite.config.ts vite.config.react.ts vite.config.vue.ts vite.config.echo.ts vite.config.filter.ts vite.config.node.ts vite.config.filter.node.ts vite.config.with-encryption.ts vite.config.worker.ts vite.config.worker.with-encryption.ts vite.config.react-native.ts vite.config.nativescript.ts vitest.config.ts",
-    "lint:fix": "oxlint --config .oxlintrc.json --fix src test vite.config.ts vite.config.react.ts vite.config.vue.ts vite.config.echo.ts vite.config.filter.ts vite.config.node.ts vite.config.filter.node.ts vite.config.with-encryption.ts vite.config.worker.ts vite.config.worker.with-encryption.ts vite.config.react-native.ts vite.config.nativescript.ts vitest.config.ts",
-    "format": "oxfmt src test vite.config.ts vite.config.react.ts vite.config.vue.ts vite.config.echo.ts vite.config.filter.ts vite.config.node.ts vite.config.filter.node.ts vite.config.with-encryption.ts vite.config.worker.ts vite.config.worker.with-encryption.ts vite.config.react-native.ts vite.config.nativescript.ts vitest.config.ts",
-    "format:check": "oxfmt --check src test vite.config.ts vite.config.react.ts vite.config.vue.ts vite.config.echo.ts vite.config.filter.ts vite.config.node.ts vite.config.filter.node.ts vite.config.with-encryption.ts vite.config.worker.ts vite.config.worker.with-encryption.ts vite.config.react-native.ts vite.config.nativescript.ts vitest.config.ts",
+    "lint": "oxlint --config .oxlintrc.json src test vite.config.ts vite.config.react.ts vite.config.vue.ts vite.config.svelte.ts vite.config.echo.ts vite.config.filter.ts vite.config.node.ts vite.config.filter.node.ts vite.config.with-encryption.ts vite.config.worker.ts vite.config.worker.with-encryption.ts vite.config.react-native.ts vite.config.nativescript.ts vitest.config.ts",
+    "lint:fix": "oxlint --config .oxlintrc.json --fix src test vite.config.ts vite.config.react.ts vite.config.vue.ts vite.config.svelte.ts vite.config.echo.ts vite.config.filter.ts vite.config.node.ts vite.config.filter.node.ts vite.config.with-encryption.ts vite.config.worker.ts vite.config.worker.with-encryption.ts vite.config.react-native.ts vite.config.nativescript.ts vitest.config.ts",
+    "format": "oxfmt src test vite.config.ts vite.config.react.ts vite.config.vue.ts vite.config.svelte.ts vite.config.echo.ts vite.config.filter.ts vite.config.node.ts vite.config.filter.node.ts vite.config.with-encryption.ts vite.config.worker.ts vite.config.worker.with-encryption.ts vite.config.react-native.ts vite.config.nativescript.ts vitest.config.ts",
+    "format:check": "oxfmt --check src test vite.config.ts vite.config.react.ts vite.config.vue.ts vite.config.svelte.ts vite.config.echo.ts vite.config.filter.ts vite.config.node.ts vite.config.filter.node.ts vite.config.with-encryption.ts vite.config.worker.ts vite.config.worker.with-encryption.ts vite.config.react-native.ts vite.config.nativescript.ts vitest.config.ts",
     "test": "vitest run",
     "test:watch": "vitest"
   },

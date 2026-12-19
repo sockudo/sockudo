@@ -6,6 +6,7 @@ Sockudo JavaScript client SDK with modern runtime targets:
 - Web Worker
 - React hooks
 - Vue composables
+- Svelte readable stores for LiveObjects
 - React Native
 - NativeScript
 
@@ -349,6 +350,7 @@ Available React exports:
 - `useSockudoEvent`
 - `useChannel`
 - `usePresenceChannel`
+- `useLiveObject`, `useLiveMap`, `useLiveCounter`
 
 ## Vue Composables
 
@@ -392,6 +394,7 @@ Available Vue exports:
 - `useSockudoEvent`
 - `useChannel`
 - `usePresenceChannel`
+- `useLiveObject`, `useLiveMap`, `useLiveCounter`
 
 ## Laravel Echo
 
@@ -576,3 +579,40 @@ arrays as base64. Listen for `syncing` and `synced` with `channel.object.on()`.
 The SDK synchronizes the channel root and follows versioned snapshots.
 Changes between snapshots can be coalesced. Persistence depends on the
 server’s configured object store. The in-memory store loses state on restart.
+
+### LiveObjects in React, Vue and Svelte
+
+Use the Protocol V2 setup above and initialize the counter once. Components
+sharing a channel can watch different paths. The last consumer releases the
+subscription unless the application already owned it.
+
+| Watch | React and Vue | Svelte |
+| --- | --- | --- |
+| Root or nested path | `useLiveObject` | `liveObject` |
+| Map | `useLiveMap` | `liveMap` |
+| Counter | `useLiveCounter` | `liveCounter` |
+
+```ts
+// React, inside a SockudoProvider
+import { useLiveCounter } from "@sockudo/client/react";
+const { value, object, error } = useLiveCounter("private-game-42", "game.score");
+```
+
+```ts
+// Vue, inside setup() with createSockudoPlugin
+import { useLiveMap } from "@sockudo/client/vue";
+const { value: game, stop } = useLiveMap<{ score: number }>("private-game-42", "game");
+console.log(game.value?.score);
+```
+
+```ts
+// Svelte, inside the component script. Render $score.value in the template.
+import { liveCounter } from "@sockudo/client/svelte";
+const score = liveCounter(client, "private-game-42", "game.score");
+```
+
+The snapshot exposes a compact `value`, a writable `object` path and a sync
+`error`. Both value and object are undefined during initial sync. A missing
+key has an undefined value after sync. Vue returns refs and a `stop()` function.
+React and Vue accept `{ client, enabled }` as the third argument. Svelte stores
+subscribe lazily in the browser. See the [component examples](https://sockudo.io/docs/clients/javascript#liveobjects-in-react-vue-and-svelte).
