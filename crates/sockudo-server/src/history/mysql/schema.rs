@@ -43,6 +43,15 @@ impl MySqlHistoryStore {
     }
 
     pub(super) async fn ensure_tables(&self) -> Result<()> {
+        let create_objects = format!(
+            "CREATE TABLE IF NOT EXISTS {} (
+                channel_key BINARY(64) PRIMARY KEY,
+                document LONGTEXT CHARACTER SET utf8mb4 NOT NULL,
+                expires_at DATETIME(6) NOT NULL,
+                INDEX expiry (expires_at)
+            ) ENGINE=InnoDB",
+            self.objects.table
+        );
         let create_streams = format!(
             r#"
             CREATE TABLE IF NOT EXISTS {} (
@@ -249,6 +258,7 @@ impl MySqlHistoryStore {
             self.tables.annotation_events
         );
         for sql in [
+            create_objects,
             create_streams,
             create_entries,
             create_version_streams,

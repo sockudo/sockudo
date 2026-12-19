@@ -17,6 +17,12 @@ use super::{DynamoDbHistoryStore, StoredEntryRecord, StoredStreamRecord};
 
 #[async_trait::async_trait]
 impl HistoryStore for DynamoDbHistoryStore {
+    fn live_object_store(
+        self: std::sync::Arc<Self>,
+    ) -> Option<std::sync::Arc<dyn sockudo_core::live_object_store::LiveObjectStore>> {
+        Some(self)
+    }
+
     async fn reserve_publish_position(
         &self,
         app_id: &str,
@@ -531,12 +537,52 @@ mod tests {
         let config = HistoryConfig {
             enabled: true,
             backend: sockudo_core::options::HistoryBackend::DynamoDb,
+            dynamodb: sockudo_core::options::DynamoDbHistoryConfig {
+                table_prefix: settings.table_name.clone(),
+                ..Default::default()
+            },
             ..HistoryConfig::default()
         };
 
         create_dynamodb_history_store(&settings, config, None, None)
             .await
             .unwrap()
+    }
+
+    #[tokio::test]
+    async fn dynamodb_live_objects_compare_exchange_and_expiry() {
+        if !is_dynamodb_available().await {
+            assert!(
+                std::env::var_os("SOCKUDO_REQUIRE_LIVE_OBJECT_STORES").is_none(),
+                "Required DynamoDB test server unavailable"
+            );
+            eprintln!("Skipping test: DynamoDB not available");
+            return;
+        }
+        let store = build_store().await.live_object_store().unwrap();
+        let key = "b".repeat(64);
+        let capacity = 399 * 1024;
+        assert!(
+            store
+                .compare_exchange(&key, None, &"x".repeat(capacity + 1), 60)
+                .await
+                .is_err()
+        );
+        let document = "x".repeat(capacity);
+        assert!(
+            store
+                .compare_exchange(&key, None, &document, 60)
+                .await
+                .unwrap()
+        );
+        assert!(
+            store
+                .compare_exchange(&key, Some(&document), "expired", 0)
+                .await
+                .unwrap()
+        );
+        assert_eq!(store.read(&key).await.unwrap(), None);
+        crate::history::live_object_tests::conformance(store).await;
     }
 
     async fn seed_time_series(

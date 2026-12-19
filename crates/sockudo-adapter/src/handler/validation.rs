@@ -537,7 +537,7 @@ impl ConnectionHandler {
         validate_namespace_permission(namespace, channel, "subscribe")
     }
 
-    async fn validate_v2_namespace_publish_permissions(
+    pub(super) async fn validate_v2_namespace_publish_permissions(
         &self,
         app_config: &App,
         channel: &str,

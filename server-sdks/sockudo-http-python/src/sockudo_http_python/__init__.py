@@ -35,7 +35,11 @@ from .client import (
     sign,
 )
 
+from .live_objects import AsyncHttpObject, HttpObject
+
 __all__ = [
+    "AsyncHttpObject",
+    "HttpObject",
     "AnnotationEventsParams",
     "ApnsChannelStoragePolicy",
     "ApnsLiveActivityEvent",

@@ -11,6 +11,7 @@
     "history-recovery",
     "indestructibility-simulator",
     "mutable-messages",
+    "live-objects",
     "webhooks",
     "push-notifications",
     "apple-live-activities",

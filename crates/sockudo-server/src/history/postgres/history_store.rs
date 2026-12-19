@@ -15,12 +15,14 @@ use sqlx::{PgPool, Row, postgres::PgPoolOptions};
 
 use super::HistoryTables;
 use super::history_record::HistoryStreamRecord;
+use super::live_objects;
 use super::stream_state::{
     HistoryDegradedState, degraded_channel_key, get_cached_channel_degraded, resolve_runtime_state,
 };
 use super::writers::WriterHandle;
 
 pub struct PostgresHistoryStore {
+    pub(super) objects: live_objects::ObjectQueries,
     pub(super) pool: PgPool,
     pub(super) config: HistoryConfig,
     pub(super) tables: HistoryTables,
@@ -41,6 +43,7 @@ impl PostgresHistoryStore {
         metrics: Option<Arc<dyn MetricsInterface + Send + Sync>>,
         cache_manager: Option<Arc<dyn CacheManager + Send + Sync>>,
     ) -> Result<Self> {
+        let objects = live_objects::ObjectQueries::new(&config.postgres.table_prefix);
         let password = urlencoding::encode(&db_config.password);
         let connection_string = format!(
             "postgresql://{}:{}@{}:{}/{}",
@@ -82,6 +85,7 @@ impl PostgresHistoryStore {
         };
 
         let store = Self {
+            objects,
             pool,
             config,
             tables,

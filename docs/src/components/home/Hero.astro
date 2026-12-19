@@ -30,8 +30,8 @@ const installs = [
       </h1>
 
       <p class="hero-lede" data-hero-in>
-        A high-performance, self-hosted WebSocket server written in <strong>Rust</strong>. Keep the Pusher clients you already ship — then
-        unlock recovery, history, mutable messages, push and AI streaming the moment you need them.
+        <strong>A drop-in replacement for Pusher Channels and Ably.</strong> Self-host your realtime server in Rust.
+        Ably realtime requires WebSocket, with no fallback transports. <a href="/docs/reference/compatibility">Check supported APIs</a>
       </p>
 
       <div class="hero-ctas" data-hero-in>
@@ -74,7 +74,7 @@ const installs = [
       </div>
 
       <ul class="proof" data-hero-in>
-        <li><Check size={14} /> Pusher Protocol V1 compatible</li>
+        <li><Check size={14} /> Pusher &amp; Ably compatibility</li>
         <li><Check size={14} /> MIT licensed</li>
         <li><Check size={14} /> 8 horizontal fanout backends</li>
         <li><Check size={14} /> 16 official SDKs</li>
@@ -197,6 +197,10 @@ const installs = [
     color: var(--fg-muted);
     max-width: 560px;
     margin: 0 0 32px;
+  }
+  .hero-lede a {
+    text-decoration: underline;
+    text-underline-offset: 0.18em;
   }
   .hero-lede strong {
     color: var(--fg);
@@ -499,6 +503,11 @@ const installs = [
   @media (max-width: 1100px) {
     .float-cards {
       display: none;
+    }
+  }
+  @media (max-width: 360px) {
+    .hero-title {
+      font-size: 13vw;
     }
   }
   @media (max-width: 760px) {

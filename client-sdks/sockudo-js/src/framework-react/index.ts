@@ -6,8 +6,15 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type ReactNode,
 } from "react";
+import {
+  createObjectStore,
+  type LiveObjectOptions,
+  type LiveObjectSnapshot,
+} from "../framework/live_objects";
+export type { LiveObjectOptions, LiveObjectSnapshot } from "../framework/live_objects";
 import type Sockudo from "../core/sockudo";
 import type Channel from "../core/channels/channel";
 import type PresenceChannel from "../core/channels/presence_channel";
@@ -15,6 +22,7 @@ import {
   bindChannelState,
   createChannelSnapshot,
   emptyChannelSnapshot,
+  releaseChannel,
   subscribeToChannel,
   type ChannelHookOptions,
   type ChannelStateSnapshot,
@@ -117,7 +125,7 @@ export function useChannel<TChannel extends Channel = Channel>(
 
     return () => {
       unbind();
-      client.unsubscribe(channelName);
+      releaseChannel(client, channel);
       setSnapshot(emptyChannelSnapshot<TChannel>());
     };
   }, [client, channelName, options.enabled, subscriptionKey]);
@@ -133,4 +141,39 @@ export function usePresenceChannel(
   options: ChannelHookOptions = {},
 ): UseChannelResult<PresenceChannel> {
   return useChannel<PresenceChannel>(channelName, options);
+}
+
+function useObjectStore<T>(
+  channelName: string,
+  path: string,
+  options: LiveObjectOptions,
+  kind?: "map" | "counter",
+): LiveObjectSnapshot<T> {
+  const client = useSockudo(options.client);
+  const enabled = options.enabled !== false;
+  const store = useMemo(
+    () => createObjectStore<T>(client, channelName, path, kind, enabled),
+    [client, channelName, path, kind, enabled],
+  );
+  return useSyncExternalStore(store.subscribe, store.getSnapshot, store.getServerSnapshot);
+}
+
+export function useLiveObject<T = unknown>(
+  channelName: string,
+  path = "",
+  options: LiveObjectOptions = {},
+) {
+  return useObjectStore<T>(channelName, path, options);
+}
+
+export function useLiveMap<T extends object = Record<string, unknown>>(
+  channelName: string,
+  path = "",
+  options: LiveObjectOptions = {},
+) {
+  return useObjectStore<T>(channelName, path, options, "map");
+}
+
+export function useLiveCounter(channelName: string, path: string, options: LiveObjectOptions = {}) {
+  return useObjectStore<number>(channelName, path, options, "counter");
 }

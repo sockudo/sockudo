@@ -245,6 +245,7 @@ pub(crate) struct ChannelInner {
     pub shared: Weak<Shared>,
     pub dispatcher: Dispatcher,
     pub state: Mutex<ChannelState>,
+    pub objects: std::sync::OnceLock<crate::live_objects::State>,
 }
 
 impl fmt::Debug for ChannelInner {
@@ -445,6 +446,7 @@ impl ChannelInner {
             kind: ChannelKind::from_name(name),
             shared: Arc::downgrade(shared),
             dispatcher: Dispatcher::default(),
+            objects: Default::default(),
             state: Mutex::new(ChannelState {
                 sub: SubState::Unsubscribed,
                 options: SubscribeOptions::default(),
@@ -630,6 +632,14 @@ impl ChannelInner {
             }
             return;
         }
+        if matches!(
+            name,
+            "sockudo:object_sync" | "sockudo:object" | "sockudo:object_ack"
+        ) && let Some(objects) = self.objects.get()
+            && objects.receive(event.value())
+        {
+            self.request_object_sync(shared, out);
+        }
         if let Some(platform) = strip_platform(name) {
             if platform == "subscription_error" {
                 let mut state = self.state.lock();
@@ -683,7 +693,27 @@ impl ChannelInner {
             }
             return;
         }
+        if shared.config.protocol.is_v2()
+            && self.kind != ChannelKind::PrivateEncrypted
+            && self
+                .objects
+                .get()
+                .is_some_and(crate::live_objects::State::begin_sync)
+        {
+            self.request_object_sync(shared, out);
+        }
         self.emit_renamed(event, shared.prefix.event("subscription_succeeded"));
+    }
+
+    fn request_object_sync(&self, shared: &Shared, out: &mut Vec<Message>) {
+        match shared.encode(
+            "sockudo:object_sync",
+            Some(&self.name),
+            br#"{"requestId":"resync","delta":true}"#,
+        ) {
+            Ok(message) => out.push(message),
+            Err(error) => shared.report_error(error),
+        }
     }
 
     fn handle_encrypted(&self, shared: &Arc<Shared>, event: &Arc<Event>) {
@@ -978,6 +1008,9 @@ pub(crate) fn prepare_resubscribe(
 pub(crate) fn disconnect_all(shared: &Shared) {
     let mut forget = Vec::new();
     for channel in shared.channels.read().values() {
+        if let Some(objects) = channel.objects.get() {
+            objects.reset();
+        }
         let mut state = channel.state.lock();
         if matches!(
             state.sub,
@@ -1009,6 +1042,9 @@ pub(crate) fn unsubscribe(shared: &Arc<Shared>, name: &str) {
     let Some(channel) = shared.channel(name) else {
         return;
     };
+    if let Some(objects) = channel.objects.get() {
+        objects.reset();
+    }
     enum Next {
         Keep,
         Forget,

@@ -32,18 +32,22 @@ fn app_api_limit(app: &App, method: &str, path: &str, body: &[u8]) -> Option<App
     let is_read = method.eq_ignore_ascii_case("GET") || method.eq_ignore_ascii_case("HEAD");
     let (kind, max_per_second, cost) = if is_read {
         ("read_requests", limits.max_read_requests_per_second?, 1)
-    } else if method.eq_ignore_ascii_case("POST") && path.ends_with("/batch_events") {
+    } else if method.eq_ignore_ascii_case("POST")
+        && (path.ends_with("/batch_events") || path.ends_with("/object"))
+    {
         // Parse the batch only when the limit will actually be enforced;
         // unlimited apps skip the extra full-body parse.
         let max_backend_events = limits
             .max_backend_events_per_second
             .filter(|limit| *limit > 0)?;
-        let events = sonic_rs::get(body, &["batch"])
-            .ok()
-            .and_then(|batch| {
+        let batch = if path.ends_with("/object") {
+            sonic_rs::from_slice::<Vec<serde::de::IgnoredAny>>(body).ok()
+        } else {
+            sonic_rs::get(body, &["batch"]).ok().and_then(|batch| {
                 sonic_rs::from_str::<Vec<serde::de::IgnoredAny>>(batch.as_raw_str()).ok()
             })
-            .map_or(1, |batch| batch.len().max(1));
+        };
+        let events = batch.map_or(1, |batch| batch.len().max(1));
         (
             "backend_events",
             max_backend_events,
@@ -75,7 +79,7 @@ async fn enforce_app_api_limit(
     // Reject before the limiter is charged: an oversized batch will be
     // rejected by the handler anyway, and here it would consume the app's
     // event budget or one Redis zset member per event.
-    if path.ends_with("/batch_events")
+    if (path.ends_with("/batch_events") || path.ends_with("/object"))
         && let Some(max_batch) = app.event_batch_size_limit()
         && limit.cost > max_batch
     {
@@ -326,6 +330,19 @@ mod tests {
                 kind: "backend_events",
                 max_per_second: 20,
                 cost: 3
+            })
+        );
+        assert_eq!(
+            app_api_limit(
+                &app,
+                "POST",
+                "/apps/app-1/channels/room/object",
+                br#"[{},{}]"#
+            ),
+            Some(AppApiLimit {
+                kind: "backend_events",
+                max_per_second: 20,
+                cost: 2
             })
         );
         assert_eq!(

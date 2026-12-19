@@ -743,32 +743,34 @@ where
                 let consumer_span =
                     crate::telemetry::request_consumer_span(&request, &request_horizontal.node_id);
                 let horizontal_clone = request_horizontal.clone();
-                let transport_clone = transport_for_request.clone();
+                // A heartbeat is the only request requiring a follow-up publish.
+                // Never clone transport state or batched channel lists for hints.
+                let heartbeat = (request.request_type == RequestType::Heartbeat)
+                    .then(|| (request.node_id.clone(), transport_for_request.clone()));
                 Box::pin(async move {
-                    let node_id = horizontal_clone.node_id.clone();
+                    let node_id = &horizontal_clone.node_id;
 
-                    if request.node_id == node_id {
+                    if &request.node_id == node_id {
                         return Err(Error::OwnRequestIgnored);
                     }
 
                     // Check if this is a targeted request for another node
                     if let Some(ref target_node) = request.target_node_id
-                        && target_node != &node_id
+                        && target_node != node_id
                     {
                         // Not for us, ignore silently
                         return Err(Error::RequestNotForThisNode);
                     }
 
-                    let response = horizontal_clone.process_request(request.clone()).await?;
+                    let fire_and_forget = request.request_type.is_fire_and_forget();
+                    let response = horizontal_clone.process_request(request).await?;
 
                     // Check if this was a heartbeat that detected a new node
-                    if request.request_type == RequestType::Heartbeat && response.exists {
+                    if response.exists && let Some((new_node_id, transport_for_task)) = heartbeat {
                         // New node detected, send our presence state to it
                         // Spawn task to avoid blocking request processing
-                        let new_node_id = request.node_id.clone();
-                        let horizontal_clone_for_task = horizontal_clone.clone();
-                        let transport_for_task = transport_clone.clone();
-                        let node_id = horizontal_clone.node_id.clone();
+                        let node_id = node_id.clone();
+                        let horizontal_clone_for_task = horizontal_clone;
 
                         tokio::spawn(async move {
                             // Answer at once instead of at our next periodic heartbeat: until
@@ -801,7 +803,7 @@ where
                     }
 
                     // No peer is waiting for a response, skip publishing.
-                    if request.request_type.is_fire_and_forget() {
+                    if fire_and_forget {
                         return Err(Error::NoResponseNeeded);
                     }
 

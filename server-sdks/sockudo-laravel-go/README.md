@@ -150,3 +150,17 @@ _ = raw
 ```sh
 go test ./...
 ```
+
+## LiveObjects
+
+Use the matching [Go HTTP SDK](../sockudo-http-go/README.md#liveobjects) from this
+checkout. Until a release includes these methods, use a local Go workspace with both
+modules and override the pinned HTTP dependency with the sibling module.
+
+```go
+raw, err := c.SDKWithContext(ctx)
+if err != nil { return err }
+object := raw.Object("room")
+_, err = object.Publish(map[string]any{"path": "votes", "counterCreate": map[string]int{"count": 0}})
+if err != nil { return err }
+```

@@ -69,7 +69,12 @@ func createRequestURL(method, host, path, key, secret, timestamp string, secure 
 	if err != nil {
 		return "", err
 	}
-	endpoint.RawQuery = unescapeURL(params)
+	if params.Has("path") {
+		// LiveObjects map keys may contain query delimiters.
+		endpoint.RawQuery = params.Encode()
+	} else {
+		endpoint.RawQuery = unescapeURL(params)
+	}
 
 	return endpoint.String(), nil
 }

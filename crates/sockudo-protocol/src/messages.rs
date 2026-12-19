@@ -2128,7 +2128,7 @@ impl PusherMessage {
             | CANONICAL_PRESENCE_UPDATE
             | CANONICAL_DELTA => FrameKind::Data,
             // ANNOTATION_EVENT_NAME and MESSAGE_SUMMARY_EVENT_NAME.
-            "annotation" | "message" => FrameKind::Data,
+            "annotation" | "message" | "object" => FrameKind::Data,
             // sockudo:message.{create,update,delete,append}.
             c if c.starts_with("message.") => FrameKind::Data,
             // Control frames.
@@ -2252,10 +2252,15 @@ impl PusherMessage {
         }
     }
     pub fn channel_event<S: Into<String>>(event: S, channel: S, data: Value) -> Self {
+        Self::channel_event_data(event, channel, MessageData::String(data.to_string()))
+    }
+
+    /// Build a channel event retaining the supplied wire representation.
+    pub fn channel_event_data<S: Into<String>>(event: S, channel: S, data: MessageData) -> Self {
         Self {
             event: Some(event.into()),
             channel: Some(channel.into()),
-            data: Some(MessageData::String(data.to_string())),
+            data: Some(data),
             name: None,
             user_id: None,
             sequence: None,

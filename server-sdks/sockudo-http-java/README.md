@@ -373,3 +373,15 @@ Manage iOS 18 APNs broadcast channels with `createApnsLiveActivityChannel`,
 ## License
 
 This code is free to use under the terms of the MIT license.
+
+## LiveObjects
+
+Create a counter and increment it in one signed batch. See the [operation formats](../README.md#liveobjects-over-signed-http) for maps, typed reads, and IDs. Use `generateObjectId` to precompute an ID.
+
+```java
+var object = sockudo.object("room");
+Result published = object.publish(List.of(
+    Map.of("path", "votes", "counterCreate", Map.of("count", 0)),
+    Map.of("path", "votes", "counterInc", Map.of("number", 1))));
+Result votes = object.get(Map.of("path", "votes"));
+```

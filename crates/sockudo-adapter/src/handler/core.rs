@@ -64,6 +64,11 @@ impl ConnectionHandler {
         // Extract channel name from message
         let channel_name = self.extract_channel_from_unsubscribe_message(message)?;
 
+        #[cfg(feature = "v2")]
+        if let Some(mut subscriptions) = self.object_subscriptions.get_mut(socket_id) {
+            subscriptions.remove(&channel_name);
+        }
+
         // Capture the channel's identity before unsubscribe clears its membership.
         // The connection's user_id may belong to signin or another presence channel.
         let member = if channel_name.starts_with("presence-") {

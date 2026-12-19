@@ -5,16 +5,17 @@ import { ArrowRight } from '@lucide/astro';
 <section class="sec migrate" id="migrate" aria-labelledby="migrate-title">
   <div class="sec-inner split">
     <div class="copy" data-reveal>
-      <span class="eyebrow">Zero-rewrite migration</span>
-      <h2 id="migrate-title" class="sec-title">Change one hostname.<br /><span class="grad">Keep every client.</span></h2>
+      <span class="eyebrow">Migrate from Pusher or Ably</span>
+      <h2 id="migrate-title" class="sec-title">Keep your SDK.<br /><span class="grad">Run your own server.</span></h2>
       <p class="sec-lede">
-        Protocol V1 is a strict Pusher compatibility target: same channels, same auth signatures, same HTTP publish API. Point pusher-js or
-        Laravel Echo at Sockudo and ship. Adopt Protocol V2 later, one app at a time.
+        Point pusher-js or Laravel Echo at Sockudo using Protocol V1. For Ably, configure your endpoint
+        and credentials and select WebSocket for realtime. Comet and HTTP polling are unavailable.
       </p>
       <ul class="ticks">
         <li>Public, private, presence and encrypted channels</li>
         <li>Pusher-signed HTTP API, batch triggers and webhooks</li>
-        <li>Opt-in Ably REST + WebSocket compatibility facade</li>
+        <li>Opt-in Ably REST and WebSocket support</li>
+        <li><a href="/docs/server/live-objects">LiveObjects maps and counters</a> for Ably and Sockudo V2</li>
       </ul>
       <a class="link-arrow" href="/docs/getting-started/migration">Read the migration guide <ArrowRight size={16} /></a>
     </div>

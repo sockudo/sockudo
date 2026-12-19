@@ -27,6 +27,18 @@ describe Sockudo::Channel do
     stub_request(:post, sockudo_url_regexp).to_raise(err)
   end
 
+  describe '#object' do
+    it 'publishes a batch and reads a scalar path' do
+      route = %r{/apps/20/channels/test_channel/object}
+      stub_request(:post, route).with(body: '[{"path":"score","counterCreate":{"count":5}}]').to_return(body: '{"messageId":"m"}')
+      stub_request(:get, route).to_return(body: '5')
+      object = @channel.object
+      expect(object.publish(path: 'score', counterCreate: { count: 5 })).to eq({ messageId: 'm' })
+      expect(object.get(path: 'score')).to eq(5)
+      expect(object.generate_object_id(mapCreate: {})[:initialValue]).to eq('{"semantics":0}')
+    end
+  end
+
   describe '#trigger!' do
     it 'should use @client.trigger internally' do
       expect(@client).to receive(:trigger)

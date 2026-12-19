@@ -1,18 +1,23 @@
 ---
 title: Sockudo Documentation
-description: "Build, operate, and extend Sockudo: the self-hosted Rust realtime server with Pusher compatibility, Protocol V2, clustered fanout, recovery, history, push, and official SDKs."
+description: Self-host a drop-in replacement for supported Pusher Channels and Ably clients. Ably realtime requires WebSocket.
 icon: House
 full: true
 ---
 
-Sockudo is a self-hosted realtime server written in Rust. It speaks the Pusher Channels protocol, so existing Pusher clients and server libraries work against it, and it adds a native protocol for durable history, connection recovery, mutable messages, and other features Pusher does not offer. Start here whether you are replacing Pusher, building a new realtime product, or evaluating Sockudo for a clustered production deployment.
+Sockudo is a self-hosted Rust server and a **drop-in replacement for supported Pusher Channels and Ably clients**.
+Keep your SDK and [configure it for Sockudo](/docs/getting-started/migration).
+Ably REST and WebSocket support is opt-in. Realtime requires WebSocket because Comet, SSE and HTTP polling are unavailable.
+
+[LiveObjects](/docs/server/live-objects) lets Ably and native Sockudo V2 clients share maps and counters on a channel.
+Use V2 for recovery, rewind, mutable messages and annotations.
 
 <DocsHub />
 
 <Cards>
   <Card title="Install and verify" href="/docs/getting-started/installation" description="Run Sockudo locally, choose features, inspect health probes, and understand the default development app." />
   <Card title="Connect the first loop" href="/docs/getting-started/first-connection" description="Subscribe from a client, publish from a trusted backend, add idempotency, and confirm metrics move." />
-  <Card title="Migrate from Pusher" href="/docs/getting-started/migration" description="Map pusher-js, Laravel Echo, Channels auth, event names, and publish calls onto Sockudo." />
+  <Card title="Migrate from Pusher or Ably" href="/docs/getting-started/migration" description="Configure Pusher clients, Laravel Echo or Ably REST and WebSocket clients." />
   <Card title="Design Protocol V2 streams" href="/docs/clients/protocol-v2" description="Use message IDs, serial continuity, rewind, deltas, tag filters, annotations, and recovery." />
   <Card title="Deploy to production" href="/docs/deployment" description="Choose a topology, configure files and secrets, tune hosts, and deploy on VMs, containers, Kubernetes, or cloud platforms." />
   <Card title="Reference the API" href="/docs/reference/http-endpoints" description="Find every server endpoint for publishing, channel state, history, mutations, annotations, push, and operations." />
@@ -28,6 +33,7 @@ These terms appear on every page of the documentation.
 | Channel | A named stream that clients subscribe to. The name prefix (`private-`, `presence-`, `private-encrypted-`) decides whether a subscription needs your backend's approval. |
 | Event | A named message published to one or more channels, such as `order.created`. |
 | Protocol V1 | The Pusher-compatible wire protocol. It is the default, so `pusher-js`, Laravel Echo, and Pusher server SDKs keep working unchanged. |
+| Ably compatibility | An optional REST and WebSocket interface that shares native Sockudo state. |
 | Protocol V2 | Sockudo's native wire protocol. Clients opt in, and V2 adds `message_id`, `serial`, and `stream_id` metadata plus recovery, rewind, deltas, filters, and more. |
 | Adapter | The layer that relays broadcasts and presence between Sockudo nodes. The `local` adapter serves a single node; Redis, NATS, Kafka, and others connect a cluster. |
 | App manager | Where app records live: inline in the config file (`memory`) or in a database such as PostgreSQL or MySQL. |

@@ -678,10 +678,12 @@ pub(super) fn send_publish_nack(
     code: u32,
     message: impl Into<String>,
 ) {
-    let status = if (40100..40200).contains(&code) {
-        StatusCode::UNAUTHORIZED
-    } else {
-        StatusCode::BAD_REQUEST
+    let status = match code {
+        40100..=40199 => StatusCode::UNAUTHORIZED,
+        40400 => StatusCode::NOT_FOUND,
+        41300 => StatusCode::PAYLOAD_TOO_LARGE,
+        50300 => StatusCode::SERVICE_UNAVAILABLE,
+        _ => StatusCode::BAD_REQUEST,
     };
     send_protocol(
         sender,

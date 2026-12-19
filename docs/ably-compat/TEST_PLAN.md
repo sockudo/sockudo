@@ -9,7 +9,7 @@ facade. Native AI Transport uses Cargo feature `ai-transport`; the facade additi
 Every pull request runs `.github/workflows/ably-upstream-compat.yml`. It builds the pull request's
 Sockudo binary once, records all resolved revisions, and tests the current `main` branches of:
 
-- `ably/ably-js` in Node over WebSocket;
+- `ably/ably-js` in Node using upstream transport defaults;
 - `ably/ably-go` using its official unit suite and its official integration suite in JSON and
   MsgPack with the race detector; and
 - `ably/ably-ai-transport-js` using its complete unit and integration suites.
@@ -18,16 +18,13 @@ No Ably credentials or long-lived test app are required. The local provisioner c
 randomly keyed Sockudo children from repository configuration, so the workflow remains usable from
 fork pull requests.
 
-The discovered ably-js files exclude exactly:
-
-- `test/rest/liveobjects.test.js` and `test/realtime/liveobjects.test.js`, because Live Objects is
-  outside the advertised surface; and
-- `test/realtime/transports.test.js`, because Sockudo realtime is WebSocket-only.
-
-Three exact ably-js assertions are filtered because the local topology necessarily replaces their
-SDK defaults: the Comet transport inventory and two default TLS/port assertions. Every other
-discovered unit, REST, and realtime test runs. `ABLY_TEST_TRANSPORTS=web_socket` forces parameterized
-realtime cases onto the advertised transport.
+The Node lane uses the SDK's default Mocha discovery with no title, transport or file filters.
+It records every result and separates [known Comet failures](../../tests/ably-compat/README.md)
+only when the local endpoint returned HTTP 404. The independent WebSocket lane runs the full
+WebSocket configuration, and the focused LiveObjects lane runs both JavaScript object files.
+Either lane fails on any test failure. A fourth lane runs the TypeScript object unit,
+integration and proxy suites against local fixtures. Its helper patch applies only in that
+checkout and leaves test assertions intact.
 
 The ably-go patches load the generated static app, point the JWT authURL and stats-fixture helpers
 at bounded loopback services, and adapt HTTPS/WSS only when the explicit test environment flag is
@@ -110,7 +107,7 @@ Do not claim full Ably platform support. For a tag with attached passing release
 the accurate claim is:
 
 > Sockudo implements a community-maintained Ably REST and WebSocket compatibility surface,
-> excluding Live Objects and non-WebSocket realtime transports. Sockudo is not an Ably product and
+> including LiveObjects where verified for that tag. Sockudo is not an Ably product and
 > is not supported by Ably.
 
 Security, fuzz, chaos, and performance evidence remain independent product release gates.

@@ -5,9 +5,10 @@
 </p>
 
 <p align="center">
-  A self-hosted, high-performance WebSocket server written in Rust.<br>
-  Pusher-compatible at the edge, with recovery, history, mutable messages, push and AI Transport
-  when you need them.
+  <b>A drop-in replacement for Pusher Channels and Ably</b> for apps using the supported APIs. Self-hosted in Rust.<br>
+  Ably support is opt-in. REST and WebSocket are supported. Realtime fallback transports such as Comet are unavailable.<br>
+  <a href="https://sockudo.io/docs/reference/compatibility">Check compatibility</a> ·
+  <a href="https://sockudo.io/docs/server/live-objects">Use LiveObjects</a>
 </p>
 
 <p align="center">
@@ -30,7 +31,7 @@
   <a href="https://sockudo.io"><b>Website</b></a> ·
   <a href="https://sockudo.io/docs"><b>Documentation</b></a> ·
   <a href="https://sockudo.io/docs/getting-started/installation"><b>Install</b></a> ·
-  <a href="https://sockudo.io/docs/getting-started/migration"><b>Migrate from Pusher</b></a> ·
+  <a href="https://sockudo.io/docs/getting-started/migration"><b>Migrate from Pusher or Ably</b></a> ·
   <a href="https://discord.gg/ySfNxfh2gZ"><b>Discord</b></a>
 </p>
 
@@ -40,6 +41,7 @@
     <a href="#install">Install</a> ·
     <a href="#protocols">Protocols</a> ·
     <a href="#sdks">SDKs</a> ·
+    <a href="#liveobjects">LiveObjects</a> ·
     <a href="#ai-transport">AI Transport</a> ·
     <a href="#mcp-for-ai-agents">MCP</a> ·
     <a href="#configuration">Configuration</a> ·
@@ -52,9 +54,10 @@
 ## Why Sockudo
 
 - **Keep the clients you already ship.** Protocol V1 is a strict Pusher compatibility target: point
-  `pusher-js` or Laravel Echo at Sockudo, keep your channel auth and signed HTTP publishing, and ship.
+  `pusher-js` or Laravel Echo at Sockudo and keep channel auth and signed HTTP publishing.
+  For Ably, enable `ably-compat`, configure the endpoint and credentials, and use WebSocket for realtime.
 - **Grow into durable realtime.** Protocol V2 adds serials and message IDs, recovery and rewind,
-  durable history, mutable messages, annotations, tag filtering and delta compression, gated so V1
+  durable history, LiveObjects, mutable messages, annotations, tag filtering and delta compression, gated so V1
   clients never see them.
 - **Scale on infrastructure you run.** Fan out across nodes through Redis, Redis Cluster, NATS, Kafka,
   RabbitMQ, Pulsar, Google Pub/Sub, Apache Iggy or OMQ, with app records in MySQL, PostgreSQL,
@@ -224,7 +227,8 @@ See the [deployment guide](https://sockudo.io/docs/deployment),
 
 ## Protocols
 
-Each connection chooses its protocol. Run V1 and V2 clients side by side on the same server.
+Each connection chooses its protocol. Pusher V1, Sockudo V2 and [Ably REST and WebSocket](#ably-compatibility)
+clients can share a server. Select WebSocket explicitly for Ably realtime clients.
 
 | Capability | Protocol V1 | Protocol V2 |
 | --- | --- | --- |
@@ -234,6 +238,7 @@ Each connection chooses its protocol. Run V1 and V2 clients side by side on the 
 | Recovery and rewind | Not available | Hot replay plus durable history |
 | Mutable messages | Not available | `sockudo:message.*` |
 | Annotations | Not available | Native |
+| [LiveObjects](#liveobjects) | Not available | Shared maps and counters |
 | Tag filtering and deltas | Not available | Native |
 | AI Transport | Not available | Optional feature and runtime config |
 
@@ -409,12 +414,12 @@ References: [configuration](https://sockudo.io/docs/reference/configuration),
 | Feature | Purpose |
 | --- | --- |
 | `local` | In-memory development defaults |
-| `v2` | Protocol V2 bundle: deltas, tag filtering, recovery |
+| `v2` | Protocol V2 with deltas, tag filtering, recovery and LiveObjects |
 | `delta` | Delta compression |
 | `tag-filtering` | Server-side tag filtering |
 | `recovery` | Serial and message-id recovery |
 | `ai-transport` | AI Transport validation and rollup surfaces |
-| `ably-compat` | Opt-in reduced Ably Realtime/REST facade for AI Transport compatibility; implies `ai-transport` |
+| `ably-compat` | Ably REST and WebSocket support including LiveObjects and AI Transport |
 | `push` | Push notification runtime and HTTP APIs |
 | `mcp` | Embedded Model Context Protocol server for AI agents (`/mcp`, scoped bearer tokens) |
 | `redis`, `redis-cluster` | Redis-backed adapter, cache, queue and rate-limit paths |
@@ -543,11 +548,41 @@ npm run types:check
 npm run build
 ```
 
+## LiveObjects
+
+Sockudo V2 and Ably clients can share one map and counter graph per app and channel.
+Initialize a counter once from a server SDK, then observe and update it from authorized clients.
+
+```ts
+// Node server SDK
+await sockudo.channel("private-game").object.publish({
+  path: "score", counterCreate: { count: 0 }
+})
+
+// JavaScript realtime SDK, Protocol V2
+const root = await client.subscribe("private-game").object.get()
+const score = root.get("score")
+const watch = score.subscribe(() => console.log(score.value()))
+await score.increment()
+watch.unsubscribe()
+```
+
+For reactive views, use `useLiveObject`, `useLiveMap` and `useLiveCounter` from
+`@sockudo/client/react` or `@sockudo/client/vue`. Svelte apps can import the
+`liveObject`, `liveMap` and `liveCounter` stores from `@sockudo/client/svelte`.
+The [component examples](https://sockudo.io/docs/clients/javascript#liveobjects-in-react-vue-and-svelte)
+follow the same scoreboard across all three frameworks.
+
+See the [LiveObjects guide](https://sockudo.io/docs/server/live-objects) for permissions,
+atomic batches, incremental V2 updates, configurable retention and automatic object cleanup.
+Horizontal adapters notify peers after a shared commit. See the [engine benchmarks](crates/sockudo-live-objects)
+and [three-process stress tests](tests/load/live-objects) for performance and recovery checks.
+
 ## Ably compatibility
 
-The opt-in `ably-compat` targets exercise the pinned Ably REST and WebSocket surface, excluding Live
-Objects and all non-WebSocket realtime transports, using local Sockudo as the endpoint. The
-compatibility runtime lives in `crates/sockudo-ably-compat` and reuses native Sockudo auth, publish,
+The opt-in `ably-compat` feature serves REST and WebSocket clients. Pull requests run
+the upstream Node suite, focused LiveObjects tests and the upstream object specification tests.
+Realtime requires WebSocket. The compatibility runtime lives in `crates/sockudo-ably-compat` and reuses native Sockudo auth, publish,
 history, recovery, presence, annotation, stats and push services. Node defaults, browser,
 strict-pending and AI Transport are independent evidence lanes; a pass in one is not a pass in
 another. The dated release status and scope limits are in the compatibility scorecard under

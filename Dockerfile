@@ -38,6 +38,7 @@ COPY Cargo.loc[k] ./
 COPY crates/sockudo-protocol/Cargo.toml crates/sockudo-protocol/Cargo.toml
 COPY crates/sockudo-filter/Cargo.toml crates/sockudo-filter/Cargo.toml
 COPY crates/sockudo-core/Cargo.toml crates/sockudo-core/Cargo.toml
+COPY crates/sockudo-live-objects/Cargo.toml crates/sockudo-live-objects/Cargo.toml
 COPY crates/sockudo-app/Cargo.toml crates/sockudo-app/Cargo.toml
 COPY crates/sockudo-cache/Cargo.toml crates/sockudo-cache/Cargo.toml
 COPY crates/sockudo-queue/Cargo.toml crates/sockudo-queue/Cargo.toml
@@ -56,7 +57,7 @@ COPY benches/ai/Cargo.toml benches/ai/Cargo.toml
 
 # Create dummy lib.rs / main.rs for each crate so cargo can resolve the workspace
 # and build dependencies without the real source code
-RUN for dir in protocol filter core app cache queue rate-limiter metrics webhook delta push ai-transport ably-compat adapter mcp; do \
+RUN for dir in protocol filter core live-objects app cache queue rate-limiter metrics webhook delta push ai-transport ably-compat adapter mcp; do \
         mkdir -p crates/sockudo-$dir/src && \
         echo "// dummy" > crates/sockudo-$dir/src/lib.rs; \
     done && \
@@ -66,6 +67,11 @@ RUN for dir in protocol filter core app cache queue rate-limiter metrics webhook
     echo "fn main() {}" > crates/sockudo-push/examples/webpush_send.rs && \
     mkdir -p crates/sockudo-queue/examples && \
     echo "fn main() {}" > crates/sockudo-queue/examples/queue_bench.rs && \
+    mkdir -p crates/sockudo-adapter/benches && \
+    for bench in hot_path_replacements live_objects_redis; do \
+        echo "fn main() {}" > crates/sockudo-adapter/benches/$bench.rs; \
+    done && \
+    mkdir -p crates/sockudo-live-objects/benches && echo "fn main() {}" > crates/sockudo-live-objects/benches/live_objects.rs && \
     mkdir -p crates/sockudo-ably-compat/benches && \
     for bench in wire_codec compatibility_hot_paths fanout_grouping realtime_retry_id stats_recording ably_vcdiff; do \
         echo "fn main() {}" > crates/sockudo-ably-compat/benches/$bench.rs; \
@@ -110,7 +116,7 @@ RUN echo "${JEMALLOC_SYS_WITH_LG_PAGE:-$([ "$TARGETARCH" = arm64 ] && echo 16 ||
 RUN printf '\n[lints.cargo]\nunused_dependencies = "allow"\n' >> crates/sockudo-server/Cargo.toml
 RUN JEMALLOC_SYS_WITH_LG_PAGE="$(cat /tmp/jemalloc-lg-page)" cargo build -p sockudo --release --features "${SOCKUDO_FEATURES}"
 # Clean up dummy sources but keep compiled deps
-RUN for dir in protocol filter core app cache queue rate-limiter metrics webhook delta push ai-transport ably-compat adapter mcp server simulator; do \
+RUN for dir in protocol filter core live-objects app cache queue rate-limiter metrics webhook delta push ai-transport ably-compat adapter mcp server simulator; do \
         rm -rf crates/sockudo-$dir/src; \
     done && \
     rm -rf crates/sockudo-push/examples crates/sockudo-queue/examples && \

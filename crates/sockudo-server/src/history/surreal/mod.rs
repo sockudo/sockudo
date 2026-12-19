@@ -1,4 +1,5 @@
 use dashmap::DashMap;
+#[cfg(feature = "versioned-messages")]
 use serde::{Deserialize, Serialize};
 use sockudo_core::cache::CacheManager;
 use sockudo_core::error::{Error, Result};
@@ -10,6 +11,7 @@ use sockudo_core::history::{
 };
 use sockudo_core::metrics::MetricsInterface;
 use sockudo_core::options::{HistoryConfig, SurrealDbSettings};
+#[cfg(feature = "versioned-messages")]
 use sockudo_core::version_store::{
     StoredVersionRecord, VersionCreateRejection, VersionCreateRequest, VersionCreateResult,
     VersionMutationRejection, VersionMutationRequest, VersionMutationResult, VersionReplayRequest,
@@ -17,6 +19,7 @@ use sockudo_core::version_store::{
     VersionStoreReadRequest, VersionStreamState, VersionWriteReservation,
     VersionWriteReservationBlock,
 };
+#[cfg(feature = "versioned-messages")]
 use sockudo_core::versioned_messages::MessageSerial;
 use sonic_rs::JsonValueTrait;
 use std::sync::Arc;
@@ -25,11 +28,13 @@ use std::time::Instant;
 use surrealdb::Surreal;
 use surrealdb::engine::any::{Any, connect};
 use surrealdb::opt::auth::Root;
+#[cfg(feature = "versioned-messages")]
 use surrealdb_types::SurrealValue;
 use tracing::{error, info};
 
 #[derive(Clone)]
 struct HistoryTables {
+    live_objects: String,
     streams: String,
     entries: String,
     entries_stream_serial_idx: String,
@@ -82,11 +87,13 @@ impl SurrealHistoryStore {
         metrics: Option<Arc<dyn MetricsInterface + Send + Sync>>,
         cache_manager: Option<Arc<dyn CacheManager + Send + Sync>>,
     ) -> Result<Self> {
+        let live_objects = format!("{}_live_objects", config.surrealdb.table_prefix);
         let streams = format!("{}_streams", config.surrealdb.table_prefix);
         let entries = format!("{}_entries", config.surrealdb.table_prefix);
         let version_streams = format!("{}_version_streams", config.surrealdb.table_prefix);
         let version_messages = format!("{}_version_messages", config.surrealdb.table_prefix);
         let version_entries = format!("{}_version_entries", config.surrealdb.table_prefix);
+        validate_identifier(&live_objects, "live objects table")?;
         validate_identifier(&streams, "streams table")?;
         validate_identifier(&entries, "entries table")?;
         validate_identifier(&version_streams, "version streams table")?;
@@ -114,6 +121,7 @@ impl SurrealHistoryStore {
         let store = Self {
             db,
             tables: HistoryTables {
+                live_objects,
                 streams_app_idx: format!("{}_app_idx", streams),
                 entries_stream_serial_idx: format!("{}_stream_serial_idx", entries),
                 entries_stream_time_idx: format!("{}_stream_time_idx", entries),
@@ -180,6 +188,7 @@ impl SurrealHistoryStore {
 }
 
 mod entries;
+mod live_objects;
 mod records;
 use records::*;
 mod resources;
@@ -195,7 +204,9 @@ mod annotation_store;
 #[allow(unused_imports)]
 pub(super) use annotation_store::create_surreal_annotation_store;
 
+#[cfg(feature = "versioned-messages")]
 mod version_store;
+#[cfg(feature = "versioned-messages")]
 #[allow(unused_imports)]
 pub(super) use version_store::create_surreal_version_store;
 

@@ -729,7 +729,9 @@ impl Sockudo {
         );
 
         let mut attempt = 0;
-        let max_attempts = if self.inner.config.enable_retry() {
+        let max_attempts = if self.inner.config.enable_retry()
+            && !(method == "POST" && path.ends_with("/object"))
+        {
             self.inner.config.max_retries() + 1
         } else {
             1
@@ -841,7 +843,15 @@ fn create_signed_query_string(
         }
     }
 
-    let query_string = util::to_ordered_array(&query_params).join("&");
+    // LiveObjects paths can contain query delimiters. Preserve the decoded
+    // value below for signing and escape it only in the outgoing URL.
+    let query_string = if query_params.contains_key("path") {
+        url::form_urlencoded::Serializer::new(String::new())
+            .extend_pairs(&query_params)
+            .finish()
+    } else {
+        util::to_ordered_array(&query_params).join("&")
+    };
     let signing_params = query_params
         .iter()
         .map(|(key, value)| (key.to_lowercase(), value.clone()))

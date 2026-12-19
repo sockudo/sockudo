@@ -1132,6 +1132,47 @@ public sealed class ProtocolTests
             )
         );
 
+    [Fact]
+    public async Task LiveObjectsResolvePathsAndIgnoreStaleFrames()
+    {
+        await using var client = new SockudoClient("key", new SockudoOptions("local"));
+        var channel = client.Subscribe("game");
+        var graph = channel.Object;
+
+        Task Snapshot(long serial, int number) => DispatchRawAsync(client, JsonSerializer.Serialize(new
+        {
+            channel = "game",
+            @event = "sockudo:object",
+            data = new
+            {
+                serial,
+                value = new { map = new { entries = new { score = new { data = new { counter = new { data = new { number } } } } } } },
+            },
+        }));
+
+        await Snapshot(1, 0);
+        var root = await graph.GetAsync();
+        var score = root.Get("score");
+        Assert.Equal(0L, score.Value());
+        var changes = new List<object?>();
+        var off = score.Subscribe(path => changes.Add(path.Value()));
+        var deleted = new List<string>();
+        graph.ObjectDeleted += deleted.Add;
+        await DispatchRawAsync(client, """
+            {"channel":"game","event":"sockudo:object","data":{"baseSerial":1,"serial":3,"deleted":["old"],"patch":[
+            {"op":"replace","path":"/map/entries/score/data/counter/data/number","value":5},
+            {"op":"add","path":"/map/entries/a~1~0","value":{"data":{"boolean":true}}}]}}
+            """);
+        Assert.Equal("old", Assert.Single(deleted));
+        Assert.Equal(true, root.Get("a/~").Value());
+        Assert.Equal(ObjectSyncState.Synced, graph.State);
+        await Snapshot(2, 3);
+        Assert.Equal(5L, score.Value());
+        off();
+        await Snapshot(4, 7);
+        Assert.Equal(5L, Assert.Single(changes));
+    }
+
     private static async Task DispatchRawAsync(SockudoClient client, string json)
     {
         var method = typeof(SockudoClient).GetMethod("HandleRawMessageAsync", BindingFlags.Instance | BindingFlags.NonPublic);

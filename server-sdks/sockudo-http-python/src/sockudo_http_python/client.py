@@ -28,6 +28,8 @@ from nacl import secret as nacl_secret
 from nacl import utils as nacl_utils
 
 
+from .live_objects import HttpObject, AsyncHttpObject
+
 JsonDict = Dict[str, Any]
 JsonMarshaller = Callable[[Any], str]
 ENCRYPTED_CHANNEL_PREFIX = "private-encrypted-"
@@ -825,6 +827,9 @@ class _BaseSockudo:
 
 
 class Sockudo(_BaseSockudo):
+    def object(self, channel: str) -> HttpObject:
+        return HttpObject(self, channel)
+
     def __init__(
         self,
         app_id: Union[str, Config],
@@ -1329,6 +1334,8 @@ class Sockudo(_BaseSockudo):
         body: Optional[str],
         params: Optional[Mapping[str, Any]] = None,
         headers: Optional[Mapping[str, str]] = None,
+        *,
+        retry: bool = True,
     ) -> Result:
         url = self.signed_uri(method, path, body, params)
         last = Result(Status.NETWORK_ERROR, "request was not attempted")
@@ -1343,13 +1350,20 @@ class Sockudo(_BaseSockudo):
                 last = Result.from_response(response)
             except httpx.HTTPError as exc:
                 last = Result.from_exception(exc)
-            if not last.status.should_retry() or attempt == self.options.max_retries:
+            if (
+                not retry
+                or not last.status.should_retry()
+                or attempt == self.options.max_retries
+            ):
                 return last
             time.sleep(self.options.retry_base_delay * (2 ** (attempt - 1)))
         return last
 
 
 class AsyncSockudo(_BaseSockudo):
+    def object(self, channel: str) -> AsyncHttpObject:
+        return AsyncHttpObject(self, channel)
+
     def __init__(
         self,
         app_id: Union[str, Config],
@@ -1860,6 +1874,8 @@ class AsyncSockudo(_BaseSockudo):
         body: Optional[str],
         params: Optional[Mapping[str, Any]] = None,
         headers: Optional[Mapping[str, str]] = None,
+        *,
+        retry: bool = True,
     ) -> Result:
         url = self.signed_uri(method, path, body, params)
         last = Result(Status.NETWORK_ERROR, "request was not attempted")
@@ -1874,7 +1890,11 @@ class AsyncSockudo(_BaseSockudo):
                 last = Result.from_response(response)
             except httpx.HTTPError as exc:
                 last = Result.from_exception(exc)
-            if not last.status.should_retry() or attempt == self.options.max_retries:
+            if (
+                not retry
+                or not last.status.should_retry()
+                or attempt == self.options.max_retries
+            ):
                 return last
             await _async_sleep(self.options.retry_base_delay * (2 ** (attempt - 1)))
         return last

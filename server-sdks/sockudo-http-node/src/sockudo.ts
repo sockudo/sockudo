@@ -1,3 +1,4 @@
+import { HttpObject } from "./live_objects";
 import crypto from "crypto";
 import url from "url";
 import * as auth from "./auth";
@@ -564,6 +565,11 @@ class Sockudo {
       body: event,
       headers: this.pushHeaders("push-admin"),
     }).then((response) => response.json() as Promise<Record<string, unknown>>);
+  }
+
+  channel(name: string) {
+    validateChannel(name);
+    return { object: new HttpObject(this, `/channels/${name}/object`) };
   }
 
   channelHistory(channel: string, params: GetOptions["params"] = {}): Promise<HistoryPage> {

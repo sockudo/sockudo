@@ -393,6 +393,13 @@ impl SockudoServer {
                 )),
             );
 
+        #[cfg(feature = "v2")]
+        {
+            api_router = api_router.merge(crate::http_handler::live_objects::routes(
+                self.handler.clone(),
+            ));
+        }
+
         // Routes that require local socket state (channels, users, terminate, force-reconnect).
         if !self.config.server_role.is_api() {
             api_router = api_router

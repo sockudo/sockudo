@@ -21,6 +21,19 @@ class ChannelHistoryUnitTest extends TestCase
         return new Sockudo("auth-key", "secret", "appid", ['cluster' => 'test1'], $httpClient);
     }
 
+    public function testLiveObjects(): void
+    {
+        $client = $this->mockSockudo([new Response(200, [], '{"messageId":"m"}'), new Response(200, [], '{"bytes":"AQI="}')]);
+        $object = $client->object('room');
+        $result = $object->publish(['objectId' => 'root', 'mapSet' => ['key' => 'item', 'value' => ['bytes' => chr(1) . chr(2)]]]);
+        self::assertSame('m', $result->messageId);
+        $request = $this->request_history[0]['request'];
+        self::assertSame('/apps/appid/channels/room/object', $request->getUri()->getPath());
+        self::assertSame('AQI=', json_decode((string) $request->getBody())[0]->mapSet->value->bytes);
+        self::assertSame(chr(1) . chr(2), $object->get(['path' => 'item', 'compact' => false])->bytes);
+        self::assertSame('{}', $object->generateObjectId(['counterCreate' => []])['initialValue']);
+    }
+
     public function testChannelHistoryBuildsExpectedRequestShape(): void
     {
         $sockudo = $this->mockSockudo([new Response(200, [], "{}")]);

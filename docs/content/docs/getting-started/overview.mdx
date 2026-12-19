@@ -4,7 +4,10 @@ description: Understand Sockudo's building blocks, its two wire protocols, chann
 icon: Compass
 ---
 
-Sockudo is a Rust realtime server that exposes the Pusher Channels protocol while adding a native Sockudo protocol for features that do not fit inside the Pusher compatibility contract. This page gives you the mental model behind the rest of the documentation: what the moving parts are, how the two protocols relate, and what a production deployment looks like. Read it before you install anything if you are new to realtime servers, or skim the tables if you are evaluating Sockudo against an existing stack.
+Sockudo is a Rust realtime server and a drop-in replacement for supported Pusher Channels and Ably clients.
+Protocol V1 serves Pusher clients. The optional [Ably interface](/docs/server/ably-ai-transport-compatibility)
+serves REST and WebSocket clients. Ably realtime requires WebSocket and has no fallback transport.
+Native Protocol V2 and the Ably interface share [LiveObjects](/docs/server/live-objects).
 
 ## How a realtime server works
 

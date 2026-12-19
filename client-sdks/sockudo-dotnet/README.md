@@ -532,3 +532,34 @@ GitHub Actions are managed from the monorepo root:
 ## Status
 
 The package covers the core Sockudo feature set, including encrypted channels and both supported delta algorithms, and is suitable for publishing as the official .NET SDK.
+
+## LiveObjects
+
+Use a subscribed, unencrypted Protocol V2 channel on a server with native
+LiveObjects enabled. Direct writes require a private or presence channel,
+client messages enabled, and permission to publish objects. These examples
+initialize a fresh channel. Repeating the setup replaces existing objects.
+
+Use `GetAsync()` to synchronize, then read the current value through a path.
+
+```csharp
+var root = await channel.Object.GetAsync();
+var score = root.Get("score");
+var unsubscribe = score.Subscribe(path => Console.WriteLine(path.Value()));
+await root.BatchAsync(batch =>
+{
+    batch.Set("score", new LiveCounter());
+    batch.Set("active", true);
+});
+await score.IncrementAsync();
+unsubscribe();
+```
+
+Read `channel.Object.State` for the current status. Subscribe to the
+`StateChanged` and `ObjectDeleted` events to observe synchronization and
+deleted object IDs.
+
+The SDK starts with a full snapshot and requests incremental updates.
+It ignores stale revisions and resynchronizes if a patch does not match
+the local revision. The server may also send a full replacement. Persistence
+depends on the configured object store. The in-memory store loses state on restart.

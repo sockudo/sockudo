@@ -15,6 +15,7 @@ pub(super) enum AblyCapabilityCheck {
     AnnotationDeleteAny,
     ObjectSubscribe,
     ObjectPublish,
+    ChannelMetadata,
     AnyChannelAccess,
 }
 
@@ -31,6 +32,7 @@ impl AblyCapabilityCheck {
             Self::AnnotationDeleteOwn => "annotation delete own",
             Self::AnnotationDeleteAny => "annotation delete any",
             Self::ObjectSubscribe => "object subscribe",
+            Self::ChannelMetadata => "channel metadata",
             Self::ObjectPublish => "object publish",
             Self::AnyChannelAccess => "channel access",
         }
@@ -69,9 +71,11 @@ pub(super) fn ensure_ably_capability(
         AblyCapabilityCheck::AnnotationDeleteAny => {
             capabilities.allows_annotation_delete_any(channel)
         }
-        AblyCapabilityCheck::ObjectSubscribe => {
-            capabilities.allows_subscribe(channel) || capabilities.allows_object_subscribe(channel)
-        }
+        AblyCapabilityCheck::ObjectSubscribe => capabilities.allows_object_subscribe(channel),
+        AblyCapabilityCheck::ChannelMetadata => capabilities
+            .channel_metadata
+            .as_deref()
+            .is_some_and(|p| ConnectionCapabilities::matches_any(p, channel)),
         AblyCapabilityCheck::ObjectPublish => capabilities.allows_object_publish(channel),
         AblyCapabilityCheck::AnyChannelAccess => {
             capabilities.allows_publish(channel)
@@ -179,10 +183,8 @@ pub(super) fn ensure_ably_channel_capability_parts(
         AblyCapabilityCheck::AnnotationDeleteAny => {
             matches(capabilities.annotation_delete_any.as_deref())
         }
-        AblyCapabilityCheck::ObjectSubscribe => {
-            matches(capabilities.subscribe.as_deref())
-                || matches(capabilities.object_subscribe.as_deref())
-        }
+        AblyCapabilityCheck::ObjectSubscribe => matches(capabilities.object_subscribe.as_deref()),
+        AblyCapabilityCheck::ChannelMetadata => matches(capabilities.channel_metadata.as_deref()),
         AblyCapabilityCheck::ObjectPublish => matches(capabilities.object_publish.as_deref()),
         AblyCapabilityCheck::AnyChannelAccess => [
             capabilities.publish.as_deref(),
@@ -628,6 +630,7 @@ pub(super) fn restricted_ably_capabilities() -> ConnectionCapabilities {
         annotation_delete_any: Some(Vec::new()),
         object_subscribe: Some(Vec::new()),
         object_publish: Some(Vec::new()),
+        channel_metadata: Some(Vec::new()),
         message_update_own: Some(Vec::new()),
         message_update_any: Some(Vec::new()),
         message_delete_own: Some(Vec::new()),
@@ -713,7 +716,11 @@ pub(super) fn add_ably_capability_operation(
             add_capability_pattern(&mut capabilities.object_publish, resource);
             Ok(())
         }
-        "stats" | "channel-metadata" | "privileged-headers" => Ok(()),
+        "channel-metadata" => {
+            add_capability_pattern(&mut capabilities.channel_metadata, resource);
+            Ok(())
+        }
+        "stats" | "privileged-headers" => Ok(()),
         other => Err(AppError::InvalidInput(format!(
             "Unsupported Ably token capability operation '{other}'"
         ))),
@@ -734,6 +741,7 @@ pub(super) fn add_all_supported_ably_capabilities(
     add_capability_pattern(&mut capabilities.annotation_delete_any, resource);
     add_capability_pattern(&mut capabilities.object_subscribe, resource);
     add_capability_pattern(&mut capabilities.object_publish, resource);
+    add_capability_pattern(&mut capabilities.channel_metadata, resource);
     add_capability_pattern(&mut capabilities.message_update_own, resource);
     add_capability_pattern(&mut capabilities.message_update_any, resource);
     add_capability_pattern(&mut capabilities.message_delete_own, resource);

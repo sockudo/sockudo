@@ -15,6 +15,7 @@ test('renders all fixture keys onto one isolated app', () => {
   });
   const rendered = renderConfig(template, 7123, definition);
 
+  assert.match(rendered, /^host = "127\.0\.0\.1"$/m);
   assert.match(rendered, /^port = 7123$/m);
   assert.match(rendered, new RegExp(`id = "${definition.appId}"`));
   assert.match(rendered, /name = "chat"/);

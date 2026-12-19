@@ -579,3 +579,90 @@ async fn deflate_offer_can_be_disabled() {
     client.connected().await.unwrap();
     assert!(!client.is_compressed());
 }
+
+#[tokio::test]
+async fn live_objects_sync_and_update_by_path() {
+    let mut server = MockServer::start().await;
+    let client = client_for(&server).build().unwrap();
+    let channel = client.subscribe("game");
+    client.connect().unwrap();
+    let mut conn = server.accept().await;
+    conn.establish("1.1");
+    conn.expect_event("sockudo:subscribe").await;
+    conn.subscription_succeeded("game", &json!({}));
+    let graph = channel.object();
+    let sync = tokio::spawn(async move { graph.get().await });
+    let data = data_of(&conn.expect_event("sockudo:object_sync").await);
+    assert_eq!(data["delta"], true);
+    conn.send_event(
+        "sockudo:object_sync",
+        Some("game"),
+        &json!({"requestId":data["requestId"],"serial":0,"value":{"map":{"entries":{}}}}),
+    );
+    let root = sync.await.unwrap().unwrap();
+    let score = root.get("score");
+    let mut updates = score.subscribe();
+    let writer = score.clone();
+    let write = tokio::spawn(async move { writer.increment(4.0).await });
+    let operation = data_of(&conn.expect_event("sockudo:object").await);
+    assert_eq!(operation["operations"][0]["path"], "score");
+    conn.send_event(
+        "sockudo:object_ack",
+        Some("game"),
+        &json!({"serial":1,"requestId":operation["requestId"]}),
+    );
+    let entries = json!({"score":{"data":{"counter":{"data":{"number":4}}}}});
+    conn.send_event(
+        "sockudo:object",
+        Some("game"),
+        &json!({"serial":1,"value":{"map":{"entries":entries}}}),
+    );
+    write.await.unwrap().unwrap();
+    updates.changed().await.unwrap();
+    assert_eq!(score.value(), Some(json!(4)));
+    assert_eq!(root.compact(), Some(json!({"score":4})));
+    let mut deleted = channel.object().deletions();
+    let states = channel.object().sync_state();
+    let previous = updates.borrow().clone().unwrap().1;
+    conn.send_event(
+        "sockudo:object",
+        Some("game"),
+        &json!({"baseSerial":1,"serial":2,"deleted":["old"],"patch":[
+            {"op":"replace","path":"/map/entries/score/data/counter/data/number","value":7},
+            {"op":"add","path":"/map/entries/a~1~0","value":{"data":{"boolean":true}}}
+        ]}),
+    );
+    updates.changed().await.unwrap();
+    assert_eq!(deleted.recv().await.unwrap(), "old");
+    assert_eq!(root.compact(), Some(json!({"score":7,"a/~":true})));
+    assert_eq!(
+        previous["map"]["entries"]["score"]["data"]["counter"]["data"]["number"],
+        4
+    );
+    conn.send_event(
+        "sockudo:object",
+        Some("game"),
+        &json!({"baseSerial":2,"serial":3,"patch":[
+            {"op":"remove","path":"/map/entries/score"},
+            {"op":"remove","path":"/bad"}
+        ]}),
+    );
+    conn.send_event(
+        "sockudo:object",
+        Some("game"),
+        &json!({"baseSerial":3,"serial":4,"patch":[]}),
+    );
+    let resync = data_of(&conn.expect_event("sockudo:object_sync").await);
+    assert_eq!(
+        *states.borrow(),
+        sockudo_client::live_objects::SyncState::Syncing
+    );
+    assert_eq!(score.value(), Some(json!(7)));
+    conn.send_event(
+        "sockudo:object_sync",
+        Some("game"),
+        &json!({"requestId":resync["requestId"],"serial":4,"value":{"map":{"entries":{}}}}),
+    );
+    updates.changed().await.unwrap();
+    assert_eq!(score.value(), None);
+}

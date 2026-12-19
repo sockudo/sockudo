@@ -16,7 +16,7 @@ use super::{DynamoDbHistoryStore, HistoryTables};
 impl DynamoDbHistoryStore {
     pub(super) async fn new(
         db_config: &DynamoDbSettings,
-        _config: HistoryConfig,
+        config: HistoryConfig,
         metrics: Option<Arc<dyn MetricsInterface + Send + Sync>>,
         cache_manager: Option<Arc<dyn CacheManager + Send + Sync>>,
     ) -> Result<Self> {
@@ -43,6 +43,8 @@ impl DynamoDbHistoryStore {
         let client = Client::new(&aws_config_builder.load().await);
         let store = Self {
             client,
+            live_objects_table: format!("{}_live_objects", config.dynamodb.table_prefix),
+            live_objects_ready: tokio::sync::OnceCell::new(),
             tables: HistoryTables {
                 streams: format!("{}_streams", db_config.table_name),
                 entries: format!("{}_entries", db_config.table_name),
@@ -624,7 +626,7 @@ impl DynamoDbHistoryStore {
         self.wait_for_active(&self.tables.version_entries).await
     }
 
-    async fn wait_for_active(&self, table_name: &str) -> Result<()> {
+    pub(super) async fn wait_for_active(&self, table_name: &str) -> Result<()> {
         for _ in 0..20 {
             tokio::time::sleep(std::time::Duration::from_secs(1)).await;
             if let Ok(response) = self

@@ -1445,6 +1445,8 @@ fn attached_channel_modes_deny_only_explicitly_missing_operations() {
             filter: None,
             attach_position: None,
             has_presence: false,
+            object_stream: None,
+            inband: None,
         },
     )]);
 
@@ -2389,6 +2391,46 @@ async fn attach_gate_delivers_only_messages_after_captured_high_water() {
             .and_then(|message| message.id.as_deref()),
         Some("message-2")
     );
+}
+
+#[test]
+fn resuming_restores_the_inband_mode_for_each_channel() {
+    let hub = AblyCompatHub::default();
+    let (sender, _receiver) = AblyOutbound::channel(
+        AblyFormat::Json,
+        OutboundLimits::default(),
+        Arc::clone(&hub.metrics),
+    );
+    for mode in ["objects", "notification", "unknown"] {
+        let channel = AblyChannelName::parse(mode.to_owned()).unwrap();
+        let options = AblyAttachOptions::from_wire(
+            None,
+            Some(HashMap::from([("objects".to_owned(), mode.to_owned())])),
+        );
+        hub.attach_clean(
+            "app",
+            &channel,
+            AblyAttachment {
+                connection_id: "connection",
+                session_id: "old",
+                sender: Arc::clone(&sender),
+                filter: None,
+                params: options.params,
+                mode_flags: options.mode_flags,
+                echo: true,
+                presence: Vec::new(),
+            },
+            None,
+            Vec::new(),
+            false,
+        );
+    }
+
+    let resumed = hub.resume_live_subscribers("app", "connection", "new", &sender);
+    for mode in ["objects", "notification"] {
+        assert_eq!(resumed[mode].params["objects"], mode);
+    }
+    assert!(resumed["unknown"].params.is_empty());
 }
 
 #[tokio::test]
@@ -5572,4 +5614,17 @@ fn msgpack_binary_payload_is_projected_to_base64_without_rejection() {
     let message = decoded.messages.unwrap().pop().unwrap();
     assert_eq!(message.encoding.as_deref(), Some("base64"));
     assert_eq!(message.data.unwrap().as_str(), Some("3q2+7w=="));
+}
+
+#[test]
+fn message_grants_do_not_expose_live_objects() {
+    let caps =
+        ably_capability_value_to_sockudo(&serde_json::json!({"*": ["subscribe", "publish"]}))
+            .unwrap();
+    let channel = AblyChannelName::parse("game".to_owned()).unwrap();
+    let modes = ABLY_MODE_OBJECT_SUBSCRIBE | ABLY_MODE_OBJECT_PUBLISH;
+    assert_eq!(
+        intersect_ably_channel_modes(Some(&caps), &channel, modes),
+        0
+    );
 }

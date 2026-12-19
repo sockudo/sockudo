@@ -1,0 +1,120 @@
+diff --git a/packages/core-impl/test/uts/helpers.ts b/packages/core-impl/test/uts/helpers.ts
+index 40c26fb..b0deccf 100644
+--- a/packages/core-impl/test/uts/helpers.ts
++++ b/packages/core-impl/test/uts/helpers.ts
+@@ -79,9 +79,15 @@ switch (utsSide) {
+     throw new Error(`Unknown UTS_SIDE '${utsSide}': use 'core', 'device' or 'server'`);
+ }
+
++// The object unit suite uses a mock socket but resolves object IDs via real /time requests.
++const timePort = Number(process.env.SOCKUDO_UTS_TIME_PORT);
++if (!Number.isInteger(timePort) || timePort < 1 || timePort > 65535) throw new Error('Missing local time port');
++const localOptions = (options: any) => ({
++  ...options, endpoint: '127.0.0.1', port: timePort, tls: false, fallbackHosts: [],
++});
+ const Ably = {
+-  Http,
+-  Realtime,
++  Http: sideConstructor((options) => new Http(localOptions(options)), Http),
++  Realtime: sideConstructor((options) => new Realtime(localOptions(options)), Realtime),
+   ErrorInfo,
+   makeProtocolMessageFromDeserialized,
+ };
+diff --git a/packages/core-impl/test/uts/realtime/integration/helpers/proxy.ts b/packages/core-impl/test/uts/realtime/integration/helpers/proxy.ts
+index 83e2e88..4852772 100644
+--- a/packages/core-impl/test/uts/realtime/integration/helpers/proxy.ts
++++ b/packages/core-impl/test/uts/realtime/integration/helpers/proxy.ts
+@@ -13,6 +13,7 @@ import * as crypto from 'crypto';
+ import * as path from 'path';
+ import * as fs from 'fs';
+ import { pipeline } from 'stream/promises';
++import { getSandboxApp } from '../sandbox';
+
+ const PROXY_VERSION = 'v0.2.0';
+ const PROXY_REPO = 'ably/uts-proxy';
+@@ -27,9 +28,6 @@ const PROXY_BIN = path.join(CACHE_DIR, 'uts-proxy');
+ let _proxyProcess: ChildProcess | null = null;
+ let _proxyEnsured = false;
+
+-const SANDBOX_REALTIME_HOST = 'sandbox.realtime.ably-nonprod.net';
+-const SANDBOX_REST_HOST = 'sandbox.realtime.ably-nonprod.net';
+-
+ interface ProxyRule {
+   match: {
+     type: string;
+@@ -142,9 +140,12 @@ interface CreateProxySessionOpts {
+ async function createProxySession(opts: CreateProxySessionOpts = {}): Promise<ProxySession> {
+   const controlUrl = PROXY_CONTROL_HOST;
+
++  const port = getSandboxApp().port;
++  if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('Invalid local proxy target');
+   const target = {
+-    realtimeHost: SANDBOX_REALTIME_HOST,
+-    restHost: SANDBOX_REST_HOST,
++    realtimeHost: `127.0.0.1:${port}`,
++    restHost: `127.0.0.1:${port}`,
++    insecure: true,
+   };
+
+   const body: Record<string, any> = {
+diff --git a/packages/core-impl/test/uts/realtime/integration/sandbox.ts b/packages/core-impl/test/uts/realtime/integration/sandbox.ts
+index fdcef03..6e844fd 100644
+--- a/packages/core-impl/test/uts/realtime/integration/sandbox.ts
++++ b/packages/core-impl/test/uts/realtime/integration/sandbox.ts
+@@ -13,15 +13,27 @@ import { DefaultPubSubHttpClient } from '../../../../src/common/lib/client/defau
+ import ErrorInfo from '../../../../src/common/lib/types/errorinfo';
+
+ const Ably = {
+-  Http: DefaultPubSubHttpClient,
+-  Realtime: DefaultPubSubRealtimeClient,
++  Http: class extends DefaultPubSubHttpClient {
++    constructor(options: any) { super(loopback(options)); }
++  },
++  Realtime: class extends DefaultPubSubRealtimeClient {
++    constructor(options: any) { super(loopback(options)); }
++  },
+   ErrorInfo,
+ };
+
+ const SANDBOX_ENDPOINT = 'nonprod:sandbox';
+-const SANDBOX_REST_HOST = 'sandbox.realtime.ably-nonprod.net';
++const provisioner = process.env.ABLY_LOCAL_SANDBOX_URL;
++if (!provisioner || !/^http:\/\/127\.0\.0\.1:\d+$/.test(provisioner)) throw new Error('Local sandbox required');
++
++function loopback(options: any) {
++  const port = options.endpoint === 'localhost' ? options.port : getSandboxApp().port;
++  if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('Invalid local port');
++  return { ...options, endpoint: '127.0.0.1', port, tls: false, fallbackHosts: [] };
++}
+
+ interface SandboxApp {
++  port: number;
+   appId: string;
+   keys: Array<{ keyStr: string; keyName: string; keySecret: string; capability: string }>;
+ }
+@@ -30,7 +42,7 @@ let _sandboxApp: SandboxApp | null = null;
+ const _trackedClients: any[] = [];
+
+ async function provisionSandboxApp(): Promise<SandboxApp> {
+-  const url = `https://${SANDBOX_REST_HOST}/apps`;
++  const url = `${provisioner}/apps`;
+   const response = await fetch(url, {
+     method: 'POST',
+     headers: { 'Content-Type': 'application/json' },
+@@ -46,6 +58,7 @@ async function provisionSandboxApp(): Promise<SandboxApp> {
+   const app = await response.json();
+   return {
+     appId: app.appId,
++    port: app.port,
+     keys: app.keys.map((k: any) => ({
+       keyStr: k.keyStr,
+       keyName: k.keyName,
+@@ -56,7 +69,7 @@ async function provisionSandboxApp(): Promise<SandboxApp> {
+ }
+
+ async function deleteSandboxApp(app: SandboxApp): Promise<void> {
+-  const url = `https://${SANDBOX_REST_HOST}/apps/${app.appId}`;
++  const url = `${provisioner}/apps/${app.appId}`;
+   const credentials = Buffer.from(app.keys[0].keyStr).toString('base64');
+   try {
+     await fetch(url, {

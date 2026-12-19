@@ -608,3 +608,21 @@ When contributing code, please ensure:
 ## License
 
 This project is licensed under the GNU Affero General Public License v3.0. See the `LICENSE.md` file for details.
+
+## LiveObjects
+
+Create a counter and increment it in one signed batch. See the [operation formats](../README.md#liveobjects-over-signed-http) for maps, typed reads, and IDs. Use `generate_object_id` to precompute an ID.
+
+```rust
+use sockudo_http::live_objects::GetParams;
+use sonic_rs::json;
+
+let object = sockudo.object("room")?;
+object.publish(&json!([
+    {"path":"votes","counterCreate":{"count":0}},
+    {"path":"votes","counterInc":{"number":1}}
+])).await?;
+let votes = object.get(GetParams {
+    path: Some("votes"), ..Default::default()
+}).await?;
+```

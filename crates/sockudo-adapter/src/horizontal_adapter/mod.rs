@@ -1,5 +1,6 @@
 #![allow(dead_code)]
 
+mod live_objects;
 mod operations;
 mod utils;
 
@@ -62,6 +63,7 @@ pub enum RequestType {
     ChannelCountSync,   // Full snapshot of a peer's local channel counts (on join)
 
     TerminateChannelConnections, // Close every connection subscribed to a channel
+    LiveObjectChanged,           // Wake shared-state observers for a batch of channels
 }
 
 impl RequestType {
@@ -77,6 +79,7 @@ impl RequestType {
                 | Self::PresenceStateSync
                 | Self::ChannelCountUpdate
                 | Self::ChannelCountSync
+                | Self::LiveObjectChanged
         )
     }
 }
@@ -98,7 +101,7 @@ pub struct RequestBody {
     pub dead_node_id: Option<String>,       // For dead node notifications
     pub target_node_id: Option<String>,     // Which node should process this request
 
-    // List of channels for BatchChannelSocketsCount
+    // List of channels for BatchChannelSocketsCount or LiveObjectChanged
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub channels: Option<Vec<String>>,
 
@@ -248,6 +251,8 @@ pub struct HorizontalAdapter {
     pub requests_timeout: AtomicU64,
 
     pub metrics: OnceLock<Arc<dyn MetricsInterface + Send + Sync>>,
+
+    live_objects: OnceLock<std::sync::Weak<sockudo_live_objects::LiveObjects>>,
 
     /// Complete cluster-wide presence registry (node-first structure for efficient cleanup)
     ///AHashMap<node_id,AHashMap<channel,AHashMap<socket_id, PresenceEntry>>>

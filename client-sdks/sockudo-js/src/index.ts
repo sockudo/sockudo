@@ -24,3 +24,4 @@ export type {
 } from "./core/channels/channel";
 
 export default SockudoClass;
+export * from "./core/channels/live_objects";

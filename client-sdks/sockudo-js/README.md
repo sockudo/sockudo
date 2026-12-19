@@ -6,6 +6,7 @@ Sockudo JavaScript client SDK with modern runtime targets:
 - Web Worker
 - React hooks
 - Vue composables
+- Svelte readable stores for LiveObjects
 - React Native
 - NativeScript
 
@@ -349,6 +350,7 @@ Available React exports:
 - `useSockudoEvent`
 - `useChannel`
 - `usePresenceChannel`
+- `useLiveObject`, `useLiveMap`, `useLiveCounter`
 
 ## Vue Composables
 
@@ -392,6 +394,7 @@ Available Vue exports:
 - `useSockudoEvent`
 - `useChannel`
 - `usePresenceChannel`
+- `useLiveObject`, `useLiveMap`, `useLiveCounter`
 
 ## Laravel Echo
 
@@ -540,3 +543,105 @@ The release gate runs format checks, type checks, linting, tests, `build:all`, a
 - Source: `https://github.com/sockudo/sockudo/tree/main/client-sdks/sockudo-js`
 - Legacy repo: `https://github.com/sockudo/sockudo-js` (archived)
 - npm: `https://www.npmjs.com/package/@sockudo/client`
+
+## LiveObjects
+
+Use a subscribed, unencrypted Protocol V2 channel on a server with native
+LiveObjects enabled. Direct writes require a private or presence channel,
+client messages enabled, and permission to publish objects. These examples
+initialize a fresh channel. Repeating the setup replaces existing objects.
+
+Set `protocolVersion: 2` when creating the client. A path follows the
+current value at its key, including after replacement. Use `instance()` to
+address the current object ID instead.
+
+```ts
+import { LiveMap, LiveCounter } from "@sockudo/client";
+
+const root = await channel.object.get();
+const score = root.at("game.score");
+const subscription = score.subscribe(({ object }) => console.log(object.value()));
+await root.set("game", LiveMap.create({ score: LiveCounter.create() }));
+await root.get("game").batch((game) => {
+  game.get("score").increment();
+  game.set("active", true);
+});
+console.log(root.compact());
+subscription.unsubscribe();
+```
+
+`get(key)` treats each key literally. `at(path)` accepts dot-separated keys
+with backslash escaping. Plain objects and arrays are JSON leaves. Use
+`LiveMap.create()` for a mutable nested map. `compactJson()` encodes byte
+arrays as base64. Listen for `syncing` and `synced` with `channel.object.on()`.
+
+Pass `{ depth: 1 }` as a second argument to `subscribe()` to observe direct
+changes only. Use `subscribeIterator()` on a path or instance for a
+`for await` loop. A slow iterator coalesces updates to the latest state.
+
+An instance can be assigned to another key on the same channel, updated
+by ID, and used as a batch root. Removing a key detaches the object if it
+has no other references. During the server's grace period it can still
+be read, updated, or linked again. Deletion is final and automatically
+unsubscribes instance listeners. Path listeners continue watching their key.
+
+```ts
+const pinned = score.instance();
+if (pinned) {
+  pinned.subscribe(({ object, message }) => {
+    if (message?.operation.action === "object.delete") {
+      console.log("Deleted", object.id);
+      return;
+    }
+    console.log("Score", object.value());
+  });
+  await pinned.batch((counter) => counter.increment());
+  await root.set("alias", pinned);
+}
+```
+
+The optional message describes the operation action and target object ID.
+A batch or a fresh snapshot can result in a single notification. Use
+`channel.object.state` to read the current synchronization status.
+
+The SDK starts with a full snapshot and requests incremental updates.
+It ignores stale revisions and resynchronizes if a patch does not match
+the local revision. The server may also send a full replacement. Persistence
+depends on the configured object store. The in-memory store loses state on restart.
+
+### LiveObjects in React, Vue and Svelte
+
+Use the Protocol V2 setup above and initialize the counter once. Components
+sharing a channel can watch different paths. The last consumer releases the
+subscription unless the application already owned it.
+
+| Watch | React and Vue | Svelte |
+| --- | --- | --- |
+| Root or nested path | `useLiveObject` | `liveObject` |
+| Map | `useLiveMap` | `liveMap` |
+| Counter | `useLiveCounter` | `liveCounter` |
+
+```ts
+// React, inside a SockudoProvider
+import { useLiveCounter } from "@sockudo/client/react";
+const { value, object, error } = useLiveCounter("private-game-42", "game.score");
+```
+
+```ts
+// Vue, inside setup() with createSockudoPlugin
+import { useLiveMap } from "@sockudo/client/vue";
+const { value: game, stop } = useLiveMap<{ score: number }>("private-game-42", "game");
+console.log(game.value?.score);
+```
+
+```ts
+// Svelte, inside the component script. Render $score.value in the template.
+import { liveCounter } from "@sockudo/client/svelte";
+const score = liveCounter(client, "private-game-42", "game.score");
+```
+
+The snapshot exposes a compact `value`, a writable `object` path and a sync
+`error`. Both value and object are undefined during initial sync. A missing
+key has an undefined value after sync. Vue returns refs and a `stop()` function.
+React and Vue accept `{ client, enabled }` as the third argument. Svelte stores
+subscribe lazily in the browser. See the [component examples](https://sockudo.io/docs/clients/javascript#liveobjects-in-react-vue-and-svelte).

@@ -62,7 +62,7 @@ Every other setting lives in a table. Use this index to find the section that ow
 | Listener and transport | `[ssl]`, `[unix_socket]`, `[cors]`, `[http_api]`, `[http_api.readiness]`, `[http_api.accept_traffic]`, `[websocket]`, `[instance]` | TLS, Unix socket listener, browser CORS, HTTP body limit, keep-alive, and operator endpoints, probes and admission, per-connection buffers and heartbeats, and node identity. |
 | Apps and limits | `[app_manager]`, `[channel_limits]`, `[event_limits]`, `[presence]` | Where apps are stored, plus global channel, event, and presence limits that apps inherit. |
 | Runtime backends | `[adapter]`, `[cache]`, `[queue]`, `[rate_limiter]`, `[database]`, `[database_pooling]`, `[cleanup]` | Cross-node fanout, shared cache, background work, rate limits, database connections, and disconnect cleanup. |
-| Protocol features | `[connection_recovery]`, `[history]`, `[presence_history]`, `[versioned_messages]`, `[annotations]`, `[delta_compression]`, `[tag_filtering]`, `[idempotency]`, `[ephemeral]`, `[echo_control]`, `[event_name_filtering]` | Protocol V2 continuity, durable state, and delivery controls. |
+| Protocol features | `[connection_recovery]`, `[history]`, `[live_objects]`, `[presence_history]`, `[versioned_messages]`, `[annotations]`, `[delta_compression]`, `[tag_filtering]`, `[idempotency]`, `[ephemeral]`, `[echo_control]`, `[event_name_filtering]` | Protocol V2 continuity, durable state, and delivery controls. |
 | Integrations | `[webhooks]`, `[push]`, `[[push_rules]]`, `[ai_transport]`, `[mcp]`, `[ably_compat]` | Outbound webhooks, push notifications, AI Transport, the MCP server, and the Ably facade. |
 | Observability | `[metrics]`, `[opentelemetry]`, `[logging]` | Prometheus, OTLP export, and log formatting. |
 
@@ -420,6 +420,20 @@ several nodes with these defaults silently splits channels and presence between 
 shared adapter and cache before scaling out.
 </Callout>
 
+## LiveObjects
+
+[LiveObjects storage](/docs/server/live-objects#shared-storage) uses a separate table in the
+enabled history database. If history is disabled or uses memory, Redis or Redis Cluster can
+provide shared storage through `cache.driver`. A standalone local server can keep objects
+in memory. Configure every node consistently.
+
+| `[live_objects]` setting | Default | Meaning |
+| --- | ---: | --- |
+| `retention_seconds` | `7776000` | Inactivity window after the last user mutation. Set 86,400–7,776,000 seconds. |
+| `orphan_grace_seconds` | `86400` | Time to relink detached objects. Set at least one second and at most the retention window. |
+| `max_bytes_per_channel` | `6500000` | Estimated graph budget. Set 128–67,108,864 bytes. Storage and frame limits apply independently. |
+| `max_objects_per_channel` | `0` | Optional count cap including the root. Zero keeps only the byte budget. |
+
 ## Rate limiter client IP
 
 Set this when Sockudo runs behind a proxy or load balancer, otherwise every client shares the
@@ -658,6 +672,7 @@ where required. Protocol V1 delivery is unaffected by every section in this tabl
 | --- | --- |
 | `[connection_recovery]` | V2 replay buffers and resume behavior: `enabled` (default `false`), `buffer_ttl_seconds` (default `120`), and `max_buffer_size` (default `100`), which bounds both the per-channel hot buffer and one durable fallback replay. |
 | `[history]` | Durable channel history. |
+| `[live_objects]` | Object lifetime and size limits. |
 | `[versioned_messages]` | V2 mutable-message storage, version paging, and retention. Requires the `versioned-messages` Cargo feature (also enabled by `ai-transport`); without it the server logs a warning and disables this section. |
 | `[presence_history]` | Historical presence transitions and snapshots. |
 | `[annotations]` | V2 annotation publish/delete/summary surfaces. Requires the `versioned-messages` Cargo feature (also enabled by `ai-transport`); without it the server logs a warning and disables this section. |

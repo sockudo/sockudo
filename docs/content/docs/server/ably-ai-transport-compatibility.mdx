@@ -1,12 +1,13 @@
 ---
 title: Ably REST, WebSocket, and AI Transport compatibility
-description: Sockudo's evidence-backed Ably REST and WebSocket compatibility surface, excluding Live Objects.
+description: Sockudo's evidence-backed Ably REST and WebSocket compatibility surface and LiveObjects support.
 icon: BadgeCheck
 ---
 
-Sockudo can expose an Ably-compatible REST and WebSocket surface when the server
-is built with Cargo feature `ably-compat`. The evidence-backed scope is **Ably
-REST and WebSocket compatibility, excluding Live Objects**. It also supports
+Sockudo can serve as a drop-in replacement for supported Ably REST and WebSocket clients when
+built with `ably-compat`. Realtime requires WebSocket. Fallback transports such as Comet are unavailable.
+[LiveObjects](/docs/server/live-objects) shares
+maps and counters with native Sockudo V2 clients. The server also supports
 Ably AI Transport clients through Sockudo's native mutable-message, history,
 recovery, presence, annotation, stats, and push services.
 
@@ -25,8 +26,8 @@ help.
 </Callout>
 
 <Callout type="warn" title="Describe the scope precisely">
-Use **Ably REST and WebSocket compatibility, excluding Live Objects** in public
-material. Do not describe this as full Ably compatibility.
+Realtime clients must support WebSocket. The pinned release results below predate
+LiveObjects. Verify your transport, SDK version and deployment before migrating.
 </Callout>
 
 ## How the facade fits
@@ -55,7 +56,14 @@ features. Runtime options live under `[ably_compat]`; see the
 
 ## Evidence status
 
-The pinned manifest classifies 41 target files. Exactly the two Live Objects
+The current LiveObjects source checks use ably-js revision `c34423b69dd768010f5a9238112902c7fb246f5b`.
+The Node WebSocket run passed 1,098 tests with 29 upstream pending cases.
+The focused REST and WebSocket run passed 448 tests with two upstream pending cases.
+The object specification suite passed all 361 unit, integration and proxy tests.
+The default Node suite includes Comet connections, which Sockudo does not support.
+These counts apply to a local source build, independently of release verification.
+
+The historical pinned manifest classifies 41 target files. Exactly the two Live Objects
 files and the multiple/non-WebSocket transport file are excluded, and there are
 no per-test exclusions. Node defaults, browser execution, strict execution of
 upstream-pending bodies, and AI Transport have separate reports and pass/fail
@@ -63,12 +71,21 @@ states. A result from one lane is never used to claim another lane passed.
 
 Pull requests also run a moving latest-upstream gate. It resolves and records
 the current `main` commits of `ably-js`, `ably-go`, and
-`ably-ai-transport-js`. It runs ably-js over WebSocket, the official ably-go
-unit and JSON/MsgPack integration suites, and the complete AI Transport unit
-and integration suites. The structurally defined exceptions are the two Live
-Objects files, the multi-transport file, the Comet inventory assertion, and two
-local-routing TLS/port assertions. The Go and AI Transport suites have no test
-exclusions. A second gate installs the newest published `ably`,
+`ably-ai-transport-js`. It runs the upstream Node suite with default transports and no
+file or title filters, a separate WebSocket suite, focused LiveObjects tests, and the
+LiveObjects TypeScript unit, integration and proxy suites. The local harness preserves
+SDK defaults for initialization tests, redirects HTTP fallback requests to the local
+server at dispatch, and delays the handshake in slow-connection tests.
+
+The Node report lists unsupported Comet failures separately. That classification
+requires an HTTP 404 from the local Comet endpoint and either an explicit Comet case
+or a documented fallback failure. Other failures block the job. The WebSocket and
+focused LiveObjects jobs accept no failed tests. For exact conditions and local commands
+see the [compatibility harness](https://github.com/sockudo/sockudo/tree/master/tests/ably-compat).
+
+CI also runs official ably-go
+unit and JSON/MsgPack integration suites and AI Transport unit and integration suites.
+A second gate installs the newest published `ably`,
 `@ably/pubsub-device`, `@ably/pubsub-server`, and `@ably/ai-transport` packages
 and runs the local smoke harness against them.
 
@@ -548,7 +565,7 @@ compatibility uses a broker-backed `push.queue_driver`.
 | Message annotations | Supported for the pinned annotation suite | Realtime create/delete and raw subscription, summary projection, REST pagination, and JSON/MsgPack all use the native annotation subsystem. |
 | Keys and capabilities | Supported for tested Pub/Sub subset | `App.key`/`App.secret` is the primary credential; opt-in `[ably_compat]` keys share its app state. Key and token capabilities are enforced for REST publish/history/status/message reads and realtime attach/publish/presence operations. |
 | Token lifecycle | Supported for tested WebSocket subset | Canonical `access_token` and `client_id` connection parameters are accepted with documented camel-case aliases. Signed HS256 Ably JWTs and issued opaque tokens carry identity, capability, and expiry into the connection. In-band `AUTH` renews authorization without changing the connection ID; expiry and revocation emit `DISCONNECTED` 40142 and 40141. Capability downgrades fail affected channels only. |
-| LiveObjects/object modes | Intentionally out of scope | The current compatibility target does not implement Ably LiveObjects. |
+| LiveObjects/object modes | Preview | [REST and realtime maps and counters](/docs/server/live-objects) share the V2 object store. |
 | Ably Push | Supported for the pinned REST subset | Device registration, channel subscription, listing/deletion, direct publish, and `extras.push` use native durable storage, queue, planner, provider dispatch, feedback, retry, status, scheduler, and cleanup paths. Full provider-platform parity is not claimed. |
 | Binary MsgPack Ably protocol | Supported for the tested surface | Realtime Pub/Sub and REST publish/history/time are selected from pinned `ably@2.21.0` with `useBinaryProtocol: true`. Full Ably platform MsgPack parity is not claimed. |
 | Full Ably platform API parity | Intentionally out of scope | This surface is for AI Transport compatibility, not a replacement for all Ably services. |

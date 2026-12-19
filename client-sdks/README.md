@@ -23,3 +23,25 @@ the repository root.
 | `sockudo-python` | `client-sdks/sockudo-python` |
 | `sockudo-client` (Rust) | `client-sdks/sockudo-rust` |
 | `SockudoSwift` via SwiftPM (`sockudo/sockudo-swift`) | `client-sdks/sockudo-swift` |
+
+## LiveObjects
+
+The realtime SDKs in this checkout support [LiveObjects](../docs/content/docs/server/live-objects.mdx) on
+unencrypted Protocol V2 channels. Subscribe to the channel and synchronize its root map
+before reading a path or watching for updates. Use the source packages until your
+installed SDK release includes these methods.
+
+| Client | Synchronize the root |
+| --- | --- |
+| JavaScript, Python, Flutter | `await channel.object.get()` |
+| Swift | `try await channel.object.get()` |
+| Kotlin | `channel.liveObject.get()` |
+| .NET | `await channel.Object.GetAsync()` |
+| Rust | `channel.object().get().await?` |
+
+Each client requests incremental updates after an initial snapshot and resynchronizes
+if it misses a revision. The package guides cover synchronization state and deletion
+notifications. A path tracks the current value at a key, including after replacement.
+JavaScript also exposes `instance()` for tracking an object by ID, even while detached.
+The AI Transport JavaScript wrapper forwards the underlying channel's object handle
+when its realtime SDK supports it.

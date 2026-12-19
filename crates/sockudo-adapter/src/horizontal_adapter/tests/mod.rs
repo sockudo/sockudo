@@ -116,7 +116,7 @@ async fn send_request_wakes_on_notify_without_polling_delay() {
 }
 
 #[test]
-fn test_is_fire_and_forget_true_for_all_eight() {
+fn test_is_fire_and_forget_true_for_cluster_notifications() {
     assert!(RequestType::PresenceMemberJoined.is_fire_and_forget());
     assert!(RequestType::PresenceMemberLeft.is_fire_and_forget());
     assert!(RequestType::PresenceMemberUpdated.is_fire_and_forget());
@@ -125,6 +125,7 @@ fn test_is_fire_and_forget_true_for_all_eight() {
     assert!(RequestType::PresenceStateSync.is_fire_and_forget());
     assert!(RequestType::ChannelCountUpdate.is_fire_and_forget());
     assert!(RequestType::ChannelCountSync.is_fire_and_forget());
+    assert!(RequestType::LiveObjectChanged.is_fire_and_forget());
 }
 
 #[test]

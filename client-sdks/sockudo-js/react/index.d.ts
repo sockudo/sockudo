@@ -1,3 +1,5 @@
+import type { LiveObjectOptions, LiveObjectSnapshot } from "../types/framework/live_objects";
+export type { LiveObjectOptions, LiveObjectSnapshot } from "../types/framework/live_objects";
 import type Sockudo from "../types/core/sockudo";
 import type Channel from "../types/core/channels/channel";
 import type PresenceChannel from "../types/core/channels/presence_channel";
@@ -60,3 +62,19 @@ export declare function usePresenceChannel(
   channelName: string,
   options?: ChannelHookOptions,
 ): UseChannelResult<PresenceChannel>;
+
+export declare function useLiveObject<T = unknown>(
+  channelName: string,
+  path?: string,
+  options?: LiveObjectOptions,
+): LiveObjectSnapshot<T>;
+export declare function useLiveMap<T extends object = Record<string, unknown>>(
+  channelName: string,
+  path?: string,
+  options?: LiveObjectOptions,
+): LiveObjectSnapshot<T>;
+export declare function useLiveCounter(
+  channelName: string,
+  path: string,
+  options?: LiveObjectOptions,
+): LiveObjectSnapshot<number>;
