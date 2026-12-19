@@ -574,8 +574,9 @@ The [component examples](https://sockudo.io/docs/clients/javascript#liveobjects-
 follow the same scoreboard across all three frameworks.
 
 See the [LiveObjects guide](https://sockudo.io/docs/server/live-objects) for permissions,
-atomic batches, storage selection and limits. [Engine benchmarks](crates/sockudo-live-objects)
-cover local operations and a shared Redis-compatible store.
+atomic batches, incremental V2 updates, configurable retention and automatic object cleanup.
+Horizontal adapters notify peers after a shared commit. See the [engine benchmarks](crates/sockudo-live-objects)
+and [three-process stress tests](tests/load/live-objects) for performance and recovery checks.
 
 ## Ably compatibility
 

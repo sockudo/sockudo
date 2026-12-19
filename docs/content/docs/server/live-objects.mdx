@@ -118,7 +118,9 @@ Add `path=game.score` to read a nested value. By default a map becomes a JSON ob
 a counter becomes a number. Add `compact=false` for the typed representation with instance
 IDs, map entries, and counter data. A path supplied with an instance ID starts at that instance.
 
-Write targets use either `path` or `objectId`. The root ID is `root`. A backslash escapes a
+Write targets use either `path` or `objectId`. The root ID is `root`. For native writes,
+combine `parentId` and `path` to resolve a path relative to a pinned instance, even after
+the instance moves. A create at that path links the new child to the pinned parent. A backslash escapes a
 literal dot in a path segment. A bare `*` segment can expand to multiple parents on a write.
 The following JSON body increases the score by two.
 
@@ -147,6 +149,30 @@ The response includes `messageId`, `channel`, `objectIds`, `serials`, and the nu
 `serial`. A create at a path can produce both a create and a map assignment. Use a unique
 operation `id` per write and reuse it only to retry that same operation. The channel remembers
 the latest 1,024 operation IDs. Beyond that window a retry can apply again.
+
+## Object lifetime
+
+A path follows the value at that location. An instance follows the same object ID when
+the object moves. Removing the last link to a map or counter starts a grace period
+(default 24 hours). Linking it back into the tree cancels cleanup. Multiple paths can
+refer to the same instance. A cycle without a path from the root counts as detached.
+
+```ts
+const score = root.get("game").get("score").instance()
+const changes = score?.subscribe(({ message }) => {
+  if (message?.operation.action === "object.delete") {
+    console.log("The score was deleted")
+  }
+})
+// When the view is disposed
+changes?.unsubscribe()
+```
+
+Cleanup checks active channels on a timer and idle channels on the next access. It commits
+ordered deletes, including Ably `OBJECT_DELETE` operations, through the same conditional
+write as other changes. Removing a link and deleting an instance are separate events.
+Cleanup never renews channel retention. Once the entire channel expires, a fresh sync
+starts with an empty root. In-memory state also disappears on restart.
 
 ## Native WebSocket frames
 
@@ -181,6 +207,34 @@ at the same position. Subsequent commits arrive as `sockudo:object` frames with 
   again. The object serial is independent of the channel's message recovery position.
 - A lagging native subscriber receives a fresh snapshot. A slow socket that cannot accept
   an update disconnects so it can synchronize again.
+
+### Incremental delivery
+
+The current realtime SDKs request `"delta": true` alongside `requestId` on
+`sockudo:object_sync`. Omit the option for full snapshots on every update. The first
+reply is always complete. A later `sockudo:object` can carry the following data.
+
+```json
+{
+  "baseSerial": 1001,
+  "serial": 1002,
+  "patch": [
+    { "op": "replace", "path": "/map/entries/score/data/counter/data/number", "value": 3 }
+  ]
+}
+```
+
+Apply the ordered JSON Patch operations (`add`, `replace`, `remove`) to the previous
+`value` only when its serial equals `baseSerial`. Serial numbers can skip. Ignore stale
+updates. Request a fresh sync on any gap or invalid patch. JSON Pointer escapes a tilde
+as `~0` and a slash as `~1`. Larger changes, lag and replay gaps can produce a full
+replacement instead. This option is independent of ordinary message delta compression.
+
+Opted-in full frames include `detached`, an ID-to-object dictionary for pinned instances.
+On patches, replace that dictionary only when present. Optional `operations` entries
+summarize the action and object ID. `deleted` lists IDs removed by explicit deletion
+or collection. When resynchronizing, an ID absent from both the tree and the complete
+detached dictionary is no longer available.
 
 ## Ably clients
 
@@ -251,8 +305,7 @@ Choose one store for every node, including HTTP-only nodes. The first matching r
 The fanout broker is independent of this choice. For example, a NATS cluster can use PostgreSQL
 for objects. Build with the matching database feature, configure the [connection](/docs/reference/configuration)
 and set the same history table prefix on all nodes. Allow table creation during initialization or first access.
-With DynamoDB, keep the complete serialized record below 399 KiB, including recent operations
-and retry receipts. With Redis, use the same database and key prefix on all nodes.
+With DynamoDB, each serialized record, including each checkpoint, must fit in 399 KiB. With Redis, use the same database and key prefix on all nodes.
 
 ```toml title="config.toml"
 [history]
@@ -263,35 +316,71 @@ backend = "postgres"
 Changing the store or prefix starts a separate object namespace. Existing objects do not
 migrate automatically. Message retention settings do not control object expiry.
 
-Sockudo commits each batch with a conditional write to the shared channel record.
-That record contains the graph and recent retry IDs. Successful writes refresh its
-90-day expiry. Redis eviction or expiry can remove state sooner than an application
-expects. Configure Redis persistence, backup, and eviction policies for your retention
-requirements. A failed coordination request never falls back to private node state.
+Configure the same policy on all nodes. The complete [configuration reference](/docs/reference/configuration#liveobjects)
+lists the ranges.
 
-Each process checks the shared record every 100 ms while a channel has object subscribers.
-Remote native updates can coalesce into the latest snapshot. Use the resulting value
-to refresh a view. Counting update callbacks will undercount changes. Ably subscribers
-receive ordered operations and must synchronize again if continuity is lost.
+```toml title="config.toml"
+[live_objects]
+retention_seconds = 7776000
+orphan_grace_seconds = 86400
+max_bytes_per_channel = 6500000
+max_objects_per_channel = 0
+```
+
+Each channel has one authoritative record. A conditional write commits a batch and its
+retry receipts atomically. For estimated graphs of at least 64 KiB, that record points
+to an immutable checkpoint. Small changes update a bounded journal. Sockudo renews the
+checkpoint before expiry or when the next operation would leave a gap in replay.
+Readers verify continuity and fail closed if a required checkpoint is unavailable.
+A failed conditional write never publishes a staged checkpoint.
+
+Keep all nodes on a version that understands checkpoints before enabling writes during
+an upgrade. Old inline records remain readable. Do not downgrade readers while checkpoint
+records are present. Back up the entire object namespace together, including checkpoints.
+Successful user changes refresh the retention window. Checkpoints have a separate physical
+expiry with up to 65 minutes of headroom for rotation. Only an unexpired channel record
+can make one readable. Redis eviction can remove records early. Configure persistence,
+backups and eviction policies for your retention requirements.
+
+### Cross-node updates
+
+After a commit, horizontal adapters send the app ID and changed channel names over the
+internal request transport. Receivers load the committed state from shared storage.
+This also works for API-only writers. Each process batches up to 16 hints and holds at
+most 1,024 queued hints. A stalled broker has a one-second publish timeout. Losing a
+notification does not roll back a committed write.
+
+One observer per active channel per process reconciles every 30 seconds to catch missed
+notifications. Shared stores without an adapter notification path use 100 ms polling.
+Native updates can coalesce. Read the resulting value instead of counting callbacks.
+Ably subscribers receive ordered operations, with a full sync when replay is incomplete.
+If storage becomes unavailable, clients must resynchronize. Sockudo never switches to
+private node state during a storage outage.
 
 ## Capacity and failure behavior
 
 | Resource | Current limit |
 | --- | --- |
 | Channels in one process | 4,096 across apps |
-| Objects per channel | 4,096 including the root |
+| Objects per channel | Bounded by channel bytes by default. Optional count includes the root and detached objects. |
 | Input operations and expanded writes | Up to 256 each per batch |
 | Map key | 1–1,024 bytes |
 | Path segments and rendered object depth | Up to 32 each |
 | Encoded operation bodies per batch | 1 MiB |
-| Estimated channel state and expanded view | 4 MiB and 8 MiB respectively |
+| Estimated channel state and expanded view | 6,500,000 bytes by default and a separate 13,000,000-byte render budget |
 
 Native app payload, batch, rate, and transport limits can be lower. A batch charges one
 unit per submitted operation against the configured publish rate. Invalid operations and
 type mismatches return HTTP `400`. Missing targets return `404`, object storage limits
 return `413`, and unavailable shared storage returns `503`.
 
-Native fanout encodes one full snapshot per active wire format for each change. Keep graphs
-small on high-frequency channels. Measure the state engine with
+Native fanout shares the encoded update across subscribers using the same mode and wire
+format. For large graphs, the storage backend still reads the checkpoint during writes.
+Measure the state engine with
 `cargo bench -p sockudo-live-objects --bench live_objects` and load-test realistic object sizes
 and subscriber counts before deployment.
+
+
+The [distributed stress harness](https://github.com/sockudo/sockudo/tree/master/tests/load/live-objects)
+runs three Sockudo processes with Redis and checks concurrent batches, duplicate retries,
+checkpoint changes, paused subscribers, writer restarts and loss of storage connectivity.
