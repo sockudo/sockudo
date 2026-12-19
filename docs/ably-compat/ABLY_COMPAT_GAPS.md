@@ -13,26 +13,23 @@ Track current source compatibility separately from released artifacts.
 | Non-WebSocket realtime transports | Unsupported | The unfiltered Node job exposes transport mismatches. |
 | Behavior outside the selected manifests | Not claimed | A new or renamed upstream file makes the runner fail classification rather than silently reducing coverage. |
 
-The latest Node job uses upstream discovery, including the default transport matrix and
-TLS assertions. A failing assertion remains a failure even when it depends on local routing.
+The Node job runs the SDK's default transports and retains every result. The
+[compatibility harness](../../tests/ably-compat/README.md) reports known unsupported
+Comet failures separately only when the local Comet endpoint returned HTTP 404.
+Unexpected failures and incomplete runs block the job.
 
 ## Latest LiveObjects source check
 
-Against `ably-js` revision `c34423b69dd768010f5a9238112902c7fb246f5b`, the focused
-JavaScript suite passed 448 cases with two upstream pending cases, the object UTS
+Against `ably-js` revision `c34423b69dd768010f5a9238112902c7fb246f5b`, the complete
+WebSocket run passed 1,098 cases with 29 upstream pending and zero failures. The
+focused JavaScript suite passed 448 cases with two upstream pending, the object UTS
 passed 361, and the local inband test passed. The complete default-transport run
-was stopped locally after repeated Comet timeouts. CI keeps this job separate
-from the full WebSocket run so it cannot block collection of WebSocket results.
+was stopped locally after repeated Comet timeouts. CI runs it separately.
 
-Rechecking the five affected JavaScript files against the loopback provisioner
-resolved the annotation fixture port collision. Four failures remained.
-
-| Area | Remaining difference |
-| --- | --- |
-| Realtime initialization | The transport inventory assertion expects Comet when the WebSocket lane explicitly selects only WebSocket. |
-| Connectivity checks | Local WebSocket setup can beat the slow-connection timer, leaving the test waiting for an event. |
-| HTTP fallback | The test expects the hosted sandbox domain on TLS port 443. The local fixture has a per-app loopback port. |
-| HTTP initialization | The fixture explicitly disables TLS, overriding the SDK default the test expects. |
+The loopback fixture now preserves the SDK's transport list and TLS defaults in
+initialization tests. It redirects fallback requests at dispatch and delays the
+WebSocket handshake for the slow-connection tests. The four previously failing
+assertions ran successfully without changing their expected values.
 
 ## Remaining Release Work
 

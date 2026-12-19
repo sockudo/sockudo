@@ -94,8 +94,8 @@ jobs:
           name: sockudo-ably-compat-${{ github.run_id }}
           path: .artifacts
 
-      - name: Test local compatibility provisioner
-        run: node --test tests/ably-compat/upstream-sandbox.test.mjs
+      - name: Test local compatibility provisioner and Node result gate
+        run: node --test tests/ably-compat/{upstream-sandbox,ably-js-gate}.test.mjs
 
       - name: Prepare server and SDK
         shell: bash
@@ -164,20 +164,17 @@ jobs:
 
           cd .upstream/ably-js
           export CI=true ABLY_LOCAL_SANDBOX_URL=http://127.0.0.1:9080
-          tests=(packages/core-impl/test/{rest,realtime}/liveobjects.test.js)
-          for file in "${tests[@]}"; do
-            test -s "$file" || { echo "::error::Missing upstream test file $file"; exit 1; }
-          done
-          # Let the SDK's own Mocha config discover the complete Node suite.
-          # Keep the focused WebSocket and TypeScript lanes independent.
+          # Keep Mocha discovery and all default transport variants. Report
+          # explicitly named Comet failures separately in the Node lane.
           case "$LANE" in
-            node) ./node_modules/.bin/mocha --exit ;;
-            websocket) ABLY_TEST_TRANSPORTS=web_socket ./node_modules/.bin/mocha --exit ;;
-            liveobjects)
-              node --test "$GITHUB_WORKSPACE/tests/ably-compat/liveobjects-inband.mjs"
-              ABLY_TEST_TRANSPORTS=web_socket ./node_modules/.bin/mocha --exit "${tests[@]}" ;;
+            node|websocket|liveobjects)
+              if [[ "$LANE" == liveobjects ]]; then
+                node --test "$GITHUB_WORKSPACE/tests/ably-compat/liveobjects-inband.mjs" || exit 1
+              fi
+              node "$GITHUB_WORKSPACE/tests/ably-compat/run-ably-js.mjs" "$LANE" ;;
             liveobjects-uts)
               bash "$GITHUB_WORKSPACE/tests/ably-compat/run-liveobjects-uts.sh" "$PWD" ;;
+            *) exit 1 ;;
           esac 2>&1 | tee "${RUNNER_TEMP}/ably-js.log"
 
       - name: Upload compatibility diagnostics
@@ -187,6 +184,7 @@ jobs:
           name: ably-js-main-${{ matrix.lane }}-${{ github.run_id }}
           path: |
             ${{ runner.temp }}/ably-js.log
+            ${{ runner.temp }}/ably-js-report.json
             ${{ runner.temp }}/ably-js-revisions.txt
             ${{ runner.temp }}/ably-js-sandbox.log
             ${{ runner.temp }}/ably-js-servers

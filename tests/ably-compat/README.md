@@ -146,15 +146,39 @@ curl --retry 20 --retry-connrefused --retry-delay 1 -fsS http://127.0.0.1:9080/
 export ABLY_LOCAL_SANDBOX_URL=http://127.0.0.1:9080
 repo="$PWD"
 (cd "$ably_js" && node --test "$repo/tests/ably-compat/liveobjects-inband.mjs")
-(cd "$ably_js" && ABLY_TEST_TRANSPORTS=web_socket ./node_modules/.bin/mocha --exit \
-  packages/core-impl/test/{rest,realtime}/liveobjects.test.js)
+(cd "$ably_js" && CI=true node "$repo/tests/ably-compat/run-ably-js.mjs" liveobjects)
 bash tests/ably-compat/run-liveobjects-uts.sh "$ably_js"
 
+# Exercise the SDK's complete WebSocket configuration.
+(cd "$ably_js" && CI=true node "$repo/tests/ably-compat/run-ably-js.mjs" websocket)
+
 # The complete Node lane keeps the upstream default transports and discovery.
-(cd "$ably_js" && CI=true ./node_modules/.bin/mocha --exit)
+(cd "$ably_js" && CI=true node "$repo/tests/ably-compat/run-ably-js.mjs" node)
 ```
 
-The runner applies a temporary patch to three test helpers. It routes app
+Use Node.js 20 for the Mocha lanes. The local fixture lets initialization
+tests inspect the SDK's full Node transport list and original TLS defaults.
+For HTTP initialization and fallback checks it routes the logical sandbox
+host to the provisioned Sockudo process at request dispatch. A loopback
+socket that never replies reproduces an unreachable HTTP host. Tests that
+set the WebSocket slow timer to 1 ms use a delayed connection to Sockudo
+and a separate local connectivity probe. Explicit failure probes still fail.
+
+The Node lane records every test in `ably-js-report.json`. Its status
+includes all failures except these unsupported Comet cases, which are
+reported separately and require an observed HTTP 404 from Sockudo's
+`/comet/connect` endpoint.
+
+- Explicit Comet binary, text and backoff variants.
+- A timeout in `realtime/transports no_ws_connectivity`,
+  `realtime/transports ws_rejected_immediately` or `realtime/failure break_transport`.
+- The explicit Comet disconnect error in `realtime/failure invalid_cred_failure`.
+
+The WebSocket and focused LiveObjects lanes fail for every failed test.
+All lanes reject incomplete runs, missing required files, hook failures and
+unexpected process exits. Upstream pending tests stay visible.
+
+The UTS runner applies a temporary patch to three test helpers. It routes app
 provisioning, SDK connections, the unit tests' real `/time` calls, and fault
 proxy targets to loopback. It runs every `objects/**/*.test.ts` file with the
 upstream protocol variants and restores the helpers on exit. A missing unit,

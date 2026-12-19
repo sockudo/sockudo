@@ -567,6 +567,12 @@ await score.increment()
 watch.unsubscribe()
 ```
 
+For reactive views, use `useLiveObject`, `useLiveMap` and `useLiveCounter` from
+`@sockudo/client/react` or `@sockudo/client/vue`. Svelte apps can import the
+`liveObject`, `liveMap` and `liveCounter` stores from `@sockudo/client/svelte`.
+The [component examples](https://sockudo.io/docs/clients/javascript#liveobjects-in-react-vue-and-svelte)
+follow the same scoreboard across all three frameworks.
+
 See the [LiveObjects guide](https://sockudo.io/docs/server/live-objects) for permissions,
 atomic batches, storage selection and limits. [Engine benchmarks](crates/sockudo-live-objects)
 cover local operations and a shared Redis-compatible store.

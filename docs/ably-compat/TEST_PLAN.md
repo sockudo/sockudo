@@ -19,9 +19,12 @@ randomly keyed Sockudo children from repository configuration, so the workflow r
 fork pull requests.
 
 The Node lane uses the SDK's default Mocha discovery with no title, transport or file filters.
-The focused LiveObjects lane runs both JavaScript object files over WebSocket. A third lane
-runs the TypeScript object unit, integration and proxy suites against local fixtures. Their
-helper patch is applied only in that checkout and leaves test assertions intact.
+It records every result and separates [known Comet failures](../../tests/ably-compat/README.md)
+only when the local endpoint returned HTTP 404. The independent WebSocket lane runs the full
+WebSocket configuration, and the focused LiveObjects lane runs both JavaScript object files.
+Either lane fails on any test failure. A fourth lane runs the TypeScript object unit,
+integration and proxy suites against local fixtures. Its helper patch applies only in that
+checkout and leaves test assertions intact.
 
 The ably-go patches load the generated static app, point the JWT authURL and stats-fixture helpers
 at bounded loopback services, and adapt HTTPS/WSS only when the explicit test environment flag is

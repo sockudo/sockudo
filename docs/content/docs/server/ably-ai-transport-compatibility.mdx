@@ -57,9 +57,10 @@ features. Runtime options live under `[ably_compat]`; see the
 ## Evidence status
 
 The current LiveObjects source checks use ably-js revision `c34423b69dd768010f5a9238112902c7fb246f5b`.
+The Node WebSocket run passed 1,098 tests with 29 upstream pending cases.
 The focused REST and WebSocket run passed 448 tests with two upstream pending cases.
 The object specification suite passed all 361 unit, integration and proxy tests.
-The broader Node suite exposes Comet, local TLS and connection timing differences.
+The default Node suite includes Comet connections, which Sockudo does not support.
 These counts apply to a local source build, independently of release verification.
 
 The historical pinned manifest classifies 41 target files. Exactly the two Live Objects
@@ -71,8 +72,18 @@ states. A result from one lane is never used to claim another lane passed.
 Pull requests also run a moving latest-upstream gate. It resolves and records
 the current `main` commits of `ably-js`, `ably-go`, and
 `ably-ai-transport-js`. It runs the upstream Node suite with default transports and no
-file or title filters, focused WebSocket LiveObjects tests, and the LiveObjects
-TypeScript unit, integration and proxy suites. It also runs official ably-go
+file or title filters, a separate WebSocket suite, focused LiveObjects tests, and the
+LiveObjects TypeScript unit, integration and proxy suites. The local harness preserves
+SDK defaults for initialization tests, redirects HTTP fallback requests to the local
+server at dispatch, and delays the handshake in slow-connection tests.
+
+The Node report lists unsupported Comet failures separately. That classification
+requires an HTTP 404 from the local Comet endpoint and either an explicit Comet case
+or a documented fallback failure. Other failures block the job. The WebSocket and
+focused LiveObjects jobs accept no failed tests. For exact conditions and local commands
+see the [compatibility harness](https://github.com/sockudo/sockudo/tree/master/tests/ably-compat).
+
+CI also runs official ably-go
 unit and JSON/MsgPack integration suites and AI Transport unit and integration suites.
 A second gate installs the newest published `ably`,
 `@ably/pubsub-device`, `@ably/pubsub-server`, and `@ably/ai-transport` packages
