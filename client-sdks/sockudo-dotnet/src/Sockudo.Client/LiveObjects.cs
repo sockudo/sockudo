@@ -13,7 +13,7 @@ public sealed class BatchContext
     internal BatchContext(string[] keys, List<Data> ops) => (_keys, _ops) = (keys, ops);
 
     public BatchContext Get(string key) => new([.. _keys, key], _ops);
-    internal static string Path(string[] keys) => string.Join(".", keys.Select(k => k.Replace("\\","\\\\").Replace(".", "\\.").Replace("*","\\*")));
+    internal static string Path(string[] keys) => string.Join(".", keys.Select(k => k.Replace("\\", "\\\\").Replace(".", "\\.").Replace("*", "\\*")));
 
     private void Add(string kind, Data data)
     {

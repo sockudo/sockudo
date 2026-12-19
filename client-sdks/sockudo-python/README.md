@@ -460,9 +460,11 @@ score = root.at("game.score")
 unsubscribe = score.subscribe(lambda path: print(path.value()))
 await root.set("game", LiveMap.create({"score": LiveCounter.create()}))
 
+
 def play(game):
     game.get("score").increment()
     game.set("active", True)
+
 
 await root.get("game").batch(play)
 print(root.compact())

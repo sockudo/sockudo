@@ -189,7 +189,7 @@ export default class Channel extends EventsDispatcher {
   private liveObjects?: RealtimeObject;
 
   get object(): RealtimeObject {
-    return this.liveObjects ??= new RealtimeObject(this);
+    return (this.liveObjects ??= new RealtimeObject(this));
   }
 
   name: string;

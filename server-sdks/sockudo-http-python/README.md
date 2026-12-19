@@ -232,10 +232,12 @@ Create a counter and increment it in one signed batch. See the [operation format
 
 ```python
 obj = sockudo.object("room")
-obj.publish([
-    {"path": "votes", "counterCreate": {"count": 0}},
-    {"path": "votes", "counterInc": {"number": 1}},
-])
+obj.publish(
+    [
+        {"path": "votes", "counterCreate": {"count": 0}},
+        {"path": "votes", "counterInc": {"number": 1}},
+    ]
+)
 votes = obj.get(path="votes")
 generated = obj.generate_object_id({"mapCreate": {"semantics": "lww"}})
 ```
