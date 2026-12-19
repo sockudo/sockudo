@@ -99,8 +99,10 @@ class PathObject {
 
   void Function() subscribe(void Function(PathObject) callback) {
     void changed(dynamic previous) {
-      if (jsonEncode(_resolve(previous)) !=
-          jsonEncode(_resolve(_owner._root))) {
+      final before = _resolve(previous);
+      final current = _resolve(_owner._root);
+      if (!identical(before, current) &&
+          jsonEncode(before) != jsonEncode(current)) {
         callback(this);
       }
     }
@@ -120,6 +122,45 @@ class PathObject {
   Future<void> increment([num amount = 1]) => batch((b) => b.increment(amount));
   Future<void> decrement([num amount = 1]) => increment(-amount);
 }
+
+Map? _objectPatch(Map root, List patch) {
+  final next = Map.of(root);
+  final copies = Set<Map>.identity();
+  for (final change in patch) {
+    if (change is! Map) return null;
+    final path = change['path'];
+    if (path is! String || !path.startsWith('/')) return null;
+    final keys = path
+        .substring(1)
+        .split('/')
+        .map((k) => k.replaceAll('~1', '/').replaceAll('~0', '~'))
+        .toList();
+    final key = keys.removeLast();
+    var parent = next;
+    for (final k in keys) {
+      final child = parent[k];
+      if (child is! Map) return null;
+      if (!copies.contains(child)) {
+        parent[k] = Map.of(child);
+        copies.add(parent[k]);
+      }
+      parent = parent[k];
+    }
+    final op = change['op'];
+    if (op == 'remove') {
+      if (!parent.containsKey(key)) return null;
+      parent.remove(key);
+    } else if (op == 'add' || op == 'replace' && parent.containsKey(key)) {
+      if (!change.containsKey('value')) return null;
+      parent[key] = change['value'];
+    } else {
+      return null;
+    }
+  }
+  return next['map'] is Map && next['map']['entries'] is Map ? next : null;
+}
+
+enum ObjectSyncState { initialized, syncing, synced, disconnected }
 
 class RealtimeObject {
   RealtimeObject._(this._channel) {
@@ -147,10 +188,24 @@ class RealtimeObject {
   Completer<void> _attached = Completer<void>();
   Map? _root;
   BigInt? _serial;
+  Future<void>? _sync;
+  ObjectSyncState _state = ObjectSyncState.initialized;
+  final _states = StreamController<ObjectSyncState>.broadcast();
+  final _deleted = StreamController<String>.broadcast();
+
+  ObjectSyncState get state => _state;
+  Stream<ObjectSyncState> get stateChanges => _states.stream;
+  Stream<String> get deletions => _deleted.stream;
+
+  void _transition(ObjectSyncState next) {
+    if (_state == next) return;
+    _state = next;
+    _states.add(next);
+  }
 
   Future<void> _resync() async {
     try {
-      await get();
+      await _synchronize();
     } catch (error) {
       _channel._dispatcher.emit('sockudo:object_error', error);
     }
@@ -158,6 +213,7 @@ class RealtimeObject {
 
   void _disconnect() {
     _root = null;
+    _transition(ObjectSyncState.disconnected);
     _attached = Completer<void>();
     for (final pending in _pending.values) {
       if (!pending.isCompleted) {
@@ -167,11 +223,34 @@ class RealtimeObject {
   }
 
   void _update(Map frame) {
-    final serial = BigInt.parse(frame['serial'].toString());
+    final serial = BigInt.tryParse(frame['serial'].toString());
+    if (serial == null) return;
     if (_serial != null && serial <= _serial!) return;
     final previous = _root;
+    final patch = frame['patch'];
+    if (patch is List) {
+      final next =
+          previous != null &&
+              BigInt.tryParse(frame['baseSerial'].toString()) == _serial
+          ? _objectPatch(previous, patch)
+          : null;
+      if (next == null) {
+        if (_sync == null) unawaited(_resync());
+        return;
+      }
+      _root = next;
+    } else if (frame['value'] is Map) {
+      _root = frame['value'];
+    } else {
+      return;
+    }
     _serial = serial;
-    _root = frame['value'];
+    _transition(ObjectSyncState.synced);
+    if (frame['deleted'] is List) {
+      for (final id in frame['deleted']) {
+        if (id is String && id != 'root') _deleted.add(id);
+      }
+    }
     for (final ack in _waiting.values.toList()) {
       _receive(ack);
     }
@@ -211,7 +290,7 @@ class RealtimeObject {
     try {
       final sent = _channel.client._sendEvent(
         ops == null ? 'sockudo:object_sync' : 'sockudo:object',
-        {'requestId': id, 'operations': ?ops},
+        {'requestId': id, 'operations': ?ops, if (ops == null) 'delta': true},
         _channel.name,
       );
       if (!sent) throw const SockudoException('Object request was not sent');
@@ -222,8 +301,28 @@ class RealtimeObject {
     }
   }
 
+  Future<void> _synchronize() => _sync ??= _fetch();
+
+  Future<void> _fetch() async {
+    _transition(ObjectSyncState.syncing);
+    try {
+      await _request(null);
+      if (_root == null) {
+        throw const SockudoException('Invalid object sync response');
+      }
+      _transition(ObjectSyncState.synced);
+    } finally {
+      _sync = null;
+      if (state == ObjectSyncState.syncing) {
+        _transition(ObjectSyncState.disconnected);
+      }
+    }
+  }
+
   Future<PathObject> get() async {
-    if (_root == null) await _request(null);
+    if (_root == null || _sync != null || state != ObjectSyncState.synced) {
+      await _synchronize();
+    }
     return PathObject._(this, []);
   }
 

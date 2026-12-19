@@ -555,6 +555,11 @@ await score.IncrementAsync();
 unsubscribe();
 ```
 
-The SDK synchronizes the channel root and follows versioned snapshots.
-Changes between snapshots can be coalesced. Persistence depends on the
-server’s configured object store. The in-memory store loses state on restart.
+Read `channel.Object.State` for the current status. Subscribe to the
+`StateChanged` and `ObjectDeleted` events to observe synchronization and
+deleted object IDs.
+
+The SDK starts with a full snapshot and requests incremental updates.
+It ignores stale revisions and resynchronizes if a patch does not match
+the local revision. The server may also send a full replacement. Persistence
+depends on the configured object store. The in-memory store loses state on restart.

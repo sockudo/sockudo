@@ -1,13 +1,17 @@
 package io.sockudo.client
 
 import java.util.Base64
+import java.util.IdentityHashMap
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArraySet
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeout
 
 data class LiveCounter(val count: Number = 0)
@@ -24,6 +28,39 @@ private fun leaf(value: Any): Map<String, Any> = when (value) {
 }
 
 private fun Any?.field(key: String) = (this as? Map<*, *>)?.get(key)
+
+internal fun applyObjectPatch(root: Any?, patch: List<*>): Map<*, *>? {
+    val copies = IdentityHashMap<Any, MutableMap<Any?, Any?>>()
+    fun copy(value: Any?): MutableMap<Any?, Any?>? {
+        if (value !is Map<*, *>) return null
+        copies[value]?.let { return it }
+        val next = LinkedHashMap<Any?, Any?>(value)
+        copies[next] = next
+        return next
+    }
+    val next = copy(root) ?: return null
+    for (change in patch) {
+        val path = change.field("path") as? String ?: return null
+        if (!path.startsWith('/')) return null
+        val keys = path.drop(1).split('/').map { it.replace("~1", "/").replace("~0", "~") }
+        var parent = next
+        for (i in 0 until keys.lastIndex) {
+            val child = copy(parent[keys[i]]) ?: return null
+            parent[keys[i]] = child
+            parent = child
+        }
+        val key = keys.last()
+        when (change.field("op")) {
+            "remove" -> if (parent.remove(key) == null) return null
+            "add", "replace" -> {
+                if (change.field("op") == "replace" && key !in parent) return null
+                parent[key] = change.field("value") ?: return null
+            }
+            else -> return null
+        }
+    }
+    return next.takeIf { it.field("map").field("entries") is Map<*, *> }
+}
 
 private fun compact(node: Any?): Any? {
     val entries = node.field("map").field("entries") as? Map<*, *>
@@ -90,10 +127,21 @@ class PathObject internal constructor(
     suspend fun decrement(amount: Number = 1) = batch { decrement(amount) }
 }
 
+enum class ObjectSyncState { INITIALIZED, SYNCING, SYNCED, DISCONNECTED }
+
 class RealtimeObject internal constructor(private val channel: SockudoChannel) {
     private val listeners = CopyOnWriteArraySet<(Any?) -> Unit>()
     private val pending = ConcurrentHashMap<String, CompletableDeferred<Any?>>()
     private val serial = MutableStateFlow(-1L)
+    private val sync = Mutex()
+    private val status = MutableStateFlow(ObjectSyncState.INITIALIZED)
+    val state = status.asStateFlow()
+    private val deleted = CopyOnWriteArraySet<(String) -> Unit>()
+
+    fun onDeleted(listener: (String) -> Unit): () -> Unit {
+        deleted.add(listener)
+        return { deleted.remove(listener) }
+    }
 
     @Volatile
     internal var root: Any? = null
@@ -110,20 +158,27 @@ class RealtimeObject internal constructor(private val channel: SockudoChannel) {
             if (serial.value >= 0) {
                 root = null
                 serial.value = -1
-                channel.client.launchSubscription {
-                    try {
-                        get()
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                        channel.dispatcher.emit("sockudo:object_error", e)
-                    }
-                }
+                recover()
+            }
+        }
+    }
+
+    private fun recover() {
+        if (status.value == ObjectSyncState.SYNCING) return
+        status.value = ObjectSyncState.SYNCING
+        channel.client.launchSubscription {
+            try {
+                get()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                channel.dispatcher.emit("sockudo:object_error", e)
             }
         }
     }
 
     internal fun disconnect() {
+        status.value = ObjectSyncState.DISCONNECTED
         root = null
         pending.values.forEach { it.completeExceptionally(IllegalStateException("Channel disconnected")) }
     }
@@ -144,14 +199,31 @@ class RealtimeObject internal constructor(private val channel: SockudoChannel) {
         val next = frame.field("serial").toString().toLongOrNull() ?: return
         if (serial.value >= next) return
         val before = root
-        root = frame.field("value") ?: return
+        val patch = frame.field("patch") as? List<*>
+        root = if (patch != null) {
+            if (frame.field("baseSerial").toString().toLongOrNull() != serial.value) return recover()
+            applyObjectPatch(before, patch) ?: return recover()
+        } else frame.field("value") ?: return
         serial.value = next
+        status.value = ObjectSyncState.SYNCED
+        (frame.field("deleted") as? List<*>)?.forEach { id ->
+            if (id is String && id != "root") deleted.forEach { it(id) }
+        }
         listeners.forEach { it(before) }
     }
 
-    suspend fun get(): PathObject {
-        if (root == null) request(null)
-        return PathObject(this)
+    suspend fun get(): PathObject = sync.withLock {
+        if (root == null || state.value != ObjectSyncState.SYNCED) {
+            status.value = ObjectSyncState.SYNCING
+            try {
+                request(null)
+                check(root != null) { "Invalid object sync response" }
+                status.value = ObjectSyncState.SYNCED
+            } finally {
+                status.compareAndSet(ObjectSyncState.SYNCING, ObjectSyncState.DISCONNECTED)
+            }
+        }
+        PathObject(this)
     }
 
     suspend fun publish(operations: List<Map<String, Any>>): Any? = request(operations)
@@ -175,7 +247,7 @@ class RealtimeObject internal constructor(private val channel: SockudoChannel) {
         pending[id] = result
         try {
             val body = mutableMapOf<String, Any>("requestId" to id)
-            if (ops != null) body["operations"] = ops
+            if (ops != null) body["operations"] = ops else body["delta"] = true
             val event = if (ops == null) "sockudo:object_sync" else "sockudo:object"
             check(channel.client.sendEvent(event, body, channel.name)) { "Object request was not sent" }
             val frame = result.await()

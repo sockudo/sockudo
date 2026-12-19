@@ -61,6 +61,38 @@ def _compact(node: dict):
     return node.get("string", node.get("number", node.get("boolean")))
 
 
+def _patch(root: dict, changes: list) -> dict:
+    """Copy only branches touched by a patch, then publish the whole revision."""
+    updated = root.copy()
+    # Keep copies alive while applying the batch, even when replaced.
+    copies = {}
+    for change in changes:
+        path = change["path"]
+        if not path.startswith("/") or re.search(r"~(?![01])", path):
+            raise ValueError("Invalid object pointer")
+        keys = [k.replace("~1", "/").replace("~0", "~") for k in path[1:].split("/")]
+        key = keys.pop()
+        node = updated
+        for k in keys:
+            child = node[k]
+            if not isinstance(child, dict):
+                raise ValueError("Expected map")
+            if id(child) not in copies:
+                child = node[k] = child.copy()
+                copies[id(child)] = child
+            node = child
+        op = change["op"]
+        if op == "remove":
+            del node[key]
+        elif op == "add" or op == "replace" and key in node:
+            node[key] = change["value"]
+        else:
+            raise ValueError("Invalid object patch")
+    if not isinstance(updated["map"]["entries"], dict):
+        raise ValueError("Invalid object snapshot")
+    return updated
+
+
 class _Path:
     def __init__(self, keys: tuple[str, ...]):
         self._keys = keys
@@ -172,6 +204,8 @@ class RealtimeObject:
     def __init__(self, channel: SockudoChannel):
         self._channel = channel
         self._root: dict = {}
+        self.state = "initialized"
+        self._lifecycle: dict[str, set[Callable]] = {}
         self._serial = -1
         self._pending: dict[str, asyncio.Future] = {}
         self._waiting: dict[str, dict] = {}
@@ -184,12 +218,32 @@ class RealtimeObject:
         channel.bind("sockudo:object_sync", self._receive)
         channel.bind("sockudo:object_ack", self._receive)
 
+    def on(self, event: str, callback: Callable) -> Callable[[], None]:
+        """Observe syncing, synced, disconnected or object.delete (object id)."""
+        listeners = self._lifecycle.setdefault(event, set())
+        listeners.add(callback)
+        return lambda: listeners.discard(callback)
+
+    def _emit(self, event, *args):
+        for callback in tuple(self._lifecycle.get(event, ())):
+            callback(*args)
+
+    def _transition(self, event):
+        if self.state != event:
+            self.state = event
+            self._emit(event)
+
+    def _recover(self):
+        if self._sync is None or self._sync.done():
+            self._transition("syncing")
+            self._sync = asyncio.create_task(self._resync())
+
     def _attach(self, *_):
         self._attached.set()
         if self._serial >= 0:
             self._serial = -1
             self._root = {}
-            self._sync = asyncio.create_task(self._resync())
+            self._recover()
 
     async def _resync(self):
         try:
@@ -199,6 +253,7 @@ class RealtimeObject:
 
     def _disconnect(self):
         self._attached.clear()
+        self._transition("disconnected")
         self._root = {}
         for pending in self._pending.values():
             if not pending.done():
@@ -209,8 +264,22 @@ class RealtimeObject:
         if self._root and serial <= self._serial:
             return
         before = self._root
-        self._root = frame["value"]
+        if "patch" in frame:
+            try:
+                if not before or int(frame["baseSerial"]) != self._serial:
+                    self._recover()
+                    return
+                self._root = _patch(before, frame["patch"])
+            except (TypeError, KeyError, ValueError, AttributeError):
+                self._recover()
+                return
+        else:
+            self._root = frame["value"]
         self._serial = serial
+        self._transition("synced")
+        for object_id in frame.get("deleted", ()):
+            if object_id != "root":
+                self._emit("object.delete", object_id)
         for key, ack in tuple(self._waiting.items()):
             if serial >= int(ack["serial"]):
                 del self._waiting[key]
@@ -223,11 +292,10 @@ class RealtimeObject:
         if future and not future.done():
             if "error" in frame:
                 future.set_exception(RuntimeError(frame["error"]["message"]))
-            elif (
-                "value" not in frame
-                and self._root
-                and int(frame.get("serial", -1)) > self._serial
-            ):
+            elif "value" in frame:
+                self._update(frame)
+                future.set_result(frame)
+            elif self._root and int(frame.get("serial", -1)) > self._serial:
                 self._waiting[frame["requestId"]] = frame
             else:
                 future.set_result(frame)
@@ -251,6 +319,8 @@ class RealtimeObject:
             if operations is not None:
                 event = "sockudo:object"
                 body["operations"] = operations
+            else:
+                body["delta"] = True
             if not await channel.client.send_event(event, body, channel.name):
                 raise RuntimeError("Object request was not sent")
             return await asyncio.wait_for(future, 15)
@@ -260,8 +330,16 @@ class RealtimeObject:
 
     async def get(self) -> PathObject:
         async with self._lock:
-            if not self._root:
-                self._update(await self._request())
+            if not self._root or self.state != "synced":
+                self._transition("syncing")
+                try:
+                    await self._request()
+                    if not self._root:
+                        raise RuntimeError("Invalid object sync response")
+                    self._transition("synced")
+                finally:
+                    if self.state == "syncing":
+                        self.state = "initialized"
             return PathObject(self)
 
     async def publish(self, operations: list[dict] | dict):

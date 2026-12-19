@@ -39,7 +39,9 @@ installed SDK release includes these methods.
 | .NET | `await channel.Object.GetAsync()` |
 | Rust | `channel.object().get().await?` |
 
-A path tracks the current value at a key, including after replacement. The JavaScript
-client also exposes `instance()` for tracking an object by ID and `syncing` and `synced`
-lifecycle events. The AI Transport JavaScript wrapper forwards the underlying channel's
-object handle when its realtime SDK supports it.
+Each client requests incremental updates after an initial snapshot and resynchronizes
+if it misses a revision. The package guides cover synchronization state and deletion
+notifications. A path tracks the current value at a key, including after replacement.
+JavaScript also exposes `instance()` for tracking an object by ID, even while detached.
+The AI Transport JavaScript wrapper forwards the underlying channel's object handle
+when its realtime SDK supports it.

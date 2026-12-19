@@ -134,11 +134,71 @@ private func pathString(_ keys: [String]) -> String {
   public func decrement(_ amount: Double = 1) async throws { try await increment(-amount) }
 }
 
+func applyObjectPatch(_ root: [String: Any], _ edits: [[String: Any]]) -> [String: Any]? {
+  var next = root
+  for edit in edits {
+    guard let path = edit["path"] as? String, path.first == "/" else { return nil }
+    var keys = path.dropFirst().split(separator: "/", omittingEmptySubsequences: false).map {
+      $0.replacingOccurrences(of: "~1", with: "/").replacingOccurrences(of: "~0", with: "~")
+    }
+    guard let key = keys.popLast() else { return nil }
+    var parents: [(Fields, String)] = []
+    var node = next
+    for segment in keys {
+      guard let child = node[segment] as? Fields else { return nil }
+      parents.append((node, segment))
+      node = child
+    }
+    switch edit["op"] as? String {
+    case "remove":
+      guard node.removeValue(forKey: key) != nil else { return nil }
+    case "add", "replace":
+      guard let value = edit["value"], edit["op"] as? String == "add" || node[key] != nil else {
+        return nil
+      }
+      node[key] = value
+    default: return nil
+    }
+    while let (parent, segment) = parents.popLast() {
+      var updated = parent
+      updated[segment] = node
+      node = updated
+    }
+    next = node
+  }
+  guard (next["map"] as? Fields)?["entries"] is Fields else { return nil }
+  return next
+}
+
+public enum ObjectSyncState: Sendable { case initialized, syncing, synced, disconnected }
+
 @SockudoActor public final class RealtimeObject {
   private weak var channel: Channel?
   fileprivate var root: Fields?
   fileprivate var listeners: [UUID: (Fields?) -> Void] = [:]
   private var serial: UInt64?
+  private var syncing: Task<Void, Error>?
+  public private(set) var state: ObjectSyncState = .initialized {
+    didSet { if oldValue != state { for fn in states.values { fn(state) } } }
+  }
+  private var states: [UUID: (ObjectSyncState) -> Void] = [:]
+  private var deletions: [UUID: (String) -> Void] = [:]
+
+  public func onStateChange(_ callback: @escaping @SockudoActor (ObjectSyncState) -> Void)
+    -> @SockudoActor () -> Void
+  {
+    let id = UUID()
+    states[id] = callback
+    return { [weak self] in self?.states[id] = nil }
+  }
+
+  public func onDeleted(_ callback: @escaping @SockudoActor (String) -> Void)
+    -> @SockudoActor () -> Void
+  {
+    let id = UUID()
+    deletions[id] = callback
+    return { [weak self] in self?.deletions[id] = nil }
+  }
   private var pending: [String: CheckedContinuation<Void, Error>] = [:]
   private var waiting: [String: UInt64] = [:]
   private var queue: [String: Fields] = [:]
@@ -158,28 +218,50 @@ private func pathString(_ keys: [String]) -> String {
     if serial != nil {
       serial = nil
       root = nil
-      Task {
-        do { _ = try await get() } catch {
-          channel?.dispatcher.emit("sockudo:object_error", data: error)
-        }
-      }
+      recover()
     }
     for (id, body) in queue { send(id, body) }
     queue.removeAll()
   }
 
+  private func recover() {
+    guard state != .syncing else { return }
+    state = .syncing
+    Task {
+      do { _ = try await get() } catch {
+        channel?.dispatcher.emit("sockudo:object_error", data: error)
+      }
+    }
+  }
+
   func disconnect() {
     root = nil
+    state = .disconnected
     for id in pending.keys { finish(id, SockudoError.connectionUnavailable) }
   }
 
   private func update(_ frame: Fields?) {
-    guard let next = (frame?["serial"] as? NSNumber)?.uint64Value, serial == nil || next > serial!,
-      let value = frame?["value"] as? Fields
+    guard let next = (frame?["serial"] as? NSNumber)?.uint64Value, serial == nil || next > serial!
     else { return }
-    serial = next
     let before = root
-    root = value
+    if let patch = frame?["patch"] as? [Fields] {
+      guard let before, (frame?["baseSerial"] as? NSNumber)?.uint64Value == serial,
+        let value = applyObjectPatch(before, patch)
+      else {
+        recover()
+        return
+      }
+      root = value
+    } else if let value = frame?["value"] as? Fields {
+      root = value
+    } else {
+      return
+    }
+    serial = next
+    state = .synced
+    for id in frame?["deleted"] as? [String] ?? [] where id != "root" {
+      for fn in deletions.values { fn(id) }
+    }
     for (id, n) in waiting where n <= next { finish(id) }
     for fn in listeners.values { fn(before) }
   }
@@ -222,7 +304,7 @@ private func pathString(_ keys: [String]) -> String {
     guard pending.count < 256 else { throw SockudoError.connectionUnavailable }
     let id = UUID().uuidString
     var body: Fields = ["requestId": id]
-    body["operations"] = operations
+    if let operations { body["operations"] = operations } else { body["delta"] = true }
     let timeout = Task {
       try await Task.sleep(nanoseconds: 15_000_000_000)
       finish(id, URLError(.timedOut))
@@ -239,7 +321,26 @@ private func pathString(_ keys: [String]) -> String {
   }
 
   public func get() async throws -> PathObject {
-    if root == nil { try await request(nil) }
+    if let syncing {
+      try await syncing.value
+    } else if root == nil || state != .synced {
+      state = .syncing
+      let task = Task { try await request(nil) }
+      syncing = task
+      defer {
+        syncing = nil
+        if state == .syncing { state = .disconnected }
+      }
+      try await withTaskCancellationHandler {
+        try await task.value
+      } onCancel: {
+        task.cancel()
+      }
+      guard root != nil else {
+        throw SockudoError.messageParseError("Invalid object sync response")
+      }
+      state = .synced
+    }
     return PathObject(self)
   }
   public func publish(_ operations: [[String: Any]]) async throws { try await request(operations) }

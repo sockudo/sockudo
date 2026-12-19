@@ -45,6 +45,7 @@ void main() {
         case 'sockudo:subscribe':
           send('sockudo_internal:subscription_succeeded', {});
         case 'sockudo:object_sync':
+          expect(data['delta'], true);
           send('sockudo:object_sync', {
             'requestId': data['requestId'],
             'serial': 1,
@@ -65,19 +66,28 @@ void main() {
           });
           send('sockudo:object', {
             'serial': 2,
-            'value': {
-              'map': {
-                'entries': {
-                  'score': {
-                    'data': {
-                      'counter': {
-                        'data': {'number': 5},
-                      },
+            'baseSerial': 1,
+            'deleted': ['old'],
+            'patch': [
+              {
+                'op': 'add',
+                'path': '/map/entries/score',
+                'value': {
+                  'data': {
+                    'counter': {
+                      'data': {'number': 5},
                     },
                   },
                 },
               },
-            },
+              {
+                'op': 'add',
+                'path': '/map/entries/a~1~0',
+                'value': {
+                  'data': {'boolean': true},
+                },
+              },
+            ],
           });
       }
     });
@@ -86,9 +96,12 @@ void main() {
     final score = root.get('score');
     final updates = <Object?>[];
     final off = score.subscribe((path) => updates.add(path.value()));
+    final deletion = channel.object.deletions.first;
     await root.set('score', const LiveCounter(5));
+    expect(await deletion, 'old');
+    expect(channel.object.state, ObjectSyncState.synced);
     expect(updates, [5]);
-    expect(root.compact(), {'score': 5});
+    expect(root.compact(), {'score': 5, 'a/~': true});
     off();
     client.disconnect();
   });

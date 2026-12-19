@@ -553,8 +553,7 @@ initialize a fresh channel. Repeating the setup replaces existing objects.
 
 Set `protocolVersion: 2` when creating the client. A path follows the
 current value at its key, including after replacement. Use `instance()` to
-address the current object ID instead. Instances can only observe objects
-reachable from the channel root. A detached instance keeps its last known value.
+address the current object ID instead.
 
 ```ts
 import { LiveMap, LiveCounter } from "@sockudo/client";
@@ -576,9 +575,39 @@ with backslash escaping. Plain objects and arrays are JSON leaves. Use
 `LiveMap.create()` for a mutable nested map. `compactJson()` encodes byte
 arrays as base64. Listen for `syncing` and `synced` with `channel.object.on()`.
 
-The SDK synchronizes the channel root and follows versioned snapshots.
-Changes between snapshots can be coalesced. Persistence depends on the
-server’s configured object store. The in-memory store loses state on restart.
+Pass `{ depth: 1 }` as a second argument to `subscribe()` to observe direct
+changes only. Use `subscribeIterator()` on a path or instance for a
+`for await` loop. A slow iterator coalesces updates to the latest state.
+
+An instance can be assigned to another key on the same channel, updated
+by ID, and used as a batch root. Removing a key detaches the object if it
+has no other references. During the server's grace period it can still
+be read, updated, or linked again. Deletion is final and automatically
+unsubscribes instance listeners. Path listeners continue watching their key.
+
+```ts
+const pinned = score.instance();
+if (pinned) {
+  pinned.subscribe(({ object, message }) => {
+    if (message?.operation.action === "object.delete") {
+      console.log("Deleted", object.id);
+      return;
+    }
+    console.log("Score", object.value());
+  });
+  await pinned.batch((counter) => counter.increment());
+  await root.set("alias", pinned);
+}
+```
+
+The optional message describes the operation action and target object ID.
+A batch or a fresh snapshot can result in a single notification. Use
+`channel.object.state` to read the current synchronization status.
+
+The SDK starts with a full snapshot and requests incremental updates.
+It ignores stale revisions and resynchronizes if a patch does not match
+the local revision. The server may also send a full replacement. Persistence
+depends on the configured object store. The in-memory store loses state on restart.
 
 ### LiveObjects in React, Vue and Svelte
 

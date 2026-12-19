@@ -1,18 +1,71 @@
 //! Native Protocol V2 LiveObjects, using one latest-value snapshot per subscribed channel.
+use std::borrow::Cow;
 use std::sync::Arc;
 use std::time::Duration;
 
 use ahash::AHashMap;
 use parking_lot::Mutex;
 use serde::Serialize;
-use sonic_rs::{JsonContainerTrait, JsonValueTrait, Value, json};
-use tokio::sync::{oneshot, watch};
+use sonic_rs::{JsonContainerTrait, JsonValueMutTrait, JsonValueTrait, Value, json};
+use tokio::sync::{broadcast, oneshot, watch};
 
 use crate::{Channel, ChannelKind, Error, Result, codec};
 
 type Snapshot = Option<(u64, Arc<Value>)>;
 
+/// Synchronization lifecycle of a channel's LiveObjects graph.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SyncState {
+    /// No snapshot has been requested yet.
+    Initialized,
+    /// Waiting for an authoritative snapshot.
+    Syncing,
+    /// The latest snapshot or incremental change was applied.
+    Synced,
+    /// Channel disconnected or sync failed.
+    Disconnected,
+}
+
+fn pointer_key(key: &str) -> Option<Cow<'_, str>> {
+    if !key.contains('~') {
+        return Some(Cow::Borrowed(key));
+    }
+    if key.split('~').skip(1).any(|s| !s.starts_with(['0', '1'])) {
+        return None;
+    }
+    Some(Cow::Owned(key.replace("~1", "/").replace("~0", "~")))
+}
+
+fn apply_patch(root: &Value, patch: &Value) -> Option<Value> {
+    // sonic-rs shares unmodified containers. Publish only after every edit succeeds.
+    let mut next = root.clone();
+    for edit in patch.as_array()? {
+        let path = edit.get("path")?.as_str()?.strip_prefix('/')?;
+        let mut keys = path.split('/');
+        let key = pointer_key(keys.next_back()?)?;
+        let mut parent = &mut next;
+        for segment in keys {
+            parent = parent.as_object_mut()?.get_mut(&pointer_key(segment)?)?;
+        }
+        let map = parent.as_object_mut()?;
+        match edit.get("op")?.as_str()? {
+            "remove" => {
+                map.remove(&key)?;
+            }
+            "replace" => *map.get_mut(&key)? = edit.get("value")?.clone(),
+            "add" => {
+                map.insert(&key, edit.get("value")?.clone());
+            }
+            _ => return None,
+        }
+    }
+    next.get("map")?.get("entries")?.as_object()?;
+    Some(next)
+}
+
 pub(crate) struct State {
+    status: watch::Sender<SyncState>,
+    deleted: broadcast::Sender<String>,
     snapshot: watch::Sender<Snapshot>,
     pending: Mutex<AHashMap<String, oneshot::Sender<Value>>>,
 }
@@ -20,29 +73,80 @@ pub(crate) struct State {
 impl State {
     fn new() -> Self {
         Self {
+            status: watch::channel(SyncState::Initialized).0,
+            deleted: broadcast::channel(256).0,
             snapshot: watch::channel(None).0,
             pending: Mutex::default(),
         }
     }
 
     pub(crate) fn reset(&self) {
+        self.status.send_replace(SyncState::Disconnected);
         self.snapshot.send_replace(None);
         self.pending.lock().clear();
     }
 
-    pub(crate) fn receive(&self, mut frame: Value) {
-        if let Some(serial) = frame.get("serial").and_then(crate::event::value_to_u64)
-            && frame
+    pub(crate) fn begin_sync(&self) -> bool {
+        self.status.send_if_modified(|state| {
+            if *state == SyncState::Syncing {
+                return false;
+            }
+            *state = SyncState::Syncing;
+            true
+        })
+    }
+
+    /// Returns true if the connection must request a fresh snapshot.
+    pub(crate) fn receive(&self, mut frame: Value) -> bool {
+        if let Some(serial) = frame.get("serial").and_then(crate::event::value_to_u64) {
+            let previous = self.snapshot.borrow().clone();
+            let stale = previous.as_ref().is_some_and(|(last, _)| *last >= serial);
+            let next = if stale {
+                None
+            } else if let Some(patch) = frame.get("patch") {
+                let base = frame.get("baseSerial").and_then(crate::event::value_to_u64);
+                let Some(value) = previous
+                    .as_ref()
+                    .filter(|(last, _)| Some(*last) == base)
+                    .and_then(|(_, root)| apply_patch(root, patch))
+                else {
+                    return self.begin_sync();
+                };
+                Some(value)
+            } else if frame
                 .get("value")
                 .is_some_and(|node| node.get("map").is_some())
-        {
-            self.snapshot.send_if_modified(|current| {
-                if current.as_ref().is_some_and(|(last, _)| *last >= serial) {
-                    return false;
+            {
+                Some(std::mem::take(&mut frame["value"]))
+            } else {
+                None
+            };
+            if let Some(value) = next {
+                self.snapshot.send_replace(Some((serial, Arc::new(value))));
+                if self.deleted.receiver_count() > 0
+                    && let Some(ids) = frame.get("deleted").and_then(|v| v.as_array())
+                {
+                    for id in ids
+                        .iter()
+                        .filter_map(|v| v.as_str())
+                        .filter(|id| *id != "root")
+                    {
+                        // A subscriber may have dropped between the check and delivery.
+                        let _ = self.deleted.send(id.to_owned());
+                    }
                 }
-                *current = Some((serial, Arc::new(std::mem::take(&mut frame["value"]))));
-                true
-            });
+            }
+            if frame.get("value").is_some()
+                && self.snapshot.borrow().is_some()
+                && *self.status.borrow() != SyncState::Synced
+            {
+                self.status.send_replace(SyncState::Synced);
+            }
+        }
+        if frame.get("error").is_some()
+            && frame.get("requestId").and_then(|v| v.as_str()) == Some("resync")
+        {
+            self.status.send_replace(SyncState::Disconnected);
         }
         if let Some(id) = frame.get("requestId").and_then(|v| v.as_str()) {
             let tx = self.pending.lock().remove(id);
@@ -51,6 +155,7 @@ impl State {
                 let _ = tx.send(frame);
             }
         }
+        false
     }
 }
 
@@ -78,9 +183,24 @@ impl RealtimeObject {
         self.0.inner().objects.get_or_init(State::new)
     }
 
+    /// Observe the latest synchronization state, including recovery from a missed patch.
+    pub fn sync_state(&self) -> watch::Receiver<SyncState> {
+        self.state().status.subscribe()
+    }
+
+    /// Subscribe to deleted object IDs. A slow reader receives a lag error after 256 missed IDs.
+    pub fn deletions(&self) -> broadcast::Receiver<String> {
+        self.state().deleted.subscribe()
+    }
+
     /// Wait for channel attachment and synchronize the root map.
     pub async fn get(&self) -> Result<PathObject> {
-        self.request(None).await?;
+        if let Err(error) = self.request(None).await {
+            if let Some(state) = self.0.inner().objects.get() {
+                state.status.send_replace(SyncState::Disconnected);
+            }
+            return Err(error);
+        }
         Ok(PathObject {
             object: self.clone(),
             keys: Vec::new(),
@@ -109,8 +229,12 @@ impl RealtimeObject {
                 }
             }
             let state = self.state();
-            if operations.is_none() && state.snapshot.borrow().is_some() {
-                return Ok(Value::new_null());
+            if operations.is_none() {
+                if *state.status.borrow() == SyncState::Synced && state.snapshot.borrow().is_some()
+                {
+                    return Ok(Value::new_null());
+                }
+                state.begin_sync();
             }
             let mut updates = state.snapshot.subscribe();
             let (tx, rx) = oneshot::channel();
@@ -125,7 +249,7 @@ impl RealtimeObject {
             let epoch = shared.connected_epoch().ok_or(Error::NotConnected)?;
             let (name, body) = match operations {
                 Some(ops) => ("sockudo:object", json!({"requestId":id,"operations":ops})),
-                None => ("sockudo:object_sync", json!({"requestId":id})),
+                None => ("sockudo:object_sync", json!({"requestId":id,"delta":true})),
             };
             let message = shared.encode(name, Some(channel.name()), &codec::to_json(&body)?)?;
             shared.send_frames(epoch, vec![message]).await?;

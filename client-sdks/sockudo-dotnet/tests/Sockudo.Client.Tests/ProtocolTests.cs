@@ -1156,7 +1156,16 @@ public sealed class ProtocolTests
         Assert.Equal(0L, score.Value());
         var changes = new List<object?>();
         var off = score.Subscribe(path => changes.Add(path.Value()));
-        await Snapshot(3, 5);
+        var deleted = new List<string>();
+        graph.ObjectDeleted += deleted.Add;
+        await DispatchRawAsync(client, """
+            {"channel":"game","event":"sockudo:object","data":{"baseSerial":1,"serial":3,"deleted":["old"],"patch":[
+            {"op":"replace","path":"/map/entries/score/data/counter/data/number","value":5},
+            {"op":"add","path":"/map/entries/a~1~0","value":{"data":{"boolean":true}}}]}}
+            """);
+        Assert.Equal("old", Assert.Single(deleted));
+        Assert.Equal(true, root.Get("a/~").Value());
+        Assert.Equal(ObjectSyncState.Synced, graph.State);
         await Snapshot(2, 3);
         Assert.Equal(5L, score.Value());
         off();

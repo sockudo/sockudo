@@ -88,7 +88,9 @@ public sealed class PathObject
     {
         void Changed(Data? previous)
         {
-            if (JsonSupport.Encode(Resolve(previous)) != JsonSupport.Encode(Resolve(_owner.Root))) callback(this);
+            var before = Resolve(previous);
+            var current = Resolve(_owner.Root);
+            if (!ReferenceEquals(before, current) && JsonSupport.Encode(before) != JsonSupport.Encode(current)) callback(this);
         }
         _owner.Changed += Changed;
         return () => _owner.Changed -= Changed;
@@ -107,6 +109,8 @@ public sealed class PathObject
     public Task DecrementAsync(double amount = 1) => IncrementAsync(-amount);
 }
 
+public enum ObjectSyncState { Initialized, Syncing, Synced, Disconnected }
+
 public sealed class RealtimeObject
 {
     private readonly SockudoChannel _channel;
@@ -114,6 +118,19 @@ public sealed class RealtimeObject
     private readonly ConcurrentDictionary<string, Data> _waiting = new();
     private volatile TaskCompletionSource _attached = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private long _serial = -1;
+    private readonly SemaphoreSlim _sync = new(1, 1);
+    private volatile ObjectSyncState _state;
+    public ObjectSyncState State => _state;
+    public event Action<ObjectSyncState>? StateChanged;
+    public event Action<string>? ObjectDeleted;
+
+    private void Transition(ObjectSyncState state)
+    {
+        if (_state == state) return;
+        _state = state;
+        StateChanged?.Invoke(state);
+    }
+
     internal volatile Data? Root;
     internal event Action<Data?>? Changed;
     public event Action<Exception>? SyncError;
@@ -149,17 +166,76 @@ public sealed class RealtimeObject
     internal void Disconnect()
     {
         Root = null;
+        Transition(ObjectSyncState.Disconnected);
         _attached = new(TaskCreationOptions.RunContinuationsAsynchronously);
         foreach (var task in _pending.Values) task.TrySetException(new SockudoException("Channel disconnected"));
     }
 
+    private static Data? ApplyPatch(Data root, IEnumerable<object?> changes)
+    {
+        Data next = new(root);
+        HashSet<Data> copies = new(ReferenceEqualityComparer.Instance);
+        foreach (var item in changes)
+        {
+            if (item is not Data edit || edit.Get("path") is not string path || !path.StartsWith('/')) return null;
+            var keys = path.Split('/');
+            var parent = next;
+            for (var i = 1; i < keys.Length; i++)
+            {
+                var key = keys[i].Replace("~1", "/").Replace("~0", "~");
+                if (i < keys.Length - 1)
+                {
+                    if (parent.Get(key) is not Data child) return null;
+                    if (!copies.Contains(child))
+                    {
+                        child = new Data(child);
+                        copies.Add(child);
+                        parent[key] = child;
+                    }
+                    parent = child;
+                }
+                else if (edit.Get("op") is "remove")
+                {
+                    if (!parent.Remove(key)) return null;
+                }
+                else if (edit.Get("op") is "add" || edit.Get("op") is "replace" && parent.ContainsKey(key))
+                {
+                    if (!edit.TryGetValue("value", out var value)) return null;
+                    parent[key] = value;
+                }
+                else return null;
+            }
+        }
+        return (next.Get("map") as Data)?.Get("entries") is Data ? next : null;
+    }
+
     private void Update(Data? frame)
     {
-        if (frame?.Get("value") is not Data root || ProtocolCodec.CoerceLong(frame.Get("serial")) is not long serial || serial <= _serial)
+        if (frame == null || ProtocolCodec.CoerceLong(frame.Get("serial")) is not long serial || serial <= _serial)
             return;
         var previous = Root;
+        var root = frame.Get("value") as Data;
+        if (frame.Get("patch") is IEnumerable<object?> patch)
+        {
+            root = previous != null && ProtocolCodec.CoerceLong(frame.Get("baseSerial")) == _serial
+                ? ApplyPatch(previous, patch) : null;
+            if (root == null)
+            {
+                if (State != ObjectSyncState.Syncing)
+                {
+                    Transition(ObjectSyncState.Syncing);
+                    _ = ResyncAsync();
+                }
+                return;
+            }
+        }
+        if (root?.Get("map") is not Data) return;
         Root = root;
         _serial = serial;
+        Transition(ObjectSyncState.Synced);
+        if (frame.Get("deleted") is IEnumerable<object?> deleted)
+            foreach (var id in deleted.OfType<string>())
+                if (id != "root") ObjectDeleted?.Invoke(id);
         foreach (var ack in _waiting.Values) Receive(ack);
         Changed?.Invoke(previous);
     }
@@ -176,8 +252,23 @@ public sealed class RealtimeObject
 
     public async Task<PathObject> GetAsync(CancellationToken cancellationToken = default)
     {
-        if (Root == null) await RequestAsync(null, cancellationToken).ConfigureAwait(false);
-        return new PathObject(this, []);
+        await _sync.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            if (Root == null || State != ObjectSyncState.Synced)
+            {
+                Transition(ObjectSyncState.Syncing);
+                await RequestAsync(null, cancellationToken).ConfigureAwait(false);
+                if (Root == null) throw new SockudoException("Invalid object sync response");
+                Transition(ObjectSyncState.Synced);
+            }
+            return new PathObject(this, []);
+        }
+        finally
+        {
+            _sync.Release();
+            if (State == ObjectSyncState.Syncing) Transition(ObjectSyncState.Disconnected);
+        }
     }
 
     public Task<Data> PublishAsync(IReadOnlyList<Data> operations, CancellationToken cancellationToken = default)
@@ -197,6 +288,7 @@ public sealed class RealtimeObject
         {
             Data body = new() { ["requestId"] = id };
             if (ops != null) body["operations"] = ops;
+            else body["delta"] = true;
             var name = ops == null ? "sockudo:object_sync" : "sockudo:object";
             if (!await _channel.Client.SendEventAsync(name, body, _channel.Name, timeout.Token).ConfigureAwait(false))
                 throw new SockudoException("Object request was not sent");

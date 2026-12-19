@@ -471,14 +471,38 @@ it.runIf(liveTestsEnabled())(
     });
     try {
       const channel = client.subscribe("private-game-" + randomUUID());
+      const patches = [];
+      channel.bind("sockudo:object", (frame) => {
+        if (frame.patch) patches.push(frame.patch);
+      });
       const root = await channel.object.get();
       const score = root.at("game.score");
       await root.set("game", LiveMap.create({ score: LiveCounter.create(2), player: "one" }));
       expect(score.value()).toBe(2);
       await score.increment();
       expect(root.compact()).toEqual({ game: { score: 3, player: "one" } });
+      const pinned = score.instance();
+      const changes: string[] = [];
+      pinned.subscribe(({ message }) => changes.push(message?.operation.action));
+      const game = root.get("game").instance();
+      await game.batch((batch) => {
+        batch.set("a/~", LiveCounter.create(4));
+        batch.get("a/~").increment(2);
+      });
+      expect(game.get("a/~").value()).toBe(6);
+      await root.set("padding", "x".repeat(1024));
+      await pinned.increment();
+      expect(score.value()).toBe(4);
+      expect(patches.length).toBeGreaterThan(0);
       await root.remove("game");
       expect(score.value()).toBeUndefined();
+      await pinned.increment();
+      expect(pinned.value()).toBe(5);
+      await root.set("ref", pinned);
+      expect(root.get("ref").value()).toBe(5);
+      await channel.object.publish({ objectId: pinned.id, objectDelete: {} });
+      expect(changes).toEqual(["counter.inc", "counter.inc", "object.delete"]);
+      expect(() => pinned.value()).toThrow("deleted");
     } finally {
       client.disconnect();
     }

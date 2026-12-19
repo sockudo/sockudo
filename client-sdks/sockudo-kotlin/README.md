@@ -447,6 +447,11 @@ score.increment()
 unsubscribe()
 ```
 
-The SDK synchronizes the channel root and follows versioned snapshots.
-Changes between snapshots can be coalesced. Persistence depends on the
-server’s configured object store. The in-memory store loses state on restart.
+Collect `channel.liveObject.state` to observe synchronization. Register
+`channel.liveObject.onDeleted { id -> ... }` to receive deleted object IDs.
+Call the returned function to stop listening.
+
+The SDK starts with a full snapshot and requests incremental updates.
+It ignores stale revisions and resynchronizes if a patch does not match
+the local revision. The server may also send a full replacement. Persistence
+depends on the configured object store. The in-memory store loses state on restart.

@@ -636,8 +636,9 @@ impl ChannelInner {
             name,
             "sockudo:object_sync" | "sockudo:object" | "sockudo:object_ack"
         ) && let Some(objects) = self.objects.get()
+            && objects.receive(event.value())
         {
-            objects.receive(event.value());
+            self.request_object_sync(shared, out);
         }
         if let Some(platform) = strip_platform(name) {
             if platform == "subscription_error" {
@@ -692,17 +693,27 @@ impl ChannelInner {
             }
             return;
         }
-        if self.objects.get().is_some() {
-            match shared.encode(
-                "sockudo:object_sync",
-                Some(&self.name),
-                br#"{"requestId":"resync"}"#,
-            ) {
-                Ok(message) => out.push(message),
-                Err(error) => shared.report_error(error),
-            }
+        if shared.config.protocol.is_v2()
+            && self.kind != ChannelKind::PrivateEncrypted
+            && self
+                .objects
+                .get()
+                .is_some_and(crate::live_objects::State::begin_sync)
+        {
+            self.request_object_sync(shared, out);
         }
         self.emit_renamed(event, shared.prefix.event("subscription_succeeded"));
+    }
+
+    fn request_object_sync(&self, shared: &Shared, out: &mut Vec<Message>) {
+        match shared.encode(
+            "sockudo:object_sync",
+            Some(&self.name),
+            br#"{"requestId":"resync","delta":true}"#,
+        ) {
+            Ok(message) => out.push(message),
+            Err(error) => shared.report_error(error),
+        }
     }
 
     fn handle_encrypted(&self, shared: &Arc<Shared>, event: &Arc<Event>) {
