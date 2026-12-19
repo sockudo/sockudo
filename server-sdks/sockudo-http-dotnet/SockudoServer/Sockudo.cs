@@ -430,6 +430,9 @@ namespace SockudoServer
             return response;
         }
 
+        /// <summary>Select a channel for signed LiveObjects requests.</summary>
+        public HttpObject Object(string channel) => new(channel, _factory, _options.RestClient);
+
         /// <inheritDoc/>
         public async Task<IGetResult<T>> FetchHistoryForChannelAsync<T>(string channelName, object parameters = null)
         {

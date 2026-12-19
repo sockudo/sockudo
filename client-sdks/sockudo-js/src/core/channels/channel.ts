@@ -1,3 +1,4 @@
+import { RealtimeObject } from "./live_objects";
 import { default as EventsDispatcher } from "../events/dispatcher";
 import * as Errors from "../errors";
 import Logger from "../logger";
@@ -185,6 +186,12 @@ function serializeDeltaSettings(
  * @param {Sockudo} sockudo
  */
 export default class Channel extends EventsDispatcher {
+  private liveObjects?: RealtimeObject;
+
+  get object(): RealtimeObject {
+    return this.liveObjects ??= new RealtimeObject(this);
+  }
+
   name: string;
   sockudo: Sockudo;
   subscribed: boolean;
@@ -369,6 +376,7 @@ export default class Channel extends EventsDispatcher {
 
   /** Signals disconnection to the channel. For internal use only. */
   disconnect() {
+    this.liveObjects?.disconnect();
     this.subscribed = false;
     this.subscriptionPending = false;
   }
@@ -597,6 +605,7 @@ export default class Channel extends EventsDispatcher {
 
   /** Sends an unsubscription request. For internal use only. */
   unsubscribe() {
+    this.liveObjects?.disconnect();
     this.subscribed = false;
     this.sockudo.send_event(prefixedEvent("unsubscribe"), {
       channel: this.name,

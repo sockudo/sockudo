@@ -1,3 +1,4 @@
+import type { Channel } from "@sockudo/client";
 import type { ErrorInfo } from "../errors.js";
 import type { HeaderMap } from "../utils.js";
 
@@ -202,6 +203,8 @@ export interface ChannelEvents {
 
 /** Minimal channel API consumed by AI Transport core. */
 export interface ChannelLike {
+  /** Native channel objects, available with a LiveObjects-capable Sockudo peer. */
+  readonly object?: (Channel extends { readonly object: infer API } ? API : never) | undefined;
   /** Channel name. */
   readonly name: string;
   /** Sockudo attach serial captured at subscription time. */

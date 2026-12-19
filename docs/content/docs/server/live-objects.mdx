@@ -1,0 +1,295 @@
+---
+title: LiveObjects
+description: Share a map or counter across Sockudo V2 and Ably clients, apply atomic batches, and read snapshots over HTTP.
+icon: Layers
+---
+
+LiveObjects lets clients share mutable state on a channel. Each app and channel has its own
+root map. A scoreboard, for example, can keep the game name in a string and the score in a
+counter. Two clients can each increment the score without reading it first.
+
+<Callout type="warn" title="Choose where your state lives">
+In-memory objects and retry records disappear on restart. Use [shared storage](#shared-storage)
+for multiple servers. Object state is independent of message history, rewind and recovery.
+</Callout>
+
+Build the server with `v2` for the native WebSocket and signed HTTP interfaces. Add
+`ably-compat` to serve the [Ably interface](#ably-clients) on the same process. Both address
+the same objects when the app ID and channel name match. Protocol V1 clients receive no
+LiveObjects frames. The examples below use the SDK sources in this monorepo.
+
+## Start a scoreboard
+
+Use a [configured Node.js server client](/docs/server-sdks/node#configure-the-client) to
+initialize a fresh channel once. The server applies the entire batch in order. An invalid
+operation rolls back the batch.
+
+```ts title="server/start-game.ts"
+import { sockudo } from "./sockudo"
+
+const board = sockudo.channel("private-game-42").object
+await board.publish([
+  { path: "game", mapCreate: { semantics: "lww" } },
+  { path: "game.score", counterCreate: { count: 0 } },
+  { path: "game", mapSet: { key: "team", value: { string: "Blue" } } }
+])
+
+console.log(await board.get({ path: "game" }))
+// { score: 0, team: "Blue" }
+```
+
+Creating a new counter at an existing path replaces the reference at that path. Use
+`counterInc` for subsequent scoring. Repeating the initialization on each client connection
+would reset the game.
+
+## Follow changes with Sockudo V2
+
+Use a [JavaScript client](/docs/clients/javascript#connect) with `protocolVersion: 2` and
+[private channel authorization](/docs/server/security#auth-endpoints). The call to
+`channel.object.get()` waits for the initial snapshot. A path resolves against the latest
+snapshot on every read.
+
+```ts title="client/scoreboard.ts"
+const channel = client.subscribe("private-game-42")
+const root = await channel.object.get()
+const score = root.get("game").get("score")
+
+console.log(score.value())
+const watch = score.subscribe(() => console.log(score.value()))
+
+// In a client authorized to update the score
+await score.increment(2)
+await score.decrement(1)
+
+// When the view is disposed
+watch.unsubscribe()
+```
+
+To change multiple values together, use a batch. For example, an authorized client can
+record the next point and the identity of the scoring team together.
+
+```ts
+await root.get("game").batch(game => {
+  game.get("score").increment()
+  game.set("lastScorer", "Blue")
+})
+```
+
+### Native permissions
+
+- Subscribe to the exact channel before synchronizing or writing. A wildcard subscription
+  cannot authorize object access. Encrypted channels and server-to-user channels are excluded.
+- Without a capability context, direct membership allows reading the object. Any client that
+  can join a public channel can read its objects.
+- Native WebSocket writes require a private or presence channel, enabled client messages,
+  and a namespace that permits client publishing. A trusted server can also write public
+  channels through the signed API.
+- When the connection has capabilities, grant `subscribe` and `object-subscribe` for reads,
+  and `subscribe` and `object-publish` for writes. Presence channels also require presence access.
+  An ordinary `publish` grant alone cannot change objects.
+
+A native capability claim for a private read/write client can use the following shape.
+
+```json
+{
+  "x-sockudo-capability": {
+    "private-game-42": ["subscribe", "object-subscribe", "object-publish"]
+  }
+}
+```
+
+These grants cover the entire object graph. For a competitive game, let a trusted backend
+validate scores and keep players read-only.
+
+## Signed HTTP operations
+
+Use [app request signing](/docs/server/http-api#signing-model) for every native request,
+including the query parameters. Percent-encode each channel and object ID as one URL segment.
+
+| Request | Result |
+| --- | --- |
+| `GET /apps/{appId}/channels/{channel}/object` | Read the channel root. |
+| `GET /apps/{appId}/channels/{channel}/object/{objectId}` | Read one instance by ID. |
+| `POST /apps/{appId}/channels/{channel}/object` | Apply one JSON operation or an array of operations. |
+
+Add `path=game.score` to read a nested value. By default a map becomes a JSON object and
+a counter becomes a number. Add `compact=false` for the typed representation with instance
+IDs, map entries, and counter data. A path supplied with an instance ID starts at that instance.
+
+Write targets use either `path` or `objectId`. The root ID is `root`. A backslash escapes a
+literal dot in a path segment. A bare `*` segment can expand to multiple parents on a write.
+The following JSON body increases the score by two.
+
+```json
+[
+  { "id": "game-42-point-7", "path": "game.score", "counterInc": { "number": 2 } }
+]
+```
+
+| Operation | Effect |
+| --- | --- |
+| `mapCreate` | Create a last-write-wins map. Use `semantics: 0` on the wire. |
+| `mapSet` | Set a key to one typed value. Later writes to the same key win. |
+| `mapRemove` | Remove a key. Other references to the same object remain valid. |
+| `mapClear` | Remove every key from the target map. |
+| `counterCreate` | Create a counter with an optional initial `count`. |
+| `counterInc` | Add a finite `number`. Use a negative number to decrement. |
+| `objectDelete` | Delete a non-root object instance. |
+
+A map value contains exactly one of `string`, `boolean`, `number`, `bytes` (base64 in JSON),
+`json` (a JSON-encoded object or array), or `objectId` (a reference in the same channel).
+For example, `{"mapSet":{"key":"team","value":{"string":"Blue"}},"objectId":"root"}`
+writes a root entry.
+
+The response includes `messageId`, `channel`, `objectIds`, `serials`, and the numeric object
+`serial`. A create at a path can produce both a create and a map assignment. Use a unique
+operation `id` per write and reuse it only to retry that same operation. The channel remembers
+the latest 1,024 operation IDs. Beyond that window a retry can apply again.
+
+## Native WebSocket frames
+
+After channel subscription succeeds, request a synchronized snapshot.
+
+```json
+{"event":"sockudo:object_sync","channel":"private-game-42","data":{"requestId":"r1"}}
+```
+
+The reply uses the same event and includes `data.requestId`, `data.serial`, and `data.value`
+in the full HTTP representation. The server registers the subscriber and captures the snapshot
+at the same position. Subsequent commits arrive as `sockudo:object` frames with the new
+`serial` and full `value`. To publish, send the HTTP operations in `data.operations`.
+
+```json
+{
+  "event": "sockudo:object",
+  "channel": "private-game-42",
+  "data": {
+    "requestId": "r2",
+    "operations": [{ "path": "game.score", "counterInc": { "number": 2 } }]
+  }
+}
+```
+
+- Use a distinct `requestId` string of 1–128 bytes for each outstanding request. It correlates
+  replies and does not deduplicate writes.
+- `sockudo:object_ack` carries the request ID and publish result, or `error.code` and
+  `error.message` for a rejected request. The acknowledgement and snapshot can arrive in
+  either order. To read your own write, wait for a snapshot at or beyond the acknowledged serial.
+- Within one subscription discard stale snapshots. On reconnect, subscribe and synchronize
+  again. The object serial is independent of the channel's message recovery position.
+- A lagging native subscriber receives a fresh snapshot. A slow socket that cannot accept
+  an update disconnects so it can synchronize again.
+
+## Ably clients
+
+The [Ably compatibility layer](/docs/server/ably-ai-transport-compatibility) accepts
+`GET` and `POST` on `/channels/{channel}/object`, `GET` on
+`/channels/{channel}/object/{objectId}`, and the legacy `/channels/{channel}/objects` alias.
+Use Ably-compatible credentials. Grant `object-subscribe` for reads and `object-publish`
+for writes. An ordinary message subscription does not grant object access. Review both
+interfaces' permissions if you expose the same channel through both.
+
+For example, configure the Ably JavaScript device client with a token from your backend.
+Use the local endpoint below only for development. Use TLS outside loopback.
+
+```ts
+import { createClient } from "@ably/pubsub-device"
+import { LiveObjects } from "@ably/pubsub-device/liveobjects"
+
+const client = createClient({
+  endpoint: "127.0.0.1",
+  port: 6001,
+  tls: false,
+  authUrl: "/auth/ably-token",
+  plugins: { LiveObjects },
+  transports: ["web_socket"]
+})
+const channel = client.channels.get("private-game-42", {
+  modes: ["OBJECT_SUBSCRIBE", "OBJECT_PUBLISH"]
+})
+const root = await channel.object.get()
+await root.get("game").get("score").increment(1)
+```
+
+Ably uses WebSocket actions `19` (`OBJECT`) and `20` (`OBJECT_SYNC`) with JSON or MessagePack.
+The Ably client applies operation messages after the initial sync. On an object stream gap,
+reattach and resynchronize. For upstream concepts and request formats see
+[Ably LiveObjects](https://ably.com/docs/liveobjects) and
+[Using the REST API](https://ably.com/docs/liveobjects/rest-api-usage).
+
+### Inband updates
+
+Clients without the LiveObjects plugin can subscribe to regular `[meta]objects` messages.
+Use the Ably `subscribe` and `channel-metadata` grants. Add `object-subscribe` for direct REST reads.
+Follow [Ably’s inband objects guide](https://ably.com/docs/liveobjects/inband-objects) for the message format.
+
+```ts
+const updates = client.channels.get("private-game-42", {
+  params: { objects: "notification" }
+})
+await updates.subscribe("[meta]objects", message => console.log(message.data.link))
+```
+
+With `notification`, changes produce a relative REST link and attachment sends no snapshot.
+With `objects`, attachment and subsequent updates deliver full sequences grouped by `syncId`.
+The last message omits `nextCursor`. Each object must fit in a single 64 KiB frame.
+Updates within 100 ms can be combined.
+
+## Shared storage
+
+Choose one store for every node, including HTTP-only nodes. The first matching row applies.
+
+| Configuration | Object storage |
+| --- | --- |
+| History enabled with PostgreSQL, MySQL, DynamoDB, SurrealDB or ScyllaDB | Dedicated object table using the history connection |
+| History disabled or in memory, cache set to Redis or Redis Cluster | Dedicated keys in the shared cache |
+| Local adapter and standalone server with neither shared option | Process memory |
+| Horizontal adapter or API-only role without a shared store | Object requests fail with HTTP 503 or a channel error |
+
+The fanout broker is independent of this choice. For example, a NATS cluster can use PostgreSQL
+for objects. Build with the matching database feature, configure the [connection](/docs/reference/configuration)
+and set the same history table prefix on all nodes. Allow table creation during initialization or first access.
+With DynamoDB, keep the complete serialized record below 399 KiB, including recent operations
+and retry receipts. With Redis, use the same database and key prefix on all nodes.
+
+```toml title="config.toml"
+[history]
+enabled = true
+backend = "postgres"
+```
+
+Changing the store or prefix starts a separate object namespace. Existing objects do not
+migrate automatically. Message retention settings do not control object expiry.
+
+Sockudo commits each batch with a conditional write to the shared channel record.
+That record contains the graph and recent retry IDs. Successful writes refresh its
+90-day expiry. Redis eviction or expiry can remove state sooner than an application
+expects. Configure Redis persistence, backup, and eviction policies for your retention
+requirements. A failed coordination request never falls back to private node state.
+
+Each process checks the shared record every 100 ms while a channel has object subscribers.
+Remote native updates can coalesce into the latest snapshot. Use the resulting value
+to refresh a view. Counting update callbacks will undercount changes. Ably subscribers
+receive ordered operations and must synchronize again if continuity is lost.
+
+## Capacity and failure behavior
+
+| Resource | Current limit |
+| --- | --- |
+| Channels in one process | 4,096 across apps |
+| Objects per channel | 4,096 including the root |
+| Input operations and expanded writes | Up to 256 each per batch |
+| Map key | 1–1,024 bytes |
+| Path segments and rendered object depth | Up to 32 each |
+| Encoded operation bodies per batch | 1 MiB |
+| Estimated channel state and expanded view | 4 MiB and 8 MiB respectively |
+
+Native app payload, batch, rate, and transport limits can be lower. A batch charges one
+unit per submitted operation against the configured publish rate. Invalid operations and
+type mismatches return HTTP `400`. Missing targets return `404`, object storage limits
+return `413`, and unavailable shared storage returns `503`.
+
+Native fanout encodes one full snapshot per active wire format for each change. Keep graphs
+small on high-frequency channels. Measure the state engine with
+`cargo bench -p sockudo-live-objects --bench live_objects` and load-test realistic object sizes
+and subscriber counts before deployment.

@@ -469,3 +469,19 @@ All standard Pusher SDK calls work against a self-hosted Sockudo server without 
 ## License
 
 MIT
+
+## LiveObjects
+
+Create a counter and increment it in one signed batch. See the [operation formats](../README.md#liveobjects-over-signed-http) for maps, typed reads, and IDs. Use `GenerateObjectID` to precompute an ID.
+
+```go
+obj := client.Object("room")
+_, err := obj.Publish([]any{
+    map[string]any{"path": "votes", "counterCreate": map[string]int{"count": 0}},
+    map[string]any{"path": "votes", "counterInc": map[string]int{"number": 1}},
+})
+if err != nil { return err }
+votes, err := obj.Get(sockudo.ObjectGetParams{Path: "votes"})
+if err != nil { return err }
+fmt.Println(string(votes))
+```

@@ -2,6 +2,12 @@ use super::*;
 
 #[async_trait::async_trait]
 impl HistoryStore for MySqlHistoryStore {
+    fn live_object_store(
+        self: Arc<Self>,
+    ) -> Option<Arc<dyn sockudo_core::live_object_store::LiveObjectStore>> {
+        Some(self)
+    }
+
     async fn reserve_publish_position(
         &self,
         app_id: &str,
@@ -525,6 +531,7 @@ impl HistoryStore for MySqlHistoryStore {
         if batch_size == 0 {
             return Ok((0, false));
         }
+        self.purge_expired_objects(batch_size).await?;
         let sql = format!(
             "DELETE FROM {} WHERE published_at_ms < ? ORDER BY published_at_ms ASC LIMIT ?",
             self.tables.entries

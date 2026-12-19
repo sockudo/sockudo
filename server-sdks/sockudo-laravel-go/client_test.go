@@ -102,7 +102,7 @@ func TestClientBasics(t *testing.T) {
 					break
 				}
 				cc.base.Transport = nil
-				cli, err := cc.newSDKClient(context.Background())
+				cli, err := cc.SDKWithContext(context.Background())
 				if err != nil || cli == nil || cli.HTTPClient == nil {
 					gotErr = errors.New("unexpected")
 				}

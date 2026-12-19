@@ -169,6 +169,19 @@ When enabled, Sockudo accepts client events only on private and presence channel
 When enabled, validate channel authorization carefully and use event names that are easy to audit.
 Receivers must treat client events as untrusted user input.
 
+### LiveObjects permissions
+
+[LiveObjects](/docs/server/live-objects#native-permissions) exposes the full object graph to
+authorized readers. A native connection without a capability context can read objects on
+each exact channel it joins. Enabling client messages also allows these clients to change
+objects on authorized private and presence channels where the namespace permits writes.
+Use read-only grants or disable client messages when a backend must validate every update.
+
+For native connections with capabilities, grant `object-subscribe` for reads and
+`object-publish` for writes alongside the channel subscription grant. The
+[Ably interface](/docs/server/live-objects#ably-clients) evaluates Ably credentials and
+negotiated object modes separately.
+
 ## Auth endpoints
 
 **Protects against:** horizontal privilege escalation, where a signed-in user subscribes to a channel

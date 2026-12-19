@@ -4,6 +4,13 @@ use async_trait::async_trait;
 
 #[async_trait]
 pub trait HistoryStore: Send + Sync {
+    /// A separate object table on the same connection pool, when available.
+    fn live_object_store(
+        self: std::sync::Arc<Self>,
+    ) -> Option<std::sync::Arc<dyn crate::live_object_store::LiveObjectStore>> {
+        None
+    }
+
     async fn reserve_publish_position(
         &self,
         app_id: &str,

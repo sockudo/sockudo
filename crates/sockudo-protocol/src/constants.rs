@@ -16,6 +16,11 @@ pub const EVENT_DELTA_COMPRESSION_ENABLED: &str = "pusher:delta_compression_enab
 pub const EVENT_DELTA: &str = "pusher:delta";
 pub const EVENT_DELTA_CACHE_SYNC: &str = "pusher:delta_cache_sync";
 
+// V2 LiveObjects, scoped to an exact channel subscription.
+pub const EVENT_OBJECT_SYNC: &str = "sockudo:object_sync";
+pub const EVENT_OBJECT: &str = "sockudo:object";
+pub const EVENT_OBJECT_ACK: &str = "sockudo:object_ack";
+
 // Connection recovery events
 pub const EVENT_RESUME: &str = "pusher:resume";
 pub const EVENT_RESUME_SUCCESS: &str = "pusher:resume_success";

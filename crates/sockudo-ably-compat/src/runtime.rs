@@ -6,6 +6,7 @@
 //! stores.
 
 mod auth_runtime;
+mod objects;
 mod publishing;
 #[cfg(feature = "push")]
 mod push;
@@ -14,6 +15,7 @@ mod rest;
 mod wire;
 
 use auth_runtime::*;
+use objects::*;
 use publishing::*;
 #[cfg(feature = "push")]
 use push::*;
@@ -706,6 +708,7 @@ impl AblySubscriberKnowledge {
 }
 
 struct AblySubscriber {
+    inband_mode: Option<String>,
     known_messages: AblySubscriberKnowledge,
     connection_id: Arc<str>,
     sender: AblySender,
@@ -749,17 +752,11 @@ fn subscriber_uses_shared_recovery(
     subscriber: &AblySubscriber,
     base_channel: &str,
 ) -> bool {
-    if key.requested_channel.as_ref() != base_channel || subscriber.filter.is_some() {
+    #[cfg(feature = "delta")]
+    if subscriber.delta.is_some() {
         return false;
     }
-    #[cfg(feature = "delta")]
-    {
-        subscriber.delta.is_none()
-    }
-    #[cfg(not(feature = "delta"))]
-    {
-        true
-    }
+    key.requested_channel.as_ref() == base_channel && subscriber.filter.is_none()
 }
 
 #[derive(Clone, Default)]
@@ -963,6 +960,8 @@ struct AblyConnectionAttachment {
     filter: Option<Arc<AblyMessageFilter>>,
     attach_position: Option<String>,
     has_presence: bool,
+    object_stream: Option<Arc<ObjectStream>>,
+    inband: Option<Arc<InbandStream>>,
 }
 
 const ABLY_MODE_PRESENCE: u64 = 1 << 16;
@@ -1021,7 +1020,9 @@ impl AblyAttachOptions {
                 }
                 continue;
             }
-            if matches!(key.as_str(), "echo" | "modes" | "rewind" | "rewindCount") {
+            if (key == "objects" && matches!(value.as_str(), "objects" | "notification"))
+                || matches!(key.as_str(), "echo" | "modes" | "rewind" | "rewindCount")
+            {
                 recognized.insert(key, value);
             }
         }
@@ -1583,6 +1584,7 @@ impl AblyCompatRuntime {
         state.subscribers.insert(
             subscriber_key(session_id, channel),
             AblySubscriber {
+                inband_mode: None,
                 known_messages: AblySubscriberKnowledge::new(known_since, false),
                 connection_id: Arc::from(session_id),
                 sender,
@@ -1664,6 +1666,18 @@ impl AblyCompatRuntime {
             .route("/presence", get(ably_batch_presence))
             .route("/channels/{channelName}", get(ably_channel_status))
             .route(
+                "/channels/{channelName}/object",
+                get(ably_objects).post(ably_objects),
+            )
+            .route(
+                "/channels/{channelName}/object/{objectId}",
+                get(ably_objects),
+            )
+            .route(
+                "/channels/{channelName}/objects",
+                get(ably_objects).post(ably_objects),
+            )
+            .route(
                 "/channels/{channelName}/messages",
                 get(ably_channel_history).post(ably_channel_publish),
             )
@@ -1735,6 +1749,18 @@ impl AblyCompatRuntime {
             )
             .route("/keys/{keyName}/revokeTokens", post(ably_revoke_tokens))
             .route("/messages", post(ably_batch_publish))
+            .route(
+                "/channels/{channelName}/object",
+                get(ably_objects).post(ably_objects),
+            )
+            .route(
+                "/channels/{channelName}/object/{objectId}",
+                get(ably_objects),
+            )
+            .route(
+                "/channels/{channelName}/objects",
+                get(ably_objects).post(ably_objects),
+            )
             .route(
                 "/channels/{channelName}/messages",
                 get(ably_channel_history).post(ably_channel_publish),
@@ -2979,6 +3005,7 @@ impl AblyCompatHub {
             state.subscribers.insert(
                 subscriber_key(attachment.session_id, channel.requested()),
                 AblySubscriber {
+                    inband_mode: attachment.params.get("objects").cloned(),
                     known_messages: AblySubscriberKnowledge::new(
                         known_since,
                         attachment.filter.is_some(),
@@ -3128,6 +3155,7 @@ impl AblyCompatHub {
             .subscribers
             .entry(subscriber_key(attachment.session_id, channel.requested()))
             .or_insert_with(|| AblySubscriber {
+                inband_mode: None,
                 known_messages: AblySubscriberKnowledge::new(
                     known_since,
                     attachment.filter.is_some(),
@@ -3262,13 +3290,20 @@ impl AblyCompatHub {
                     channel.requested().to_string(),
                     AblyConnectionAttachment {
                         channel: channel.clone(),
-                        params: HashMap::new(),
+                        params: subscriber
+                            .inband_mode
+                            .clone()
+                            .map(|mode| ("objects".to_owned(), mode))
+                            .into_iter()
+                            .collect(),
                         requested_mode_flags: subscriber.mode_flags,
                         mode_flags: subscriber.mode_flags,
                         explicit_modes: false,
                         filter: subscriber.filter.clone(),
                         attach_position: None,
                         has_presence: false,
+                        object_stream: None,
+                        inband: None,
                     },
                 );
                 let resumed_key = subscriber_key(session_id, channel.requested());
@@ -3868,6 +3903,7 @@ impl AblyCompatHub {
             .subscribers
             .entry(subscriber_key(attachment.session_id, channel.requested()))
             .or_insert_with(|| AblySubscriber {
+                inband_mode: None,
                 known_messages: AblySubscriberKnowledge::new(
                     known_since,
                     attachment.filter.is_some(),
@@ -3992,6 +4028,7 @@ impl AblyCompatHub {
         state.subscribers.insert(
             subscriber_key(attachment.session_id, channel.requested()),
             AblySubscriber {
+                inband_mode: None,
                 known_messages: AblySubscriberKnowledge::new(
                     known_since,
                     attachment.filter.is_some(),
@@ -4701,6 +4738,8 @@ fn connected_message(
             client_id,
             connection_key: connection_key.to_string(),
             connection_state_ttl: DEFAULT_CONNECTION_STATE_TTL_MS,
+            site_code: sockudo_live_objects::SITE.to_owned(),
+            objects_gc_grace_period: 86_400_000,
             max_idle_interval: DEFAULT_MAX_IDLE_INTERVAL_MS,
             max_message_size: DEFAULT_MAX_MESSAGE_SIZE,
             max_frame_size: DEFAULT_MAX_MESSAGE_SIZE,

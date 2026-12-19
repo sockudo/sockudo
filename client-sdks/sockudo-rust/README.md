@@ -430,3 +430,30 @@ defaults (`app-key` on `127.0.0.1:6001`).
 ## License
 
 MIT
+
+## LiveObjects
+
+Use a subscribed, unencrypted Protocol V2 channel on a server with native
+LiveObjects enabled. Direct writes require a private or presence channel,
+client messages enabled, and permission to publish objects. These examples
+initialize a fresh channel. Repeating the setup replaces existing objects.
+
+The watch receiver retains only the latest channel snapshot. Read the
+path again after a change. `compact()` returns JSON with base64-encoded bytes.
+
+```rust,no_run
+# async fn play(channel: &sockudo_client::Channel) -> Result<(), Box<dyn std::error::Error>> {
+let root = channel.object().get().await?;
+let score = root.get("score");
+let mut changes = score.subscribe();
+root.batch().create_counter("score", 0.0).set("active", true)?.commit().await?;
+score.increment(1.0).await?;
+changes.changed().await?;
+assert!(score.value().is_some());
+# Ok(())
+# }
+```
+
+The SDK synchronizes the channel root and follows versioned snapshots.
+Changes between snapshots can be coalesced. Persistence depends on the
+server’s configured object store. The in-memory store loses state on restart.

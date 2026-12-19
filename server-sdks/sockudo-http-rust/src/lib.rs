@@ -26,6 +26,7 @@ pub mod config;
 pub mod errors;
 pub mod events;
 pub mod history;
+pub mod live_objects;
 pub mod presence_history;
 pub mod push;
 pub mod sockudo;

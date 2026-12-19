@@ -7,7 +7,7 @@ set -euo pipefail
 case "${1:-}" in
   --list) echo transport core storage server ;;
   transport) echo -p sockudo-adapter ;;
-  core) echo -p sockudo-core -p sockudo-protocol ;;
+  core) echo -p sockudo-live-objects -p sockudo-core -p sockudo-protocol ;;
   storage)
     echo -p sockudo-push -p sockudo-ai-transport -p sockudo-ai-benches \
       -p sockudo-app -p sockudo-queue -p sockudo-cache -p sockudo-delta \

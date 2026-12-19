@@ -30,6 +30,8 @@ pub struct ConnectionCapabilities {
     pub object_subscribe: Option<Vec<String>>,
     #[serde(rename = "object-publish", alias = "object_publish")]
     pub object_publish: Option<Vec<String>>,
+    #[serde(rename = "channel-metadata", skip_serializing_if = "Option::is_none")]
+    pub channel_metadata: Option<Vec<String>>,
     pub message_update_own: Option<Vec<String>>,
     pub message_update_any: Option<Vec<String>>,
     pub message_delete_own: Option<Vec<String>>,

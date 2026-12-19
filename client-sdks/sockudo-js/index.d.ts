@@ -38,7 +38,7 @@ export type {
 export type {
   ChannelSubscriptionOptions,
   SubscriptionRewind,
-} from './types/core/channels/channel';
+} from './types/core/channels/channel.js';
 export type {
   MutableMessageAction,
   MutableMessageVersionInfo,
@@ -46,7 +46,7 @@ export type {
 } from './types/core/versioned_messages';
 export * from './types/core/push';
 
-export { default as Channel } from './types/core/channels/channel';
+export { default as Channel } from './types/core/channels/channel.js';
 export { default as PresenceChannel } from './types/core/channels/presence_channel';
 export { default as Members } from './types/core/channels/members';
 export { default as Runtime } from './types/runtimes/interface';
@@ -74,3 +74,4 @@ export {
   ChannelAuthorizerGenerator as AuthorizerGenerator,
 } from './types/core/auth/deprecated_channel_authorizer';
 export { ChannelAuthorizationCallback as AuthorizerCallback } from './types/core/auth/options';
+export * from "./types/core/channels/live_objects.js";

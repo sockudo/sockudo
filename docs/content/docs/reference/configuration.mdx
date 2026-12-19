@@ -420,6 +420,11 @@ several nodes with these defaults silently splits channels and presence between 
 shared adapter and cache before scaling out.
 </Callout>
 
+[LiveObjects storage](/docs/server/live-objects#shared-storage) uses a separate table in the
+enabled history database. If history is disabled or uses memory, Redis or Redis Cluster can
+provide shared storage through `cache.driver`. A standalone local server can keep objects
+in memory. Configure every node consistently.
+
 ## Rate limiter client IP
 
 Set this when Sockudo runs behind a proxy or load balancer, otherwise every client shares the

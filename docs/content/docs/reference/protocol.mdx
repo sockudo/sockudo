@@ -136,6 +136,9 @@ connection's protocol.
 | `resume` / `resume_success` / `resume_failed` | Both | No | Yes | Connection recovery. |
 | `rewind_complete` | Server to client | No | Yes | Subscribe-time rewind finished. |
 | `channel_history` | Both | No | Yes | Read durable history over the WebSocket. |
+| `object_sync` | Both | No | Yes | Request or receive an initial [LiveObjects snapshot](/docs/server/live-objects#native-websocket-frames). |
+| `object` | Both | No | Yes | Submit object operations or receive updated state. |
+| `object_ack` | Server to client | No | Yes | Correlate object publish results and request failures by `requestId`. |
 | `message.*` | Server to client | No | Yes | Mutable message actions such as `sockudo:message.update`, `sockudo:message.delete`, and `sockudo:message.append`. |
 
 ### Connection established

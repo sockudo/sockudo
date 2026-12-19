@@ -164,6 +164,12 @@ fn parse_capability_grants(
                 "subscribe" => add_capability_pattern(&mut capabilities.subscribe, &pattern),
                 "publish" => add_capability_pattern(&mut capabilities.publish, &pattern),
                 "history" => add_capability_pattern(&mut capabilities.history, &pattern),
+                "object-subscribe" | "object_subscribe" => {
+                    add_capability_pattern(&mut capabilities.object_subscribe, &pattern)
+                }
+                "object-publish" | "object_publish" => {
+                    add_capability_pattern(&mut capabilities.object_publish, &pattern)
+                }
                 "presence" => add_capability_pattern(&mut capabilities.presence, &pattern),
                 "annotation-subscribe" | "annotation_subscribe" => {
                     add_capability_pattern(&mut capabilities.annotation_subscribe, &pattern)
@@ -366,6 +372,19 @@ mod tests {
             crate::versioned_message_auth::MutationKind::Append,
             "private-ai:session"
         ));
+    }
+
+    #[test]
+    fn live_object_capabilities_are_independent_of_pubsub() {
+        let grants = parse_capability_map(
+            r#"{"room":["subscribe","publish"],"private-*":["object-subscribe"],"private-x":["object_publish"]}"#,
+        ).unwrap();
+        assert!(!grants.allows_object_subscribe("room"));
+        assert!(!grants.allows_object_publish("room"));
+        assert!(grants.allows_object_subscribe("private-y"));
+        assert!(!grants.allows_object_publish("private-y"));
+        assert!(grants.allows_object_publish("private-x"));
+        assert!(!grants.allows_publish("private-x"));
     }
 
     #[test]

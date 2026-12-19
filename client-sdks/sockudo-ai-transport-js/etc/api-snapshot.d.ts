@@ -3113,6 +3113,8 @@ export interface SockudoRawMessage {
 }
 /** Structural subset required from a Sockudo channel object. */
 export interface SockudoChannelPeer {
+    /** Native LiveObjects API when supplied by the realtime client. */
+    readonly object?: ChannelLike["object"];
     /** Channel name. */
     name: string;
     /** Attach serial captured by Sockudo on subscribe. */

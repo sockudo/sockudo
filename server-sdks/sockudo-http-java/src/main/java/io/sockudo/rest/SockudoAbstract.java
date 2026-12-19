@@ -50,7 +50,7 @@ public abstract class SockudoAbstract<T> {
     private final AtomicLong publishSerial = new AtomicLong(0);
     private boolean autoIdempotencyKey = true;
 
-    private static String generateBaseId() {
+    static String generateBaseId() {
         byte[] bytes = new byte[12];
         new java.security.SecureRandom().nextBytes(bytes);
         return java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
@@ -517,6 +517,13 @@ public abstract class SockudoAbstract<T> {
         final URI uri = SignatureUtil.uri("GET", scheme, host, fullPath, null, key, secret, parameters);
 
         return doGet(uri, headers);
+    }
+
+    /** Select a channel for LiveObjects operations. */
+    public HttpObject<T> object(String channelName) {
+        Prerequisites.nonEmpty("channelName", channelName);
+        Prerequisites.isValidChannel(channelName);
+        return new HttpObject<>(this, channelName);
     }
 
     /**

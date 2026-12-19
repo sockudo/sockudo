@@ -1,0 +1,222 @@
+---
+import { ArrowRight, Box, Monitor, Pause, Play, RotateCcw, Smartphone } from '@lucide/astro';
+
+const teams = [
+  { name: 'Orbit', score: 12, client: 'Sockudo V2', icon: Monitor },
+  { name: 'Nova', score: 9, client: 'Ably', icon: Smartphone },
+];
+const branches = ['M100 72 V56 Q100 36 120 36 H180 Q200 36 200 16 V0', 'M300 72 V56 Q300 36 280 36 H220 Q200 36 200 16 V0'];
+---
+
+<section class="sec objects" id="liveobjects" aria-labelledby="objects-title" data-objects>
+  <div class="sec-inner split">
+    <div class="copy" data-reveal>
+      <span class="eyebrow"><Box size={15} /> Sockudo V2 + Ably</span>
+      <h2 class="sec-title" id="objects-title">Live<span class="grad">Objects</span></h2>
+      <p class="sec-lede">
+        Two clients share one scoreboard. A&nbsp;<strong>LiveMap</strong> tracks who scored last.
+        A&nbsp;<strong>LiveCounter</strong> keeps each team’s score. Add a point from either client to see both update together.
+      </p>
+      <pre class="sample glass" aria-label="JavaScript batch for the latest point"><code><span>await</span> game.batch(g =&gt; {'{'}
+  g.get(<b data-key>"orbit"</b>).increment()
+  g.set(<b>"lastScorer"</b>, <b data-name>"Orbit"</b>)
+{'}'})</code></pre>
+      <a class="link-arrow" href="/docs/server/live-objects">Build with LiveObjects <ArrowRight size={16} /></a>
+    </div>
+
+    <div class="demo island glass" data-reveal style="--d:120ms" data-scoreboard>
+      <div class="bar">
+        <span class="channel"><i></i>private-game-42</span>
+        <span class="label">Simulation</span>
+        <button type="button" data-play hidden>
+          <Pause class="pause" size={16} /><Play class="play" size={16} />
+        </button>
+        <button type="button" data-reset hidden aria-label="Reset scoreboard" title="Reset scoreboard"><RotateCcw size={16} /></button>
+      </div>
+      <div class="field">
+        <div class="board">
+          <div class="match">
+            {teams.map(({ name, score }, i) => (
+              <div class:list={['side', name.toLowerCase()]}>
+                <div class="team">
+                  {i === 0 ? (
+                    <svg viewBox="0 0 80 80" aria-hidden="true">
+                      <defs>
+                        <radialGradient id="orbit-sphere" cx=".28" cy=".2" r=".8">
+                          <stop stop-color="#f9edff"/><stop offset=".48" stop-color="#ba84ff"/><stop offset=".9" stop-color="#6b32e0"/><stop offset="1" stop-color="#9653ff"/>
+                        </radialGradient>
+                      </defs>
+                      <g transform="rotate(-32 40 40)">
+                        <ellipse cx="40" cy="40" rx="40" ry="11" fill="none" stroke="#ad82ff" stroke-width="3"/>
+                        <circle cx="40" cy="40" r="25" fill="url(#orbit-sphere)"/>
+                        <path d="M0 40a40 11 0 0 0 80 0" stroke="#f3d9ff" stroke-width="3" fill="none"/>
+                      </g>
+                      <path d="M19 5l2 6 6 2-6 2-2 6-2-6-6-2 6-2z" fill="#fff"/>
+                    </svg>
+                  ) : (
+                    <svg viewBox="0 0 80 80" aria-hidden="true">
+                      <defs>
+                        <linearGradient id="nova-star" x2=".45" y2="1">
+                          <stop stop-color="#ecfeff"/><stop offset=".55" stop-color="#54ecff"/><stop offset="1" stop-color="#2988ff"/>
+                        </linearGradient>
+                      </defs>
+                      <path d="M40 1l8 25 19-12-12 19 24 7-24 7 12 19-19-12-8 25-8-25-19 12 12-19-24-7 24-7-12-19 19 12z" fill="url(#nova-star)"/>
+                      <path d="M40 12l4 24 24 4-24 4-4 24-4-24-24-4 24-4z" fill="#efffff"/>
+                    </svg>
+                  )}
+                  {name}
+                </div>
+                <strong data-total={name}>{score}</strong>
+              </div>
+            ))}
+            <span class="divider" aria-hidden="true">:</span>
+          </div>
+          <div class="last">lastScorer <span data-last>Orbit</span></div>
+        </div>
+        <svg class="links" viewBox="0 0 400 72" preserveAspectRatio="none" aria-hidden="true">
+          {branches.map((d) => (
+            <g>
+              <path d={d} stroke="#574675"/>
+              <path d={d} pathLength="1" class="pulse" data-pulse />
+            </g>
+          ))}
+        </svg>
+        <div class="clients">
+          {teams.map(({ name, client, icon: Icon }) => (
+            <div class:list={['client', name.toLowerCase()]}>
+              <div class="device"><Icon size={16} />{client}</div>
+              <div class="mirror" aria-hidden="true">
+                {teams.map(({ name, score }, i) => <>{i > 0 && ' – '}<span data-copy={name}>{score}</span></>)}
+              </div>
+              <button type="button" data-point={name} hidden aria-label={`Add a point for ${name} from ${client}`}>+1 {name}</button>
+            </div>
+          ))}
+        </div>
+        <span class="sr-only" role="status" data-result></span>
+      </div>
+    </div>
+  </div>
+</section>
+
+<style>
+  .objects { padding-top: 40px; }
+  .copy { grid-column: 2; }
+  .copy strong { color: var(--fg); font-weight: 600; }
+  .sample {
+    margin: 0 0 24px;
+    padding: 18px 22px;
+    border-radius: 16px;
+    font: 0.9rem/1.8 var(--font-mono);
+    color: var(--fg);
+  }
+  .sample code { font: inherit; }
+  .sample span { color: var(--accent-text); }
+  .sample b { color: var(--accent-text); font-weight: 500; }
+  .demo {
+    grid-area: 1 / 1;
+    min-width: 0;
+    border-radius: 26px;
+    overflow: hidden;
+    background: #100b1b;
+    box-shadow: var(--shadow-lg), 0 20px 80px -30px rgb(124 58 237 / .38);
+  }
+  .bar, .channel, .device, .last { display: flex; align-items: center; gap: 8px; }
+  .bar {
+    padding: 12px 18px 12px 24px;
+    font: .78rem var(--font-mono);
+    color: var(--fg-muted);
+    border-bottom: 1px solid var(--glass-border);
+    gap: 4px;
+  }
+  .channel { color: var(--fg); margin-right: auto; }
+  .channel i {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: #53edaf;
+    box-shadow: 0 0 10px #53edaf99;
+  }
+  .label { font: .78rem var(--font-sans); margin-right: 8px; }
+  button { background: transparent; border: 0; border-radius: 10px; }
+  .bar button { display: grid; place-items: center; width: 36px; height: 36px; }
+  .bar button:hover { color: white; background: var(--accent-soft); }
+  [data-playing] .play, [data-play]:not([data-playing]) .pause { display: none; }
+  .field {
+    padding: clamp(18px, 3vw, 36px);
+    background:
+      radial-gradient(circle, #c9a9ff1a 1px, transparent 1px) 50% 50% / 18px 18px,
+      radial-gradient(ellipse at 20% 20%, #7c3aed38, transparent 64%),
+      radial-gradient(ellipse at 90% 30%, #06b6d420, transparent 64%);
+  }
+  .board, .client {
+    border: 1px solid #d5c1ff30;
+    border-radius: 18px;
+    background: #130e21;
+    box-shadow: inset 0 1px 0 #ffffff0f, 0 8px 20px #0002;
+  }
+  .board {
+    background: linear-gradient(110deg, #28184b, #151023 52%, #0c2737);
+    padding: 22px 4% 16px;
+  }
+  .match, .clients { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .match { position: relative; }
+  .side { display: flex; align-items: center; justify-content: space-evenly; }
+  .orbit { --tint: #c89aff; }
+  .nova { --tint: #72eaff; flex-direction: row-reverse; }
+  .team { color: var(--tint); text-align: center; font-weight: 600; font-size: .9rem; }
+  .team svg { width: clamp(42px, 5vw, 66px); filter: drop-shadow(0 0 12px color-mix(in srgb, var(--tint) 35%, transparent)); }
+  .side strong, .divider {
+    font-size: clamp(3rem, 5.2vw, 4.65rem);
+    line-height: 1;
+    letter-spacing: -.05em;
+    font-variant-numeric: tabular-nums;
+  }
+  .side strong { min-width: 2ch; text-align: center; }
+  .divider { position: absolute; inset: 50% auto auto 50%; transform: translate(-50%, -57%); color: #716586; }
+  .last {
+    justify-content: center;
+    font: .8rem var(--font-mono);
+    color: var(--fg-muted);
+    margin-top: 16px;
+  }
+  .last span { color: #c89aff; }
+  .links { width: 100%; height: 70px; fill: none; stroke-width: 1.6; }
+  .links path { vector-effect: non-scaling-stroke; }
+  .pulse { stroke: var(--signal); stroke-width: 3; stroke-linecap: round; stroke-dasharray: .2 1; stroke-dashoffset: .2; opacity: 0; filter: drop-shadow(0 0 5px var(--signal)); }
+  .client { text-align: center; padding: 16px; }
+  .client:first-child { margin-right: 8px; }
+  .client:last-child { margin-left: 8px; }
+  .device { justify-content: center; font-size: .9rem; font-weight: 550; }
+  .device svg { color: var(--fg-muted); }
+  .mirror { font: 600 1.4rem/1.5 var(--font-mono); margin: 6px 0 12px; }
+  .mirror span { display: inline-block; }
+  .client button {
+    width: 100%;
+    min-height: 42px;
+    font: 600 .9rem var(--font-sans);
+    color: var(--tint);
+    background: color-mix(in srgb, var(--tint) 10%, transparent);
+    border: 1px solid color-mix(in srgb, var(--tint) 26%, transparent);
+    transition: background .2s, transform .2s;
+  }
+  .client button:hover { background: color-mix(in srgb, var(--tint) 20%, transparent); }
+  .client button:active { transform: scale(.96); }
+  .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  @media (max-width: 960px) {
+    .copy, .demo { grid-area: auto; min-width: 0; }
+    .objects .sec-inner { max-width: 610px; }
+  }
+  @media (max-width: 520px) {
+    .bar { padding: 10px 12px; }
+    .field { padding: 14px; }
+    .side { flex-direction: column; gap: 6px; }
+    .team { display: flex; align-items: center; gap: 5px; }
+    .team svg { width: 27px; }
+    .divider { top: 72%; }
+    .client { padding: 13px 6px 8px; }
+    .device { font-size: .78rem; gap: 4px; }
+    .links { height: 50px; }
+    .sample { padding: 14px 12px; font-size: clamp(.72rem, 3.2vw, .9rem); }
+    .label { display: none; }
+  }
+</style>

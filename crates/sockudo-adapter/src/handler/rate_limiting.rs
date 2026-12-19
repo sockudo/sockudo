@@ -93,6 +93,17 @@ impl ConnectionHandler {
         app_config: &App,
         event_name: &str,
     ) -> Result<()> {
+        self.check_client_event_rate_limit_with_cost(socket_id, app_config, event_name, 1)
+            .await
+    }
+
+    pub(super) async fn check_client_event_rate_limit_with_cost(
+        &self,
+        socket_id: &SocketId,
+        app_config: &App,
+        event_name: &str,
+        cost: u32,
+    ) -> Result<()> {
         let limiter = self
             .client_event_limiters
             .get(socket_id)
@@ -102,7 +113,18 @@ impl ConnectionHandler {
                 metrics.mark_rate_limit_check(&app_config.id, "client_events");
             }
 
-            let limit_result = limiter.increment(&socket_id.to_string()).await?;
+            let limit_result = if cost == 1 {
+                limiter.increment(&socket_id.to_string()).await?
+            } else {
+                limiter
+                    .increment_with_limit(
+                        &socket_id.to_string(),
+                        cost,
+                        app_config.client_events_per_second_limit(),
+                        app_config.client_event_decay_seconds(),
+                    )
+                    .await?
+            };
 
             if !limit_result.allowed {
                 if let Some(ref metrics) = self.metrics {

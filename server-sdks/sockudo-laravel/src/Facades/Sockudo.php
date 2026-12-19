@@ -20,6 +20,7 @@ use Sockudo\Laravel\SockudoManager;
  * @method static object terminateChannelConnections(string $channel)
  * @method static \GuzzleHttp\Promise\PromiseInterface terminateChannelConnectionsAsync(string $channel)
  * @method static object getConnectionCount()
+ * @method static \Sockudo\HttpObject object(string $channel)
  * @method static object getChannelHistory(string $channel, array $params = [])
  * @method static object getPresenceHistory(string $channel, array $params = [])
  * @method static object getMessage(string $channel, string $messageSerial)

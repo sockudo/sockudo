@@ -28,6 +28,26 @@ archived/legacy mirrors.
 Every SDK page follows the same order: install, connect, subscribe, protected channels, Protocol V2
 features, connection lifecycle, error handling, and platform notes.
 
+## LiveObjects
+
+The realtime SDKs in this checkout support [LiveObjects](/docs/server/live-objects) on
+unencrypted Protocol V2 channels. Subscribe to the channel and synchronize its root map
+before reading a path or watching for updates. Use the source packages until your
+installed SDK release includes these methods.
+
+| Client | Synchronize the root |
+| --- | --- |
+| JavaScript, Python, Flutter | `await channel.object.get()` |
+| Swift | `try await channel.object.get()` |
+| Kotlin | `channel.liveObject.get()` |
+| .NET | `await channel.Object.GetAsync()` |
+| Rust | `channel.object().get().await?` |
+
+A path tracks the current value at a key, including after replacement. The JavaScript
+client also exposes `instance()` for tracking an object by ID and `syncing` and `synced`
+lifecycle events. The AI Transport JavaScript wrapper forwards the underlying channel's
+object handle when its realtime SDK supports it.
+
 ## Choose a protocol
 
 Sockudo serves two protocols on the same port, chosen per connection:

@@ -822,6 +822,13 @@ class Sockudo implements LoggerAwareInterface, SockudoInterface
         return $this->get('/channels/' . $channel . '/users');
     }
 
+    /** Bind the signed LiveObjects API to a channel. */
+    public function object(string $channel): HttpObject
+    {
+        $this->validate_channel($channel);
+        return new HttpObject($this, $channel);
+    }
+
     /**
      * Fetch durable history for a specific channel.
      *

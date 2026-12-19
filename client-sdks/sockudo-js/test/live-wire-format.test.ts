@@ -453,3 +453,35 @@ describe("live wire format integration", () => {
     client.disconnect();
   }, 15000);
 });
+
+it.runIf(liveTestsEnabled())(
+  "synchronizes LiveObjects through V2 and waits for writes",
+  async () => {
+    const { LiveCounter, LiveMap } = await import("../src/index");
+    const client = createLiveClient({
+      wsPort: Number(process.env.SOCKUDO_LIVE_PORT || 6001),
+      channelAuthorization: {
+        customHandler({ socketId, channelName }, callback) {
+          const signature = createHmac("sha256", "app-secret")
+            .update(socketId + ":" + channelName)
+            .digest("hex");
+          callback(null, { auth: "app-key:" + signature });
+        },
+      },
+    });
+    try {
+      const channel = client.subscribe("private-game-" + randomUUID());
+      const root = await channel.object.get();
+      const score = root.at("game.score");
+      await root.set("game", LiveMap.create({ score: LiveCounter.create(2), player: "one" }));
+      expect(score.value()).toBe(2);
+      await score.increment();
+      expect(root.compact()).toEqual({ game: { score: 3, player: "one" } });
+      await root.remove("game");
+      expect(score.value()).toBeUndefined();
+    } finally {
+      client.disconnect();
+    }
+  },
+  20000,
+);

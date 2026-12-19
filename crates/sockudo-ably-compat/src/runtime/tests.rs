@@ -1445,6 +1445,8 @@ fn attached_channel_modes_deny_only_explicitly_missing_operations() {
             filter: None,
             attach_position: None,
             has_presence: false,
+            object_stream: None,
+            inband: None,
         },
     )]);
 
@@ -5572,4 +5574,17 @@ fn msgpack_binary_payload_is_projected_to_base64_without_rejection() {
     let message = decoded.messages.unwrap().pop().unwrap();
     assert_eq!(message.encoding.as_deref(), Some("base64"));
     assert_eq!(message.data.unwrap().as_str(), Some("3q2+7w=="));
+}
+
+#[test]
+fn message_grants_do_not_expose_live_objects() {
+    let caps =
+        ably_capability_value_to_sockudo(&serde_json::json!({"*": ["subscribe", "publish"]}))
+            .unwrap();
+    let channel = AblyChannelName::parse("game".to_owned()).unwrap();
+    let modes = ABLY_MODE_OBJECT_SUBSCRIBE | ABLY_MODE_OBJECT_PUBLISH;
+    assert_eq!(
+        intersect_ably_channel_modes(Some(&caps), &channel, modes),
+        0
+    );
 }

@@ -540,3 +540,39 @@ The release gate runs format checks, type checks, linting, tests, `build:all`, a
 - Source: `https://github.com/sockudo/sockudo/tree/main/client-sdks/sockudo-js`
 - Legacy repo: `https://github.com/sockudo/sockudo-js` (archived)
 - npm: `https://www.npmjs.com/package/@sockudo/client`
+
+## LiveObjects
+
+Use a subscribed, unencrypted Protocol V2 channel on a server with native
+LiveObjects enabled. Direct writes require a private or presence channel,
+client messages enabled, and permission to publish objects. These examples
+initialize a fresh channel. Repeating the setup replaces existing objects.
+
+Set `protocolVersion: 2` when creating the client. A path follows the
+current value at its key, including after replacement. Use `instance()` to
+address the current object ID instead. Instances can only observe objects
+reachable from the channel root. A detached instance keeps its last known value.
+
+```ts
+import { LiveMap, LiveCounter } from "@sockudo/client";
+
+const root = await channel.object.get();
+const score = root.at("game.score");
+const subscription = score.subscribe(({ object }) => console.log(object.value()));
+await root.set("game", LiveMap.create({ score: LiveCounter.create() }));
+await root.get("game").batch((game) => {
+  game.get("score").increment();
+  game.set("active", true);
+});
+console.log(root.compact());
+subscription.unsubscribe();
+```
+
+`get(key)` treats each key literally. `at(path)` accepts dot-separated keys
+with backslash escaping. Plain objects and arrays are JSON leaves. Use
+`LiveMap.create()` for a mutable nested map. `compactJson()` encodes byte
+arrays as base64. Listen for `syncing` and `synced` with `channel.object.on()`.
+
+The SDK synchronizes the channel root and follows versioned snapshots.
+Changes between snapshots can be coalesced. Persistence depends on the
+server’s configured object store. The in-memory store loses state on restart.

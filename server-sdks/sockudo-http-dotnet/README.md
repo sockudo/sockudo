@@ -396,3 +396,16 @@ retries. See the
 ## License
 
 This code is free to use under the terms of the MIT license.
+
+## LiveObjects
+
+Create a counter and increment it in one signed batch. See the [operation formats](../README.md#liveobjects-over-signed-http) for maps, typed reads, and IDs. Use `GenerateObjectId` to precompute an ID.
+
+```csharp
+var obj = sockudo.Object("room");
+var published = await obj.PublishAsync<object>(new object[] {
+    new { path = "votes", counterCreate = new { count = 0 } },
+    new { path = "votes", counterInc = new { number = 1 } },
+});
+var votes = await obj.GetAsync<int>(path: "votes");
+```

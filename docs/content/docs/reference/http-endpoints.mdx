@@ -231,6 +231,20 @@ Link relations with an opaque cursor scoped to the app, channel, and message. Co
 capabilities `annotation-publish`, `annotation-subscribe`, `annotation-delete-own`, and
 `annotation-delete-any` remain independent from message mutation capabilities.
 
+## LiveObjects
+
+The [LiveObjects guide](/docs/server/live-objects) covers operation bodies, permissions, and
+recovery. Native routes require `v2`. Ably routes require `ably-compat`. Both require shared
+Redis storage in a cluster and return `503` when that storage is unavailable.
+
+| Method | Path | Auth | Purpose |
+| --- | --- | --- | --- |
+| `GET` | `/apps/{appId}/channels/{channelName}/object` | Signed app API | Read a channel root or nested `path`. |
+| `GET` | `/apps/{appId}/channels/{channelName}/object/{objectId}` | Signed app API | Read an instance. Use `compact=false` to include its type and ID. |
+| `POST` | `/apps/{appId}/channels/{channelName}/object` | Signed app API | Apply one operation or an atomic batch. |
+| `GET`, `POST` | `/channels/{channelName}/object` | Ably credentials | Read or publish through the compatibility layer. The legacy `/objects` suffix also works. |
+| `GET` | `/channels/{channelName}/object/{objectId}` | Ably credentials | Read one object through the compatibility layer. |
+
 ## Push notifications
 
 Push notifications are a core Sockudo API surface. Push endpoints are available when the binary is

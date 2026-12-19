@@ -20,7 +20,7 @@ export async function llmsIndex(): Promise<string> {
   const lines = [
     '# Sockudo',
     '',
-    '> Sockudo is a self-hosted Rust realtime server with Pusher-compatible Protocol V1, opt-in Ably REST/WebSocket compatibility, Protocol V2 durability (history, recovery, mutable messages, annotations), horizontal fanout, push notifications, and AI Transport.',
+    '> Sockudo is a self-hosted Rust realtime server and drop-in replacement for supported Pusher Channels and Ably clients. Ably support is opt-in and realtime requires WebSocket without fallback transports. Sockudo offers shared LiveObjects maps and counters, Protocol V2 durability (history, recovery, mutable messages, annotations), horizontal fanout, push notifications, and AI Transport.',
     '',
     `Full documentation in one file: ${site}/llms-full.txt`,
     '',

@@ -11,6 +11,8 @@ pub mod authentication;
 pub mod connection_management;
 mod core;
 mod history_frames;
+#[cfg(feature = "v2")]
+mod live_objects;
 pub mod message_handlers;
 pub mod origin_validation;
 pub mod presence_update;
@@ -185,6 +187,10 @@ fn fast_dashmap<K: Eq + std::hash::Hash, V>() -> FastDashMap<K, V> {
 
 #[derive(Clone)]
 pub struct ConnectionHandler {
+    /// One object graph per app and channel shared by HTTP, V2, and the Ably facade.
+    pub live_objects: Arc<sockudo_live_objects::LiveObjects>,
+    #[cfg(feature = "v2")]
+    object_subscriptions: Arc<FastDashMap<SocketId, live_objects::Subscriptions>>,
     pub(crate) app_manager: Arc<dyn AppManager + Send + Sync>,
     pub(crate) connection_manager: Arc<dyn ConnectionManager + Send + Sync>,
     pub(crate) local_adapter: Option<Arc<crate::local_adapter::LocalAdapter>>,
@@ -420,6 +426,23 @@ impl ConnectionHandlerBuilder {
         );
 
         let handler = ConnectionHandler {
+            live_objects: if uses_history_object_store(&self.server_options) {
+                self.history_store
+                    .as_ref()
+                    .and_then(|store| store.clone().live_object_store())
+                    .map(|authority| {
+                        Arc::new(sockudo_live_objects::LiveObjects::with_store(authority))
+                    })
+                    .unwrap_or_default()
+            } else if uses_shared_object_store(&self.server_options) {
+                Arc::new(sockudo_live_objects::LiveObjects::shared(
+                    self.cache_manager.clone(),
+                ))
+            } else {
+                Arc::default()
+            },
+            #[cfg(feature = "v2")]
+            object_subscriptions: Arc::new(fast_dashmap()),
             app_manager: self.app_manager,
             connection_manager: self.connection_manager,
             local_adapter: self.local_adapter,
@@ -546,7 +569,30 @@ fn start_ai_stream_orphan_worker(
     });
 }
 
+fn uses_history_object_store(options: &ServerOptions) -> bool {
+    options.history.enabled
+        && options.history.backend != sockudo_core::options::HistoryBackend::Memory
+}
+
+fn uses_shared_object_store(options: &ServerOptions) -> bool {
+    use sockudo_core::options::CacheDriver;
+    matches!(
+        options.cache.driver,
+        CacheDriver::Redis | CacheDriver::RedisCluster
+    )
+}
+
 impl ConnectionHandler {
+    /// A process-local authority cannot safely serve a distributed channel.
+    pub fn supports_live_objects(&self) -> bool {
+        self.live_objects.is_shared()
+            || (!uses_history_object_store(&self.server_options)
+                && self.server_options.adapter.driver
+                    == sockudo_core::options::AdapterDriver::Local
+                && !self.server_options.server_role.is_api()
+                && self.connection_manager.as_horizontal_adapter().is_none())
+    }
+
     /// Wait for socket readers and their detached disconnect producers after admission closes.
     pub async fn drain_connection_cleanup(&self) {
         self.socket_tasks.close();
@@ -560,6 +606,8 @@ impl ConnectionHandler {
         self.message_limiters.remove(socket_id);
         self.presence_update_limiters.remove(socket_id);
         self.history_request_limits.remove(socket_id);
+        #[cfg(feature = "v2")]
+        self.object_subscriptions.remove(socket_id);
         #[cfg(feature = "recovery")]
         self.pending_resumes.remove(socket_id);
     }
@@ -1396,6 +1444,16 @@ impl ConnectionHandler {
             }
             Some((CANONICAL_PRESENCE_UPDATE, false)) => {
                 self.handle_presence_update(socket_id, &app_config, &parsed)
+                    .await?;
+            }
+            #[cfg(feature = "v2")]
+            _ if matches!(
+                event_name,
+                sockudo_protocol::constants::EVENT_OBJECT_SYNC
+                    | sockudo_protocol::constants::EVENT_OBJECT
+            ) =>
+            {
+                self.handle_object_request(socket_id, &app_config, &parsed)
                     .await?;
             }
             None if event_name == "channel_history" => {

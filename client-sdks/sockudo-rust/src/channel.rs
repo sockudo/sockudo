@@ -245,6 +245,7 @@ pub(crate) struct ChannelInner {
     pub shared: Weak<Shared>,
     pub dispatcher: Dispatcher,
     pub state: Mutex<ChannelState>,
+    pub objects: std::sync::OnceLock<crate::live_objects::State>,
 }
 
 impl fmt::Debug for ChannelInner {
@@ -445,6 +446,7 @@ impl ChannelInner {
             kind: ChannelKind::from_name(name),
             shared: Arc::downgrade(shared),
             dispatcher: Dispatcher::default(),
+            objects: Default::default(),
             state: Mutex::new(ChannelState {
                 sub: SubState::Unsubscribed,
                 options: SubscribeOptions::default(),
@@ -630,6 +632,13 @@ impl ChannelInner {
             }
             return;
         }
+        if matches!(
+            name,
+            "sockudo:object_sync" | "sockudo:object" | "sockudo:object_ack"
+        ) && let Some(objects) = self.objects.get()
+        {
+            objects.receive(event.value());
+        }
         if let Some(platform) = strip_platform(name) {
             if platform == "subscription_error" {
                 let mut state = self.state.lock();
@@ -682,6 +691,16 @@ impl ChannelInner {
                 out.push(message);
             }
             return;
+        }
+        if self.objects.get().is_some() {
+            match shared.encode(
+                "sockudo:object_sync",
+                Some(&self.name),
+                br#"{"requestId":"resync"}"#,
+            ) {
+                Ok(message) => out.push(message),
+                Err(error) => shared.report_error(error),
+            }
         }
         self.emit_renamed(event, shared.prefix.event("subscription_succeeded"));
     }
@@ -978,6 +997,9 @@ pub(crate) fn prepare_resubscribe(
 pub(crate) fn disconnect_all(shared: &Shared) {
     let mut forget = Vec::new();
     for channel in shared.channels.read().values() {
+        if let Some(objects) = channel.objects.get() {
+            objects.reset();
+        }
         let mut state = channel.state.lock();
         if matches!(
             state.sub,
@@ -1009,6 +1031,9 @@ pub(crate) fn unsubscribe(shared: &Arc<Shared>, name: &str) {
     let Some(channel) = shared.channel(name) else {
         return;
     };
+    if let Some(objects) = channel.objects.get() {
+        objects.reset();
+    }
     enum Next {
         Keep,
         Forget,

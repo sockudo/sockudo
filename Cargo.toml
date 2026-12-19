@@ -3,6 +3,7 @@ members = [
   "crates/sockudo-protocol",
   "crates/sockudo-filter",
   "crates/sockudo-core",
+  "crates/sockudo-live-objects",
   "crates/sockudo-app",
   "crates/sockudo-cache",
   "crates/sockudo-queue",
@@ -38,6 +39,7 @@ license-file = "LICENSE"
 sockudo-protocol = { version = "5.3.0", path = "crates/sockudo-protocol" }
 sockudo-filter = { version = "5.3.0", path = "crates/sockudo-filter" }
 sockudo-core = { version = "5.3.0", path = "crates/sockudo-core" }
+sockudo-live-objects = { version = "5.3.0", path = "crates/sockudo-live-objects" }
 sockudo-app = { version = "5.3.0", path = "crates/sockudo-app" }
 sockudo-cache = { version = "5.3.0", path = "crates/sockudo-cache" }
 sockudo-queue = { version = "5.3.0", path = "crates/sockudo-queue" }

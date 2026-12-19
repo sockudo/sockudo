@@ -110,7 +110,9 @@ namespace SockudoServer.RestfulClient
             foreach (KeyValuePair<string, string> parameter in queryParams)
             {
                 string key = lowercaseKeys ? parameter.Key.ToLowerInvariant() : parameter.Key;
-                queryString += key + "=" + parameter.Value + "&";
+                // Escape LiveObjects path delimiters only in the outgoing URL.
+                var value = !lowercaseKeys && key == "path" ? Uri.EscapeDataString(parameter.Value) : parameter.Value;
+                queryString += key + "=" + value + "&";
             }
 
             return queryString.TrimEnd('&');

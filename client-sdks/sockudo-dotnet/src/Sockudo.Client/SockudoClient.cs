@@ -1872,8 +1872,11 @@ public class SockudoChannel
     {
         Name = name;
         Client = client;
+        _object = new(() => new RealtimeObject(this));
     }
 
+    private readonly Lazy<RealtimeObject> _object;
+    public RealtimeObject Object => _object.Value;
     public string Name { get; }
     public SockudoClient Client { get; }
     public FilterNode? Filter { get; internal set; }
@@ -1983,6 +1986,7 @@ public class SockudoChannel
 
     public async Task UnsubscribeAsync()
     {
+        if (_object.IsValueCreated) Object.Disconnect();
         IsSubscribed = false;
         AttachSerial = null;
         await Client.SendEventAsync(ClientPrefix().Event("unsubscribe"), new Dictionary<string, object?> { ["channel"] = Name }).ConfigureAwait(false);
@@ -1990,6 +1994,7 @@ public class SockudoChannel
 
     internal virtual void Disconnect()
     {
+        if (_object.IsValueCreated) Object.Disconnect();
         IsSubscribed = false;
         SubscriptionPending = false;
         AttachSerial = null;

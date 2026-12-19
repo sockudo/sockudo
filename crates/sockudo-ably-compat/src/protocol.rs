@@ -27,6 +27,8 @@ pub(crate) const ACTION_PRESENCE: u8 = 14;
 pub(crate) const ACTION_MESSAGE: u8 = 15;
 pub(crate) const ACTION_SYNC: u8 = 16;
 pub(crate) const ACTION_AUTH: u8 = 17;
+pub(crate) const ACTION_OBJECT: u8 = 19;
+pub(crate) const ACTION_OBJECT_SYNC: u8 = 20;
 pub(crate) const ACTION_ANNOTATION: u8 = 21;
 
 pub(crate) const FLAG_HAS_PRESENCE: u64 = 1 << 0;
@@ -78,6 +80,7 @@ pub(crate) fn empty_protocol_message(action: u8) -> AblyProtocolMessage {
         messages: None,
         presence: None,
         annotations: None,
+        state: None,
         auth: None,
         connection_details: None,
         params: None,
@@ -179,6 +182,10 @@ pub(crate) struct AblyConnectionDetails {
     pub(crate) client_id: Option<String>,
     pub(crate) connection_key: String,
     pub(crate) connection_state_ttl: u64,
+    #[serde(default)]
+    pub(crate) site_code: String,
+    #[serde(default, rename = "objectsGCGracePeriod")]
+    pub(crate) objects_gc_grace_period: u64,
     pub(crate) max_idle_interval: u64,
     pub(crate) max_message_size: u64,
     pub(crate) max_frame_size: u64,
@@ -212,6 +219,8 @@ pub(crate) struct AblyProtocolMessage {
     pub(crate) presence: Option<Vec<AblyPresenceMessage>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) annotations: Option<Vec<AblyAnnotation>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) state: Option<WireValue>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[serde(default, deserialize_with = "deserialize_optional_wire_value")]
     pub(crate) auth: Option<Value>,

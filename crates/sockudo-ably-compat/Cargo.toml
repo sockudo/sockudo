@@ -20,6 +20,7 @@ push = ["dep:sockudo-push"]
 
 [dependencies]
 sockudo-core = { workspace = true }
+sockudo-live-objects = { workspace = true }
 sockudo-protocol = { workspace = true }
 sockudo-adapter = { workspace = true, default-features = false }
 sockudo-delta = { workspace = true, optional = true }

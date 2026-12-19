@@ -319,3 +319,9 @@ func (c *Client) CapabilityToken(capability map[string][]string, clientID string
 		WithTTL(ttl).
 		Issue()
 }
+
+// SDKWithContext returns the signed SDK client with context propagation for
+// channel LiveObjects operations and other HTTP features.
+func (c *Client) SDKWithContext(ctx context.Context) (*sdk.Client, error) {
+	return c.newSDKClient(ctx)
+}

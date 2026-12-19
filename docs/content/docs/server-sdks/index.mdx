@@ -32,6 +32,26 @@ source lives in this monorepo under `server-sdks/`. The PHP and Swift packages a
 `sockudo/sockudo-http-php` and `sockudo/sockudo-http-swift` because Packagist and SwiftPM expect the
 manifest at the repository root.
 
+## LiveObjects
+
+The source SDKs in this repository can [read snapshots and publish atomic batches](/docs/server/live-objects#signed-http-operations)
+with the existing signing credentials. Use the handle for the channel you want to update.
+These methods may predate their first registry release.
+
+| SDK | Object handle |
+| --- | --- |
+| Node.js | `sockudo.channel("room").object` |
+| Python, Java | `sockudo.object("room")` |
+| PHP | `$sockudo->object("room")` |
+| Ruby | `sockudo["room"].object` |
+| Go, .NET | `client.Object("room")` |
+| Rust | `sockudo.object("room")?` |
+| Swift | `sockudo.object(for: Channel(fullName: "room"))` |
+
+Node.js, Python, PHP and Ruby accept native binary and JSON values in typed writes.
+The other SDKs accept the wire representation, with base64 for binary data and serialized
+strings for JSON. For subscriptions, use a [realtime client](/docs/clients#liveobjects).
+
 ## Framework integrations
 
 | Framework | Package | Install | Guide |

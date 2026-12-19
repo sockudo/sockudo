@@ -17,6 +17,8 @@ import 'protocol_codec.dart';
 import 'protocol_prefix.dart';
 import 'support.dart';
 
+part 'live_objects.dart';
+
 int _nextGeneratedMessageId = 0;
 
 final math.Random _random = math.Random();
@@ -1011,6 +1013,9 @@ class SockudoClient {
 }
 
 class SockudoChannel {
+  RealtimeObject? _object;
+  RealtimeObject get object => _object ??= RealtimeObject._(this);
+
   SockudoChannel({required this.name, required this.client})
     : _dispatcher = EventDispatcher(
         failThrough: (eventName, _) =>
@@ -1124,6 +1129,7 @@ class SockudoChannel {
   }
 
   void _unsubscribe() {
+    _object?._disconnect();
     isSubscribed = false;
     client._sendEvent(client._p.event('unsubscribe'), <String, Object?>{
       'channel': name,
@@ -1131,6 +1137,7 @@ class SockudoChannel {
   }
 
   void _disconnect() {
+    _object?._disconnect();
     isSubscribed = false;
     subscriptionPending = false;
     attachSerial = null;

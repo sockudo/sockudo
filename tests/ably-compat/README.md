@@ -125,3 +125,44 @@ The recovery harness captures an Ably SDK recovery key during a streamed AI
 response, publishes additional append mutations while that client is offline,
 then starts a new SDK instance with `recover` and verifies that only the missed
 append fragments are replayed and the final aggregate view is complete.
+
+## Spec-derived LiveObjects tests
+
+The [Ably JavaScript SDK](https://github.com/ably/ably-js) has a TypeScript
+Unified Test Suite (UTS) alongside the JavaScript REST and realtime suites.
+Use a disposable checkout with its submodules initialized. After building
+Sockudo with `ably-compat`, run the following from the Sockudo repository root.
+
+```bash
+ably_js="$PWD/.upstream/ably-js"
+(cd "$ably_js" && npm ci --ignore-scripts && npm run build:node && npm run build:push &&
+  npm run build:liveobjects && npm run build:packages)
+node tests/ably-compat/upstream-sandbox.mjs \
+  --sockudo-bin target/debug/sockudo --config config/config.toml \
+  --ws-package-root "$ably_js" --listen 127.0.0.1:9080 &
+sandbox_pid=$!
+trap 'kill "$sandbox_pid" 2>/dev/null || true' EXIT
+curl --retry 20 --retry-connrefused --retry-delay 1 -fsS http://127.0.0.1:9080/
+export ABLY_LOCAL_SANDBOX_URL=http://127.0.0.1:9080
+repo="$PWD"
+(cd "$ably_js" && node --test "$repo/tests/ably-compat/liveobjects-inband.mjs")
+(cd "$ably_js" && ABLY_TEST_TRANSPORTS=web_socket ./node_modules/.bin/mocha --exit \
+  packages/core-impl/test/{rest,realtime}/liveobjects.test.js)
+bash tests/ably-compat/run-liveobjects-uts.sh "$ably_js"
+
+# The complete Node lane keeps the upstream default transports and discovery.
+(cd "$ably_js" && CI=true ./node_modules/.bin/mocha --exit)
+```
+
+The runner applies a temporary patch to three test helpers. It routes app
+provisioning, SDK connections, the unit tests' real `/time` calls, and fault
+proxy targets to loopback. It runs every `objects/**/*.test.ts` file with the
+upstream protocol variants and restores the helpers on exit. A missing unit,
+integration, or proxy directory or incompatible patch fails the run. The test
+bodies, expected values, and SDK implementation stay unchanged.
+
+The upstream helper can download and checksum its pinned `ably/uts-proxy`
+binary. Its control port defaults to 9100, configurable with
+`PROXY_CONTROL_PORT`. Use an isolated test runner because the stock proxy
+binds its listeners on all interfaces. For local-only listeners, start a
+loopback-bound build of the same proxy version before running the suite.

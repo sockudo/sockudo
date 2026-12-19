@@ -76,6 +76,7 @@ struct HistoryDegradedState {
 
 pub struct ScyllaHistoryStore {
     session: Arc<Session>,
+    live_objects: tokio::sync::OnceCell<live_objects::Statements>,
     config: HistoryConfig,
     tables: HistoryTables,
     metrics: Option<Arc<dyn MetricsInterface + Send + Sync>>,
@@ -134,7 +135,20 @@ impl ScyllaHistoryStore {
         let session = builder.build().await.map_err(|e| {
             Error::Internal(format!("Failed to connect history store to ScyllaDB: {e}"))
         })?;
-        let session = Arc::new(session);
+        Self::with_session(Arc::new(session), db_config, config, metrics, cache_manager).await
+    }
+
+    async fn with_session(
+        session: Arc<Session>,
+        db_config: &ScyllaDbSettings,
+        config: HistoryConfig,
+        metrics: Option<Arc<dyn MetricsInterface + Send + Sync>>,
+        cache_manager: Option<Arc<dyn CacheManager + Send + Sync>>,
+    ) -> Result<Self> {
+        validate_cql_identifier(
+            &config.scylladb.table_prefix,
+            "ScyllaDB history table prefix",
+        )?;
         let keyspace = if db_config.keyspace.trim().is_empty() {
             "sockudo".to_string()
         } else {
@@ -161,6 +175,7 @@ impl ScyllaHistoryStore {
 
         let store = Self {
             session,
+            live_objects: tokio::sync::OnceCell::new(),
             config,
             tables,
             metrics,
@@ -257,16 +272,19 @@ mod schema;
 mod state;
 use state::*;
 
+mod live_objects;
 mod store_impl;
 
 #[cfg(feature = "versioned-messages")]
 mod annotation_store;
+#[cfg(feature = "versioned-messages")]
 mod version_store;
 #[cfg(feature = "versioned-messages")]
 #[allow(unused_imports)]
 pub(super) use annotation_store::create_scylla_annotation_store;
-#[cfg(test)]
+#[cfg(all(test, feature = "versioned-messages"))]
 pub(super) use version_store::ScyllaVersionStore;
+#[cfg(feature = "versioned-messages")]
 pub(super) use version_store::create_scylla_version_store;
 
 #[cfg(test)]

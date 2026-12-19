@@ -531,3 +531,28 @@ Swift packages are distributed by git tag rather than a central package registry
 ## Status
 
 The package covers the core Sockudo feature set used by the official JavaScript client, including encrypted channels and both supported delta algorithms.
+
+## LiveObjects
+
+Use a subscribed, unencrypted Protocol V2 channel on a server with native
+LiveObjects enabled. Direct writes require a private or presence channel,
+client messages enabled, and permission to publish objects. These examples
+initialize a fresh channel. Repeating the setup replaces existing objects.
+
+Set `protocolVersion: 2` on the client. Use the channel from `@SockudoActor`.
+
+```swift
+let root = try await channel.object.get()
+let score = root.get("score")
+let unsubscribe = score.subscribe { print($0.value() as Any) }
+try await root.batch {
+  try $0.set("score", LiveCounter())
+  try $0.set("active", true)
+}
+try await score.increment()
+unsubscribe()
+```
+
+The SDK synchronizes the channel root and follows versioned snapshots.
+Changes between snapshots can be coalesced. Persistence depends on the
+server’s configured object store. The in-memory store loses state on restart.

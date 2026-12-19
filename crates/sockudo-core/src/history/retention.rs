@@ -103,6 +103,12 @@ fn window_retained_floor(retained: &mut HistoryRetentionStats, cutoff_ms: i64) {
 
 #[async_trait]
 impl HistoryStore for RetentionWindowHistoryStore {
+    fn live_object_store(
+        self: Arc<Self>,
+    ) -> Option<Arc<dyn crate::live_object_store::LiveObjectStore>> {
+        self.inner.clone().live_object_store()
+    }
+
     async fn reserve_publish_position(
         &self,
         app_id: &str,

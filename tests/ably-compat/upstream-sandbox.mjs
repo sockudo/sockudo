@@ -185,7 +185,8 @@ function replaceSection(source, startMarker, endMarker, body) {
 }
 
 export function renderConfig(template, port, definition) {
-  let config = template.replace(/^port\s*=\s*\d+\s*$/m, `port = ${port}`);
+  // Match the address probed by allocatePort and keep test apps loopback-only.
+  let config = template.replace(/^host\s*=\s*"[^"]*"\s*$/m, 'host = "127.0.0.1"').replace(/^port\s*=\s*\d+\s*$/m, `port = ${port}`);
   config = replaceSection(
     config,
     '[app_manager.array]',
@@ -538,6 +539,7 @@ if (invokedPath === fileURLToPath(import.meta.url)) {
   const port = Number(listen.slice(separator + 1));
   const sandbox = createSandbox({
     binary: resolve(binary),
+    childPortBase: Number(argument('--child-port-base', 7100)),
     configTemplate: readFileSync(resolve(configPath), 'utf8'),
     logDirectory: resolve(logDirectory),
     WebSocketImplementation,

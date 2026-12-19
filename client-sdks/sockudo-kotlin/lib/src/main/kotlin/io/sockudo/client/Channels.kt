@@ -31,6 +31,9 @@ open class SockudoChannel internal constructor(
     val name: String,
     internal val client: SockudoClient,
 ) {
+    private val objects = lazy { RealtimeObject(this) }
+    val liveObject: RealtimeObject get() = objects.value
+    val `object`: RealtimeObject get() = liveObject
     internal val dispatcher = EventDispatcher { event, _ ->
         SockudoLogger.debug("No callbacks on $name for $event")
     }
@@ -398,6 +401,7 @@ open class SockudoChannel internal constructor(
     }
 
     internal open fun disconnect() {
+        if (objects.isInitialized()) liveObject.disconnect()
         val previous = subscriptionState
         subscriptionState = SubscriptionState.Unsubscribed
         when (previous) {

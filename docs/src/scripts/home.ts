@@ -1,6 +1,7 @@
 import { gsap } from 'gsap';
 import { ScrollTrigger } from 'gsap/ScrollTrigger';
 import { mountHomeControls } from './home/controls';
+import { mountLiveObjects } from './home/live-objects';
 import { mountChatDemo, mountTickers } from './home/demos';
 import { mountCardTilt, mountHeroMotion, mountStarCount, pauseOffscreenCssAnimations } from './home/motion';
 import { mountHomeScenes } from './home/scenes';
@@ -18,6 +19,7 @@ export function initHome() {
   mountHeroMotion(root, signal);
   mountHomeControls(root, signal);
   mountCardTilt(root, signal);
+  mountLiveObjects(root, signal);
   mountChatDemo(root, signal);
   mountTickers(root, signal);
   mountStarCount(root, signal);

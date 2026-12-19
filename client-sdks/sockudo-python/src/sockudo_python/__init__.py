@@ -1,3 +1,4 @@
+from .live_objects import BatchContext, LiveCounter, LiveMap, PathObject, RealtimeObject
 from .client import (
     ChannelAuthorizationData,
     ChannelAuthorizationOptions,
@@ -30,6 +31,11 @@ from .client import (
 )
 
 __all__ = [
+    "BatchContext",
+    "LiveCounter",
+    "LiveMap",
+    "PathObject",
+    "RealtimeObject",
     "ChannelAuthorizationData",
     "ChannelAuthorizationOptions",
     "ChannelDeltaSettings",

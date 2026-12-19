@@ -65,3 +65,14 @@ cargo test --all-features
 ```
 
 This crate is released independently and is excluded from the root Sockudo workspace.
+
+## LiveObjects
+
+Access the [channel object](../sockudo-http-rust/README.md#liveobjects) through
+the injected service's HTTP client. This checkout uses the sibling SDK by path.
+
+```rust
+let object = sockudo.client().object("room")?;
+object.publish(&sonic_rs::json!({"path":"votes","counterCreate":{"count":0}})).await?;
+let root = object.get(Default::default()).await?;
+```

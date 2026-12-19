@@ -33,6 +33,9 @@ from websockets.asyncio.client import connect as ws_connect
 from websockets.exceptions import ConnectionClosed
 
 
+from .live_objects import RealtimeObject
+
+
 class SockudoException(RuntimeError):
     pass
 
@@ -1676,6 +1679,14 @@ class SockudoChannel:
         self.rewind: Optional[SubscriptionRewind] = None
         self.attach_serial: Optional[int] = None
 
+        self._object: RealtimeObject | None = None
+
+    @property
+    def object(self) -> RealtimeObject:
+        if self._object is None:
+            self._object = RealtimeObject(self)
+        return self._object
+
     def bind(
         self, event_name: str, callback: Callable[[Any, Optional[EventMetadata]], None]
     ) -> str:
@@ -1799,12 +1810,16 @@ class SockudoChannel:
             )
 
     async def unsubscribe(self) -> None:
+        if self._object:
+            self._object._disconnect()
         self.is_subscribed = False
         await self.client.send_event(
             self.client.prefix.event("unsubscribe"), {"channel": self.name}, None
         )
 
     def disconnect(self) -> None:
+        if self._object:
+            self._object._disconnect()
         self.is_subscribed = False
         self.subscription_pending = False
         self.attach_serial = None

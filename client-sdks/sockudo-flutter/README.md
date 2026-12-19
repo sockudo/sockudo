@@ -483,3 +483,28 @@ GitHub Actions are managed from the monorepo root:
 The package now covers the core Sockudo client feature set, including pure-Dart VCDIFF decoding and encrypted channel handling, and is suitable for publishing as the official Flutter SDK.
 
 On Dart web, serial values that arrive as JSON numbers may already have been rounded by the JavaScript runtime before Dart sees them. The SDK preserves unsafe serials as strings when decoding raw JSON, MessagePack, protobuf, and proxy responses where the original literal is still available. Prefer string serials in app-level web APIs when values may exceed `2^53 - 1`.
+
+## LiveObjects
+
+Use a subscribed, unencrypted Protocol V2 channel on a server with native
+LiveObjects enabled. Direct writes require a private or presence channel,
+client messages enabled, and permission to publish objects. These examples
+initialize a fresh channel. Repeating the setup replaces existing objects.
+
+Set `protocolVersion: 2` in `SockudoOptions`. Use a path to follow a key.
+
+```dart
+final root = await channel.object.get();
+final score = root.get('score');
+final unsubscribe = score.subscribe((path) => print(path.value()));
+await root.batch((batch) {
+  batch.set('score', const LiveCounter());
+  batch.set('active', true);
+});
+await score.increment();
+unsubscribe();
+```
+
+The SDK synchronizes the channel root and follows versioned snapshots.
+Changes between snapshots can be coalesced. Persistence depends on the
+server’s configured object store. The in-memory store loses state on restart.

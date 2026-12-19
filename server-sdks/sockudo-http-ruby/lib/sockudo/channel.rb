@@ -2,6 +2,7 @@
 
 require 'openssl'
 require 'multi_json'
+require 'sockudo/http_object'
 
 module Sockudo
   # Delegates operations for a specific channel from a client
@@ -19,6 +20,10 @@ module Sockudo
 
       @name = name
       @client = client
+    end
+
+    def object
+      HttpObject.new(@client, name)
     end
 
     # Trigger event asynchronously using EventMachine::HttpRequest

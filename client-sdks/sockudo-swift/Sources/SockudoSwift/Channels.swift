@@ -4,6 +4,13 @@ import Sodium
 @SockudoActor public class Channel: Sendable {
   public let name: String
   unowned let client: SockudoClient
+  private var liveObjects: RealtimeObject?
+  public var object: RealtimeObject {
+    if let liveObjects { return liveObjects }
+    let instance = RealtimeObject(self)
+    liveObjects = instance
+    return instance
+  }
   let dispatcher: EventDispatcher
   var isSubscribed = false
   var subscriptionPending = false
@@ -196,6 +203,7 @@ import Sodium
   }
 
   func unsubscribe() {
+    liveObjects?.disconnect()
     isSubscribed = false
     attachSerial = nil
     _ = try? client.sendEvent(
@@ -203,6 +211,7 @@ import Sodium
   }
 
   func disconnect() {
+    liveObjects?.disconnect()
     isSubscribed = false
     subscriptionPending = false
     attachSerial = nil

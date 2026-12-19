@@ -180,7 +180,7 @@ impl DynamoDbHistoryStore {
         }
     }
 
-    fn item_attr_i64(item: &HashMap<String, AttributeValue>, key: &str) -> Result<i64> {
+    pub(super) fn item_attr_i64(item: &HashMap<String, AttributeValue>, key: &str) -> Result<i64> {
         match item.get(key) {
             Some(AttributeValue::N(value)) => value.parse::<i64>().map_err(|e| {
                 Error::Internal(format!("Invalid DynamoDB numeric attribute {key}: {e}"))

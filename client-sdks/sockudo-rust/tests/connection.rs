@@ -579,3 +579,45 @@ async fn deflate_offer_can_be_disabled() {
     client.connected().await.unwrap();
     assert!(!client.is_compressed());
 }
+
+#[tokio::test]
+async fn live_objects_sync_and_update_by_path() {
+    let mut server = MockServer::start().await;
+    let client = client_for(&server).build().unwrap();
+    let channel = client.subscribe("game");
+    client.connect().unwrap();
+    let mut conn = server.accept().await;
+    conn.establish("1.1");
+    conn.expect_event("sockudo:subscribe").await;
+    conn.subscription_succeeded("game", &json!({}));
+    let graph = channel.object();
+    let sync = tokio::spawn(async move { graph.get().await });
+    let data = data_of(&conn.expect_event("sockudo:object_sync").await);
+    conn.send_event(
+        "sockudo:object_sync",
+        Some("game"),
+        &json!({"requestId":data["requestId"],"serial":0,"value":{"map":{"entries":{}}}}),
+    );
+    let root = sync.await.unwrap().unwrap();
+    let score = root.get("score");
+    let mut updates = score.subscribe();
+    let writer = score.clone();
+    let write = tokio::spawn(async move { writer.increment(4.0).await });
+    let operation = data_of(&conn.expect_event("sockudo:object").await);
+    assert_eq!(operation["operations"][0]["path"], "score");
+    conn.send_event(
+        "sockudo:object_ack",
+        Some("game"),
+        &json!({"serial":1,"requestId":operation["requestId"]}),
+    );
+    let entries = json!({"score":{"data":{"counter":{"data":{"number":4}}}}});
+    conn.send_event(
+        "sockudo:object",
+        Some("game"),
+        &json!({"serial":1,"value":{"map":{"entries":entries}}}),
+    );
+    write.await.unwrap().unwrap();
+    updates.changed().await.unwrap();
+    assert_eq!(score.value(), Some(json!(4)));
+    assert_eq!(root.compact(), Some(json!({"score":4})));
+}

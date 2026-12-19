@@ -3,6 +3,7 @@ mod annotation_store;
 mod history_record;
 mod history_store;
 mod history_store_impl;
+mod live_objects;
 mod schema;
 mod stream_state;
 #[cfg(feature = "versioned-messages")]

@@ -246,6 +246,20 @@ public class SockudoTest {
     }
 
     @Test
+    public void liveObjects() throws Exception {
+        context.checking(new Expectations() {{
+            oneOf(httpClient).execute(with(path("/apps/" + APP_ID + "/channels/room/object")));
+            oneOf(httpClient).execute(with(allOf(path("/apps/" + APP_ID + "/channels/room/object/root"),
+                    queryParam("path", "score"), queryParam("compact", "false"))));
+        }});
+        p.object("room").publish(Map.of("path", "score", "counterCreate", Map.of("count", 1)));
+        p.object("room").get(Map.of("objectId", "root", "path", "score", "compact", "false"));
+        Map<String, String> id = p.object("room").generateObjectId(Map.of("counterCreate", Map.of()));
+        Assertions.assertEquals("{}", id.get("initialValue"));
+        Assertions.assertTrue(id.get("objectId").startsWith("counter:"));
+    }
+
+    @Test
     public void getChannelHistory() throws Exception {
         context.checking(new Expectations() {{
             oneOf(httpClient).execute(with(path("/apps/" + APP_ID + "/channels/history-room/history")));

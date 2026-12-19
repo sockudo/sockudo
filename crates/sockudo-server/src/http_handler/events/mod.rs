@@ -99,7 +99,7 @@ pub(super) fn idempotency_ttl(app: &App, handler: &ConnectionHandler) -> u64 {
 /// delivered to nobody, so it is refused with 503 `draining`; `Retry-After` is the configured
 /// grace period. The running adapter is checked, not the configured driver, because a failed
 /// horizontal adapter falls back to the local one.
-fn reject_publish_while_draining(handler: &ConnectionHandler) -> Result<(), AppError> {
+pub(super) fn reject_publish_while_draining(handler: &ConnectionHandler) -> Result<(), AppError> {
     let options = handler.server_options();
     if handler.is_accepting()
         || options.server_role.is_api()
