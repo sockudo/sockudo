@@ -505,6 +505,7 @@ data class SockudoOptions(
     val httpPort: Int = 80,
     val httpsPort: Int = 443,
     val httpPath: String = "/sockudo",
+    /** Protocol V1-only timeout waiting for `pusher:pong` after sending `pusher:ping`. */
     val pongTimeout: Duration = 30.seconds,
     val unavailableTimeout: Duration = 10.seconds,
     val enableStats: Boolean = false,
