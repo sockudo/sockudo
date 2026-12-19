@@ -2189,22 +2189,24 @@ private suspend fun SockudoClient.performVersionedMessagesRequest(
 ): Map<String, Any?> =
     withTimeout(timeout) {
         val request =
-            Request.Builder()
-                .url(endpoint)
-                .post(
-                    JsonSupport.encode(
-                        mapOf(
-                            "channel" to channelName,
-                            "params" to params,
-                            "action" to action,
-                        ),
-                    ).toRequestBody("application/json".toMediaType()),
-                )
-                .apply {
-                    headers.forEach { (name, value) -> addHeader(name, value) }
-                    addHeader("Content-Type", "application/json")
-                }
-                .build()
+            withContext(Dispatchers.IO) {
+                Request.Builder()
+                    .url(endpoint)
+                    .post(
+                        JsonSupport.encode(
+                            mapOf(
+                                "channel" to channelName,
+                                "params" to params,
+                                "action" to action,
+                            ),
+                        ).toRequestBody("application/json".toMediaType()),
+                    )
+                    .apply {
+                        headers.forEach { (name, value) -> addHeader(name, value) }
+                        addHeader("Content-Type", "application/json")
+                    }
+                    .build()
+            }
 
         // When using the SDK's default client, let the explicit withTimeout(timeout) govern
         // the versioned-message deadline (preserving Duration.INFINITE, long timeouts, and
@@ -2229,10 +2231,12 @@ private suspend fun SockudoClient.performVersionedMessagesRequest(
             )
         }
         val decoded =
-            JsonSupport.fromJsonElement(JsonSupport.decode(response.body)) as? Map<String, Any?>
-                ?: throw SockudoException.InvalidOptions(
-                    "Versioned message $action endpoint returned invalid JSON",
-                )
+            withContext(Dispatchers.IO) {
+                JsonSupport.fromJsonElement(JsonSupport.decode(response.body)) as? Map<String, Any?>
+                    ?: throw SockudoException.InvalidOptions(
+                        "Versioned message $action endpoint returned invalid JSON",
+                    )
+            }
         ensureActive()
         decoded
     }

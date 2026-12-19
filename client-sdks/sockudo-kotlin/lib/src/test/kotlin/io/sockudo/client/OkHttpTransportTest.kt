@@ -409,6 +409,51 @@ class OkHttpTransportTest {
     // -------------------------------------------------------------------------
 
     @Test
+    fun `versioned message JSON encoding runs off caller thread`() {
+        runBlocking {
+            val callerThread = Thread.currentThread()
+            val encodingThread = CompletableDeferred<Thread>()
+            val payload =
+                object {
+                    override fun toString(): String {
+                        encodingThread.complete(Thread.currentThread())
+                        return "payload"
+                    }
+                }
+            val server = MockWebServer()
+            server.enqueue(
+                MockResponse()
+                    .setResponseCode(200)
+                    .setBody(
+                        """{"ack":{"message_serial":"msg-1","version_serial":"v-1","history_serial":1,"delivery_serial":1,"event":"chat"}}""",
+                    ),
+            )
+            server.start()
+            val client =
+                SockudoClient(
+                    "app-key",
+                    SockudoOptions(
+                        cluster = "local",
+                        forceTls = false,
+                        enabledTransports = listOf(SockudoTransport.ws),
+                        wsHost = "127.0.0.1",
+                        wsPort = 6001,
+                        versionedMessages = VersionedMessagesOptions(endpoint = server.url("/versioned").toString()),
+                    ),
+                )
+            try {
+                val ack = client.subscribe("chat").createMessage("chat", payload)
+                assertEquals("msg-1", ack.messageSerial)
+                val thread = withTimeout(2_000) { encodingThread.await() }
+                assertTrue(thread !== callerThread, "JSON encoding must not run on caller thread ${callerThread.name}")
+            } finally {
+                client.close()
+                server.shutdown()
+            }
+        }
+    }
+
+    @Test
     fun `versioned message timeout preserves INFINITE, ZERO, negative, oversized, and TimeoutCancellationException`(): Unit =
         runBlocking {
             val infiniteGate = CountDownLatch(1)
