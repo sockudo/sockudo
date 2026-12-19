@@ -707,8 +707,36 @@ impl AblySubscriberKnowledge {
     }
 }
 
+// Keep the two wire modes inline. Subscriber records are scanned on every publish.
+#[derive(Clone, Copy)]
+enum InbandMode {
+    Objects,
+    Notification,
+}
+
+impl InbandMode {
+    fn parse(value: &str) -> Option<Self> {
+        match value {
+            "objects" => Some(Self::Objects),
+            "notification" => Some(Self::Notification),
+            _ => None,
+        }
+    }
+
+    fn from_params(params: &HashMap<String, String>) -> Option<Self> {
+        params.get("objects").and_then(|value| Self::parse(value))
+    }
+
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Objects => "objects",
+            Self::Notification => "notification",
+        }
+    }
+}
+
 struct AblySubscriber {
-    inband_mode: Option<String>,
+    inband_mode: Option<InbandMode>,
     known_messages: AblySubscriberKnowledge,
     connection_id: Arc<str>,
     sender: AblySender,
@@ -718,7 +746,7 @@ struct AblySubscriber {
     #[cfg(feature = "delta")]
     delta: Option<AblyDeltaState>,
     attach_gate: Option<AblyAttachGate>,
-    direct_recovery_gate: AblyAttachGate,
+    direct_recovery_gate: Option<Box<AblyAttachGate>>,
     recoverable: bool,
     recovery_tail_start: u64,
 }
@@ -1020,7 +1048,7 @@ impl AblyAttachOptions {
                 }
                 continue;
             }
-            if (key == "objects" && matches!(value.as_str(), "objects" | "notification"))
+            if (key == "objects" && InbandMode::parse(&value).is_some())
                 || matches!(key.as_str(), "echo" | "modes" | "rewind" | "rewindCount")
             {
                 recognized.insert(key, value);
@@ -1594,7 +1622,7 @@ impl AblyCompatRuntime {
                 #[cfg(feature = "delta")]
                 delta: None,
                 attach_gate: None,
-                direct_recovery_gate: AblyAttachGate::default(),
+                direct_recovery_gate: None,
                 recoverable: false,
                 recovery_tail_start,
             },
@@ -3005,7 +3033,7 @@ impl AblyCompatHub {
             state.subscribers.insert(
                 subscriber_key(attachment.session_id, channel.requested()),
                 AblySubscriber {
-                    inband_mode: attachment.params.get("objects").cloned(),
+                    inband_mode: InbandMode::from_params(&attachment.params),
                     known_messages: AblySubscriberKnowledge::new(
                         known_since,
                         attachment.filter.is_some(),
@@ -3018,7 +3046,7 @@ impl AblyCompatHub {
                     #[cfg(feature = "delta")]
                     delta: ably_delta_state(&attachment.params),
                     attach_gate: Some(AblyAttachGate::default()),
-                    direct_recovery_gate: AblyAttachGate::default(),
+                    direct_recovery_gate: None,
                     recoverable: false,
                     recovery_tail_start,
                 },
@@ -3155,7 +3183,7 @@ impl AblyCompatHub {
             .subscribers
             .entry(subscriber_key(attachment.session_id, channel.requested()))
             .or_insert_with(|| AblySubscriber {
-                inband_mode: None,
+                inband_mode: InbandMode::from_params(&attachment.params),
                 known_messages: AblySubscriberKnowledge::new(
                     known_since,
                     attachment.filter.is_some(),
@@ -3168,7 +3196,7 @@ impl AblyCompatHub {
                 #[cfg(feature = "delta")]
                 delta: ably_delta_state(&attachment.params),
                 attach_gate: Some(AblyAttachGate::default()),
-                direct_recovery_gate: AblyAttachGate::default(),
+                direct_recovery_gate: None,
                 recoverable: false,
                 recovery_tail_start,
             });
@@ -3292,8 +3320,7 @@ impl AblyCompatHub {
                         channel: channel.clone(),
                         params: subscriber
                             .inband_mode
-                            .clone()
-                            .map(|mode| ("objects".to_owned(), mode))
+                            .map(|mode| ("objects".to_owned(), mode.as_str().to_owned()))
                             .into_iter()
                             .collect(),
                         requested_mode_flags: subscriber.mode_flags,
@@ -3363,10 +3390,7 @@ impl AblyCompatHub {
                 let Some(subscriber) = state.subscribers.get_mut(&key) else {
                     continue;
                 };
-                let direct_recovery = std::mem::take(&mut subscriber.direct_recovery_gate);
-                let direct_recovery = (!direct_recovery.messages.is_empty()
-                    || direct_recovery.overflowed)
-                    .then_some(direct_recovery);
+                let direct_recovery = subscriber.direct_recovery_gate.take();
                 subscriber.recoverable = true;
                 (
                     subscriber.recovery_tail_start,
@@ -3383,7 +3407,7 @@ impl AblyCompatHub {
             let (start, connection_id, echo, mode_flags, shared_recovery, direct_recovery) =
                 recovery;
             let gate = if let Some(gate) = direct_recovery {
-                gate
+                *gate
             } else if shared_recovery {
                 state.recovery_tail.gate_for_subscriber(
                     start,
@@ -3457,6 +3481,8 @@ impl AblyCompatHub {
         let mut delivered_messages = 0u64;
         let mut delivered_bytes = 0u64;
         let state = self.channel_state(app_id, channel);
+        let mut json = Vec::new();
+        let mut msgpack = Vec::new();
         let mut subscribers = {
             let mut state = lock_channel_state(&state);
             if let Some(position) = message
@@ -3486,23 +3512,10 @@ impl AblyCompatHub {
                 ACTION_ANNOTATION => Some(ABLY_MODE_ANNOTATION_SUBSCRIBE),
                 _ => None,
             };
-            let message_bytes = state
-                .subscribers
-                .values()
-                .any(|subscriber| subscriber.attach_gate.is_some())
-                .then(|| {
-                    [&message]
-                        .into_iter()
-                        .chain(aggregate.as_ref())
-                        .map(|projection| {
-                            sonic_rs::to_vec(projection)
-                                .map(|bytes| bytes.len())
-                                .unwrap_or(ABLY_ATTACH_GATE_MAX_BYTES.saturating_add(1))
-                        })
-                        .max()
-                        .unwrap_or_default()
-                });
+            // Only size a frame if an attaching subscriber actually needs to buffer it.
+            let mut gate_bytes = None;
             let mut ready = Vec::new();
+            let multiple = state.subscribers.len() > 1;
             let shared_sequence = aggregate.as_ref().and_then(|_| {
                 message
                     .messages
@@ -3545,7 +3558,18 @@ impl AblyCompatHub {
                     .known_messages
                     .observe(selected, subscriber.filter.as_deref());
                 if let Some(gate) = subscriber.attach_gate.as_mut() {
-                    let message_bytes = message_bytes.unwrap_or_default();
+                    let message_bytes = *gate_bytes.get_or_insert_with(|| {
+                        [&message]
+                            .into_iter()
+                            .chain(aggregate.as_ref())
+                            .map(|projection| {
+                                sonic_rs::to_vec(projection)
+                                    .map(|bytes| bytes.len())
+                                    .unwrap_or(ABLY_ATTACH_GATE_MAX_BYTES.saturating_add(1))
+                            })
+                            .max()
+                            .unwrap_or_default()
+                    });
                     if gate.overflowed
                         || gate.messages.len() >= ABLY_ATTACH_GATE_MAX_MESSAGES
                         || gate.bytes.saturating_add(message_bytes) > ABLY_ATTACH_GATE_MAX_BYTES
@@ -3558,20 +3582,29 @@ impl AblyCompatHub {
                         gate.messages.push(selected.clone());
                     }
                 } else {
-                    let shared_recovery = !append_aggregate
-                        && subscriber.direct_recovery_gate.messages.is_empty()
-                        && !subscriber.direct_recovery_gate.overflowed
+                    let base = !append_aggregate
                         && subscriber_uses_shared_recovery(key, subscriber, channel);
-                    let mut snapshot = subscriber.delivery_snapshot(shared_recovery);
+                    let mut snapshot = subscriber
+                        .delivery_snapshot(base && subscriber.direct_recovery_gate.is_none());
                     snapshot.append_aggregate = append_aggregate;
-                    ready.push((key.clone(), snapshot));
+                    // Group ordinary deliveries during the registry scan. Only derived,
+                    // delta and aggregate projections need a keyed lookup afterwards.
+                    let recipients = if multiple && base {
+                        match subscriber.sender.format() {
+                            AblyFormat::Json => &mut json,
+                            AblyFormat::MsgPack => &mut msgpack,
+                        }
+                    } else {
+                        &mut ready
+                    };
+                    recipients.push((key.clone(), snapshot));
                 }
             }
             known_messages.observe(&message, None);
             ready
         };
 
-        if aggregate.is_none() && subscribers.len() == 1 {
+        if aggregate.is_none() && json.is_empty() && msgpack.is_empty() && subscribers.len() == 1 {
             let (subscriber_key, subscriber) = &subscribers[0];
             let plain_single_subscriber = subscriber_key.requested_channel.as_ref() == channel
                 && subscriber.filter.is_none()
@@ -3739,6 +3772,14 @@ impl AblyCompatHub {
             (AblyFormat, Arc<str>, bool),
             Vec<(AblySubscriberKey, AblyDeliverySubscriber)>,
         >::new();
+        for (format, recipients) in [(AblyFormat::Json, json), (AblyFormat::MsgPack, msgpack)] {
+            if let Some((key, _)) = recipients.first() {
+                grouped.insert(
+                    (format, Arc::clone(&key.requested_channel), false),
+                    recipients,
+                );
+            }
+        }
         for (key, subscriber) in subscribers {
             grouped
                 .entry((
@@ -3864,11 +3905,12 @@ impl AblyCompatHub {
                     && let Some(subscriber) = state.subscribers.get_mut(&key)
                     && !subscriber.recoverable
                 {
-                    push_bounded_recovery_message_with_size(
-                        &mut subscriber.direct_recovery_gate,
-                        delivered,
-                        recovery_bytes,
-                    );
+                    let gate = subscriber.direct_recovery_gate.get_or_insert_default();
+                    push_bounded_recovery_message_with_size(gate, delivered, recovery_bytes);
+                    // An ephemeral-only projection must not displace the shared tail.
+                    if gate.messages.is_empty() && !gate.overflowed {
+                        subscriber.direct_recovery_gate = None;
+                    }
                     continue;
                 }
                 if let Some(gate) = state.recovery_gates.get_mut(&key) {
@@ -3903,7 +3945,7 @@ impl AblyCompatHub {
             .subscribers
             .entry(subscriber_key(attachment.session_id, channel.requested()))
             .or_insert_with(|| AblySubscriber {
-                inband_mode: None,
+                inband_mode: InbandMode::from_params(&attachment.params),
                 known_messages: AblySubscriberKnowledge::new(
                     known_since,
                     attachment.filter.is_some(),
@@ -3916,7 +3958,7 @@ impl AblyCompatHub {
                 #[cfg(feature = "delta")]
                 delta: ably_delta_state(&attachment.params),
                 attach_gate: Some(AblyAttachGate::default()),
-                direct_recovery_gate: AblyAttachGate::default(),
+                direct_recovery_gate: None,
                 recoverable: false,
                 recovery_tail_start,
             });
@@ -4028,7 +4070,7 @@ impl AblyCompatHub {
         state.subscribers.insert(
             subscriber_key(attachment.session_id, channel.requested()),
             AblySubscriber {
-                inband_mode: None,
+                inband_mode: InbandMode::from_params(&attachment.params),
                 known_messages: AblySubscriberKnowledge::new(
                     known_since,
                     attachment.filter.is_some(),
@@ -4041,7 +4083,7 @@ impl AblyCompatHub {
                 #[cfg(feature = "delta")]
                 delta: ably_delta_state(&attachment.params),
                 attach_gate: None,
-                direct_recovery_gate: AblyAttachGate::default(),
+                direct_recovery_gate: None,
                 recoverable: false,
                 recovery_tail_start,
             },

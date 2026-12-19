@@ -2393,6 +2393,46 @@ async fn attach_gate_delivers_only_messages_after_captured_high_water() {
     );
 }
 
+#[test]
+fn resuming_restores_the_inband_mode_for_each_channel() {
+    let hub = AblyCompatHub::default();
+    let (sender, _receiver) = AblyOutbound::channel(
+        AblyFormat::Json,
+        OutboundLimits::default(),
+        Arc::clone(&hub.metrics),
+    );
+    for mode in ["objects", "notification", "unknown"] {
+        let channel = AblyChannelName::parse(mode.to_owned()).unwrap();
+        let options = AblyAttachOptions::from_wire(
+            None,
+            Some(HashMap::from([("objects".to_owned(), mode.to_owned())])),
+        );
+        hub.attach_clean(
+            "app",
+            &channel,
+            AblyAttachment {
+                connection_id: "connection",
+                session_id: "old",
+                sender: Arc::clone(&sender),
+                filter: None,
+                params: options.params,
+                mode_flags: options.mode_flags,
+                echo: true,
+                presence: Vec::new(),
+            },
+            None,
+            Vec::new(),
+            false,
+        );
+    }
+
+    let resumed = hub.resume_live_subscribers("app", "connection", "new", &sender);
+    for mode in ["objects", "notification"] {
+        assert_eq!(resumed[mode].params["objects"], mode);
+    }
+    assert!(resumed["unknown"].params.is_empty());
+}
+
 #[tokio::test]
 async fn resumed_subscriber_replays_the_bounded_delivery_window_in_order() {
     let hub = AblyCompatHub::default();
