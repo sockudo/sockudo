@@ -117,8 +117,8 @@ const client = new Sockudo("app-key", {
   cluster: "local",
   protocolVersion: 2,
   token: initialToken,
-  authCallback: async ({ socketId, reason }) => {
-    return fetchCapabilityToken({ socketId, reason });
+  authCallback: async ({ socketId, reason, signal }) => {
+    return fetchCapabilityToken({ socketId, reason, signal });
   },
 });
 ```
@@ -128,6 +128,9 @@ tokens are fetched again before reconnects and refreshed in place with
 `sockudo:auth` at 80% of a JWT's `iat`–`exp` lifetime. `authUrl` receives a
 JSON `POST` containing `{ socket_id, reason }` and must return either a token
 string as JSON or an object containing `token` and optional expiry fields.
+The auth request also contains an optional `signal`; pass it to your provider's
+fetch or other abortable operation. In-flight `authUrl` fetches are aborted
+when the attempt is invalidated.
 
 Code `40142` refreshes only when a provider is configured; static tokens are
 never resent in a refresh loop. Code `40160` emits `TokenRevokedError` and is
@@ -151,12 +154,23 @@ immediately, so a node's whole population returns at once. Set
 `retryJitterMs` to wait a random 0 to `retryJitterMs` milliseconds before
 those retries. It defaults to `0`. TLS-upgrade retries stay immediate.
 
-While the server is unreachable, one attempt keeps retrying until it connects:
-a connection that fails quickly (for example a refused TCP connection) is
-retried after a jittered backoff of 0.5-1 s, growing to 2.5-5 s, and an
-attempt that hangs is abandoned after 15 s, doubling to 60 s if hangs repeat.
-`maxReconnectAttempts` counts reconnects after a connection closes or stops
-responding, not these retries.
+Each connection attempt is bounded by one `unavailableTimeout` watchdog
+(default 10 s; must be a positive finite number in milliseconds, including
+values above 60 s) covering `authCallback`/`authUrl` token preparation,
+WebSocket upgrade, and handshake completion. Expiry aborts the current token
+request's `AbortSignal` and any in-flight `authUrl` fetch. Providers that ignore
+the signal cannot be forcibly stopped, but their late resolution or rejection
+is ignored via request identity and cannot commit stale tokens or stall
+reconnects. When the watchdog expires, the client tears down the attempt, emits
+`unavailable`, and schedules one bounded reconnect retry (respecting
+`maxReconnectAttempts`).
+
+Within an attempt, the default strategy does not run a separate competing
+hung-attempt timeout or doubling ladder; `ConnectionManager`'s
+`unavailableTimeout` watchdog is the sole owner of hung-attempt expiry. Fast
+failures (for example a refused TCP connection) still retry internally via
+`SequentialStrategy` with jittered backoff (0.5-1 s, growing to 2.5-5 s) until
+a socket connects or the attempt's `unavailableTimeout` expires.
 
 ```ts
 const client = new Sockudo("app-key", {
@@ -172,8 +186,20 @@ client.connection.bind("reconnecting", () => {
 });
 ```
 
-The attempt counter resets after a successful connection and on explicit
-`connect()` or `disconnect()` calls.
+The attempt counter resets after a successful connection, on explicit
+`connect()` or `disconnect()` calls, and when the network comes back `online`.
+When `online` fires, pending backoff timers are cancelled to retry immediately
+and `disconnected` states caused by exhausting a non-zero `maxReconnectAttempts`
+resume without interrupting an active in-flight attempt. Setting
+`maxReconnectAttempts: 0` disables automatic reconnects including `online`
+resume, and explicit `disconnect()` calls, server-refused disconnects,
+`initialized`, and `failed` states never auto-resume on `online`.
+
+If token preparation (`authCallback` / `authUrl`) fails on the initial
+connection attempt, the client emits `error` and transitions to `failed`. If it
+fails during a reconnect attempt, the client emits `error` and retries with
+normal bounded backoff until `maxReconnectAttempts` is exhausted (transitioning
+to `disconnected`) rather than immediately failing.
 
 ## Features
 

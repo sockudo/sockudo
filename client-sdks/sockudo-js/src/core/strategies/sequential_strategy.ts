@@ -133,16 +133,21 @@ export default class SequentialStrategy implements Strategy {
     }
 
     runner = strategy.connect(minPriority, function (error, handshake) {
-      if (error && timer && timer.isRunning() && !options.failFast) {
-        if (options.retryDelay > 0) {
+      if (error && !options.failFast) {
+        if (options.retryDelay > 0 && (!timer || timer.isRunning())) {
           // retry after a short backoff instead of waiting out the timeout
-          timer.ensureAborted();
+          if (timer) {
+            timer.ensureAborted();
+          }
           timer = new Timer(options.retryDelay, function () {
             callback(error, undefined, true);
           });
+          return;
         }
-        // otherwise advance to the next strategy after the timeout
-        return;
+        if (timer && timer.isRunning()) {
+          // otherwise advance to the next strategy after the timeout
+          return;
+        }
       }
       if (timer) {
         timer.ensureAborted();

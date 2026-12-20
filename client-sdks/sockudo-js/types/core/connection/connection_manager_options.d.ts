@@ -12,5 +12,6 @@ interface ConnectionManagerOptions {
     reconnectJitter: number;
     retryJitterMs?: number;
     beforeConnect?: (reason: 'initial' | 'reconnect') => void | Promise<void>;
+    onBeforeConnectAborted?: () => void;
 }
 export default ConnectionManagerOptions;

@@ -8,6 +8,7 @@ export type AuthTokenReason = 'initial' | 'reconnect' | 'refresh' | 'expired';
 export interface AuthTokenRequest {
     socketId?: string;
     reason: AuthTokenReason;
+    readonly signal?: AbortSignal;
 }
 export interface AuthTokenData {
     token: string;

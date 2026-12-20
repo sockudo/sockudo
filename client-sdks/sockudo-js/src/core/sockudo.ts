@@ -52,6 +52,11 @@ import {
   TokenRevokedError,
 } from "./token_auth";
 
+interface CapabilityTokenRequest {
+  readonly controller?: AbortController;
+  readonly promise: Promise<void>;
+}
+
 // Re-export filter types and utilities for easy access
 export { Filter, validateFilter, FilterExamples };
 export type { FilterNode };
@@ -119,7 +124,8 @@ export default class Sockudo {
   private connectionRecoveryEnabled: boolean = false;
   private readonly authOptions: Pick<Options, "authCallback" | "authUrl" | "token">;
   private normalizedAuthToken?: NormalizedAuthToken;
-  private authTokenRequest?: Promise<void>;
+  private authTokenRequest?: CapabilityTokenRequest;
+  private authTokenRequestGeneration = 0;
   private authRefreshTimer?: OneOffTimer;
   private initialAuthTokenUsed = false;
   /** The protocol version this client negotiates: 2 for Sockudo-native, 7 for Pusher-compatible. */
@@ -178,6 +184,10 @@ export default class Sockudo {
       beforeConnect:
         options.authCallback || options.authUrl
           ? (reason) => this.prepareCapabilityToken(reason)
+          : undefined,
+      onBeforeConnectAborted:
+        options.authCallback || options.authUrl
+          ? () => this.invalidateCapabilityTokenRequest()
           : undefined,
     });
 
@@ -433,8 +443,8 @@ export default class Sockudo {
   }
 
   disconnect() {
+    this.invalidateCapabilityTokenRequest();
     this.connection.disconnect();
-    this.abortAuthRefreshTimer();
 
     if (this.timelineSenderTimer) {
       this.timelineSenderTimer.ensureAborted();
@@ -456,6 +466,14 @@ export default class Sockudo {
     await this.refreshCapabilityToken(reason, false);
   }
 
+  private invalidateCapabilityTokenRequest(): void {
+    this.authTokenRequestGeneration += 1;
+    const request = this.authTokenRequest;
+    this.authTokenRequest = undefined;
+    request?.controller?.abort();
+    this.abortAuthRefreshTimer();
+  }
+
   private refreshCapabilityToken(
     reason: "initial" | "reconnect" | "refresh" | "expired",
     sendRefreshFrame = true,
@@ -464,29 +482,61 @@ export default class Sockudo {
       return Promise.reject(new TokenAuthError("No capability-token provider is configured"));
     }
     if (this.authTokenRequest) {
-      return this.authTokenRequest;
+      return this.authTokenRequest.promise;
     }
 
-    const request = requestAuthToken(this.authOptions, {
+    const generation = this.authTokenRequestGeneration;
+    const controller = typeof AbortController !== "undefined" ? new AbortController() : undefined;
+    const rawRequest = requestAuthToken(this.authOptions, {
       socketId: this.connection?.socket_id,
       reason,
-    }).then((token) => {
-      this.normalizedAuthToken = token;
-      this.config.authToken = token.token;
-      if (sendRefreshFrame && this.connection.state === "connected") {
-        const sent = this.send_event(prefixedEvent("auth"), { token: token.token });
-        if (!sent) {
-          throw new TokenAuthError("Unable to send the capability-token refresh frame");
-        }
-      }
-      this.scheduleCapabilityTokenRefresh();
+      signal: controller?.signal,
     });
+    if (generation !== this.authTokenRequestGeneration) {
+      controller?.abort();
+      void rawRequest.then(
+        () => {},
+        () => {},
+      );
+      return Promise.resolve();
+    }
+
+    const request: CapabilityTokenRequest = {
+      controller,
+      promise: rawRequest
+        .then((token) => {
+          if (!this.isCurrentCapabilityTokenRequest(request)) {
+            return;
+          }
+          this.normalizedAuthToken = token;
+          this.config.authToken = token.token;
+          if (sendRefreshFrame && this.connection.state === "connected") {
+            const sent = this.send_event(prefixedEvent("auth"), { token: token.token });
+            if (!sent) {
+              throw new TokenAuthError("Unable to send the capability-token refresh frame");
+            }
+          }
+          if (this.isCurrentCapabilityTokenRequest(request)) {
+            this.scheduleCapabilityTokenRefresh();
+          }
+        })
+        .catch((error) => {
+          if (this.isCurrentCapabilityTokenRequest(request)) {
+            throw error;
+          }
+        })
+        .finally(() => {
+          if (this.authTokenRequest === request) {
+            this.authTokenRequest = undefined;
+          }
+        }),
+    };
     this.authTokenRequest = request;
-    return request.finally(() => {
-      if (this.authTokenRequest === request) {
-        this.authTokenRequest = undefined;
-      }
-    });
+    return request.promise;
+  }
+
+  private isCurrentCapabilityTokenRequest(request: CapabilityTokenRequest): boolean {
+    return this.authTokenRequest === request;
   }
 
   private scheduleCapabilityTokenRefresh(): void {

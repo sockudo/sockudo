@@ -45,6 +45,7 @@ export async function requestAuthToken(
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ socket_id: request.socketId, reason: request.reason }),
+      signal: request.signal,
     });
     if (!response.ok) {
       throw new TokenAuthError(`Capability-token request failed with status ${response.status}`);

@@ -65,7 +65,7 @@ export function getConfig(opts: Options, sockudo): Config {
     httpsPort: opts.httpsPort || Defaults.httpsPort,
     pongTimeout: opts.pongTimeout || Defaults.pongTimeout,
     statsHost: opts.statsHost || Defaults.stats_host,
-    unavailableTimeout: opts.unavailableTimeout || Defaults.unavailableTimeout,
+    unavailableTimeout: resolveUnavailableTimeout(opts.unavailableTimeout),
     maxReconnectAttempts:
       opts.maxReconnectAttempts === undefined
         ? Defaults.maxReconnectAttempts
@@ -105,6 +105,16 @@ export function getConfig(opts: Options, sockudo): Config {
   }
 
   return config;
+}
+
+function resolveUnavailableTimeout(timeout: unknown): number {
+  if (timeout === undefined) {
+    return Defaults.unavailableTimeout;
+  }
+  if (typeof timeout !== "number" || !Number.isFinite(timeout) || timeout <= 0) {
+    throw new RangeError("unavailableTimeout must be a positive finite number");
+  }
+  return timeout;
 }
 
 function clampJitter(jitter: number): number {

@@ -27,6 +27,7 @@ export type AuthTokenReason = "initial" | "reconnect" | "refresh" | "expired";
 export interface AuthTokenRequest {
   socketId?: string;
   reason: AuthTokenReason;
+  readonly signal?: AbortSignal;
 }
 
 export interface AuthTokenData {
@@ -138,6 +139,14 @@ export function validateOptions(options) {
   }
   if (options.authCallback != null && typeof options.authCallback !== "function") {
     throw "authCallback must be a function";
+  }
+  if (
+    options.unavailableTimeout !== undefined &&
+    (typeof options.unavailableTimeout !== "number" ||
+      !Number.isFinite(options.unavailableTimeout) ||
+      options.unavailableTimeout <= 0)
+  ) {
+    throw new RangeError("unavailableTimeout must be a positive finite number");
   }
   if ("disableStats" in options) {
     Logger.warn("The disableStats option is deprecated in favor of enableStats");
