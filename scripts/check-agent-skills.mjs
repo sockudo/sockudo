@@ -122,28 +122,49 @@ function restorePinned(pinned) {
 }
 
 // Claude Code does not read .agents/skills, so the links are part of the install.
-function checkAgentLinks(lock) {
-  if (!fs.existsSync(AGENT_LINK_DIR)) return;
+// Pinned skills need an exact link; legacy entries may opt out by being unpinned.
+export function checkAgentLinks(
+  lock,
+  { skillsDir = SKILLS_DIR, linkDir = AGENT_LINK_DIR } = {},
+) {
+  const problems = [];
+  const fail = (message) => problems.push(message);
+  const linked = new Set(
+    fs.existsSync(linkDir) ? fs.readdirSync(linkDir) : [],
+  );
 
-  for (const entry of fs.readdirSync(AGENT_LINK_DIR)) {
-    const full = path.join(AGENT_LINK_DIR, entry);
-    if (!fs.lstatSync(full).isSymbolicLink()) continue;
+  for (const [name, entry] of Object.entries(lock.skills)) {
+    if (!entry.commit) continue;
+    const full = path.join(linkDir, name);
+    if (!linked.has(name)) {
+      fail(`.claude/skills/${name}: missing link for pinned skill`);
+      continue;
+    }
+    if (!fs.lstatSync(full).isSymbolicLink()) {
+      fail(`.claude/skills/${name}: expected a symbolic link`);
+      continue;
+    }
 
-    const target = path.resolve(AGENT_LINK_DIR, fs.readlinkSync(full));
-    if (!target.startsWith(`${SKILLS_DIR}${path.sep}`)) {
-      fail(`.claude/skills/${entry}: points outside .agents/skills`);
+    const target = path.resolve(linkDir, fs.readlinkSync(full));
+    const expected = path.join(skillsDir, name);
+    if (target !== expected) {
+      fail(`.claude/skills/${name}: expected link to .agents/skills/${name}`);
     } else if (!fs.existsSync(path.join(target, "SKILL.md"))) {
-      fail(`.claude/skills/${entry}: link does not resolve to a SKILL.md`);
-    } else if (!(entry in lock.skills)) {
-      fail(`.claude/skills/${entry}: links a skill that is not in skills-lock.json`);
+      fail(`.claude/skills/${name}: link does not resolve to a SKILL.md`);
     }
   }
+
+  for (const name of linked) {
+    if (name in lock.skills) continue;
+    fail(`.claude/skills/${name}: links a skill that is not in skills-lock.json`);
+  }
+  return problems;
 }
 
 function main() {
   const lock = readLock();
   checkSets(lock);
-  checkAgentLinks(lock);
+  for (const problem of checkAgentLinks(lock)) fail(problem);
 
   const pinned = Object.fromEntries(
     Object.entries(lock.skills).filter(([, entry]) => entry.commit),
@@ -184,4 +205,6 @@ function main() {
   console.log(`ok: ${verified} pinned skill(s) match skills-lock.json, ${unpinned.length} skipped`);
 }
 
-main();
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  main();
+}

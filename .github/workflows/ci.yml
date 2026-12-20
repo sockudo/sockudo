@@ -145,6 +145,9 @@ jobs:
         with:
           node-version: "22"
 
+      - name: Test agent skill verification
+        run: node --test scripts/check-agent-skills.test.mjs
+
       - name: Verify vendored skills match skills-lock.json
         run: node scripts/check-agent-skills.mjs
 
