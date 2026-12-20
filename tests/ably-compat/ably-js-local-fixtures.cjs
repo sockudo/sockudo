@@ -52,13 +52,41 @@ define(['globals', 'test/common/modules/client_module'], function (globals, clie
     }
   });
 
+  // The connectivity suite also constructs a standalone HTTP requester.
+  // Route probes at dispatch so the SDK still parses the original scheme
+  // and query, sends a real request and interprets the response itself.
+  let restoreProbe;
   beforeEach(function () {
     // The initialization suite inspects all transports compiled into Node.
     // Keep ABLY_TEST_TRANSPORTS active for transport-specific integration tests.
-    if (this.currentTest.titlePath()[0] === 'realtime/init') globals.testTransports = null;
+    const test = this.currentTest;
+    const suite = test.titlePath()[0];
+    if (suite === 'realtime/init') globals.testTransports = null;
+    if (suite !== 'realtime/connectivity') return;
+
+    const { _HttpRequester: HttpRequester } = clients.Ably.DefaultPubSubRealtimeClient;
+    const platformHttp = Object.getPrototypeOf(new HttpRequester().platformHttp);
+    const doUri = platformHttp.doUri;
+    restoreProbe = () => {
+      platformHttp.doUri = doUri;
+    };
+    platformHttp.doUri = function (method, uri, ...args) {
+      if (uri === 'https://echo.ably.io/respondwith') {
+        uri = new URL('/respondwith', sandbox).href;
+      } else if (uri === 'https://echo.ably.io') {
+        uri = new URL('/missing', sandbox).href;
+      } else if (uri === 'https://internet-up.ably-realtime.com/is-the-internet-up.txt') {
+        uri = new URL('/is-the-internet-up.txt', sandbox).href;
+      } else if (uri === 'https://sandbox.realtime.ably-nonprod.net/time') {
+        uri = `http://127.0.0.1:${test.helper.getTestApp().port}/time`;
+      }
+      return doUri.call(this, method, uri, ...args);
+    };
   });
   afterEach(function () {
     globals.testTransports = transports;
+    restoreProbe?.();
+    restoreProbe = undefined;
   });
 
   clients.AblyHttp = function (helper, options) {
@@ -98,7 +126,6 @@ define(['globals', 'test/common/modules/client_module'], function (globals, clie
     if (helper.context.suite?.[0] === 'realtime/connectivity' && options?.webSocketSlowTimeout === 1) {
       appPort = helper.getTestApp().port;
       options = {
-        connectivityCheckUrl: new URL('/is-the-internet-up.txt', sandbox).href,
         wsConnectivityCheckUrl: `ws://127.0.0.1:${listener.address().port}/`,
         ...options,
         port: slow.address().port,

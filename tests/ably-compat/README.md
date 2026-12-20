@@ -162,7 +162,10 @@ For HTTP initialization and fallback checks it routes the logical sandbox
 host to the provisioned Sockudo process at request dispatch. A loopback
 socket that never replies reproduces an unreachable HTTP host. Tests that
 set the WebSocket slow timer to 1 ms use a delayed connection to Sockudo
-and a separate local connectivity probe. Explicit failure probes still fail.
+and a separate local connectivity probe. In `realtime/connectivity`, the SDK
+parses each original probe URL and sends its query parameters to loopback.
+The sandbox serves the availability check and the echo service's HTTP 200,
+500 and missing-page responses. The plain `/time` probe goes to Sockudo.
 
 The Node lane records every test in `ably-js-report.json`. Its status
 includes all failures except these unsupported Comet cases, which are

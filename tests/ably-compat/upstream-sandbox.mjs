@@ -475,6 +475,10 @@ export function createSandbox({
         sendText(response, 200, 'ready');
       } else if (request.method === 'GET' && path === '/is-the-internet-up.txt') {
         sendText(response, 200, 'yes');
+      } else if (request.method === 'GET' && path === '/respondwith') {
+        const status = url.searchParams.get('status');
+        if (status === '200' || status === '500') sendText(response, Number(status), 'probe');
+        else sendText(response, 400, 'invalid probe status');
       } else if (request.method === 'GET' && path === '/createJWT') {
         sendText(response, 200, createJwt(url));
       } else if (request.method === 'POST' && path === '/apps') {
