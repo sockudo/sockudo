@@ -9,6 +9,24 @@ private final class Box<T>: @unchecked Sendable {
   var value: T?
 }
 
+private final class LockedCounter: @unchecked Sendable {
+  private let lock = NSLock()
+  private var _value = 0
+
+  var value: Int {
+    lock.lock()
+    defer { lock.unlock() }
+    return _value
+  }
+
+  func increment() -> Int {
+    lock.lock()
+    defer { lock.unlock() }
+    _value += 1
+    return _value
+  }
+}
+
 private final class PushURLProtocol: URLProtocol, @unchecked Sendable {
   nonisolated(unsafe) static var requestHandler: ((URLRequest) throws -> (HTTPURLResponse, Data?))?
 
@@ -1011,8 +1029,7 @@ func providerJWTCapabilityTokenSchedulesProactiveRefresh() async throws {
   let issuedAt = 1_000
   let expiresAt = 2_000
   let token = try unsignedJWT(claims: ["iat": issuedAt, "exp": expiresAt])
-  let tokenRequests = Box<Int>()
-  tokenRequests.value = 0
+  let tokenRequests = LockedCounter()
 
   let client = try SockudoClient(
     "app-key",
@@ -1020,8 +1037,8 @@ func providerJWTCapabilityTokenSchedulesProactiveRefresh() async throws {
       cluster: "local",
       protocolVersion: 2,
       capabilityToken: .init(provider: { completion in
-        tokenRequests.value = (tokenRequests.value ?? 0) + 1
-        completion(.success("opaque-refresh-\(tokenRequests.value ?? 0)"))
+        let count = tokenRequests.increment()
+        completion(.success("opaque-refresh-\(count)"))
       })
     )
   )
@@ -1033,9 +1050,9 @@ func providerJWTCapabilityTokenSchedulesProactiveRefresh() async throws {
 
   #expect(client.hasCapabilityTokenRefreshTimer == true)
   _ = try await waitForValue(timeout: 2) {
-    tokenRequests.value == 1 ? true : nil
+    client.config.capabilityToken == "opaque-refresh-1" ? true : nil
   }
-  #expect(client.config.capabilityToken == "opaque-refresh-1")
+  #expect(tokenRequests.value == 1)
   #expect(client.hasCapabilityTokenRefreshTimer == false)
 }
 
