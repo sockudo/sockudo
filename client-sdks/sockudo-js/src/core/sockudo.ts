@@ -189,6 +189,11 @@ export default class Sockudo {
         options.authCallback || options.authUrl
           ? () => this.invalidateCapabilityTokenRequest()
           : undefined,
+      onDisconnect: () => {
+        this.timelineSenderTimer?.ensureAborted();
+        this.timelineSenderTimer = null;
+        this.invalidateCapabilityTokenRequest();
+      },
     });
 
     // Initialize message deduplication (enabled by default)
@@ -443,13 +448,7 @@ export default class Sockudo {
   }
 
   disconnect() {
-    this.invalidateCapabilityTokenRequest();
     this.connection.disconnect();
-
-    if (this.timelineSenderTimer) {
-      this.timelineSenderTimer.ensureAborted();
-      this.timelineSenderTimer = null;
-    }
   }
 
   private hasAuthTokenProvider(): boolean {
@@ -470,8 +469,8 @@ export default class Sockudo {
     this.authTokenRequestGeneration += 1;
     const request = this.authTokenRequest;
     this.authTokenRequest = undefined;
-    request?.controller?.abort();
     this.abortAuthRefreshTimer();
+    request?.controller?.abort();
   }
 
   private refreshCapabilityToken(

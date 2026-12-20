@@ -220,7 +220,9 @@ export default class ConnectionManager extends EventsDispatcher {
     if (reason !== "exhausted") {
       this.reconnectAttempts = 0;
     }
-    const generation = this.invalidateAttempt();
+    const generation = this.invalidateAttempt(
+      reason === "manual" ? this.options.onDisconnect : undefined,
+    );
     if (this.isCurrentAttempt(generation)) {
       this.updateState("disconnected");
     }
@@ -278,12 +280,12 @@ export default class ConnectionManager extends EventsDispatcher {
     }
   }
 
-  private invalidateAttempt(): number {
+  private invalidateAttempt(onDetached?: () => void): number {
     this.connectionGeneration += 1;
-    return this.cleanupAttempt();
+    return this.cleanupAttempt(onDetached);
   }
 
-  private cleanupAttempt(): number {
+  private cleanupAttempt(onDetached?: () => void): number {
     const generation = this.connectionGeneration;
     const wasPreparing = this.preparingConnection;
     const runner = this.runner;
@@ -294,9 +296,11 @@ export default class ConnectionManager extends EventsDispatcher {
     this.clearUnavailableTimer();
 
     // Detach first so reentrant listeners can only affect the replacement attempt.
-    // The old token request is invalidated before any user code can start that replacement.
+    // Manual cleanup owns token/timeline invalidation; other cleanups only abort preparation.
     try {
-      if (wasPreparing) {
+      if (onDetached) {
+        onDetached();
+      } else if (wasPreparing) {
         this.options.onBeforeConnectAborted?.();
       }
     } finally {

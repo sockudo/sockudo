@@ -149,6 +149,32 @@ describe("sequential strategy retry", () => {
     expect(attempts).toHaveLength(1);
   });
 
+  it("does not create a retry timer for a failure reported after abort", async () => {
+    vi.useFakeTimers();
+    let reportFailure: () => void;
+    const callback = vi.fn();
+    const strategy = new SequentialStrategy(
+      [
+        {
+          isSupported: () => true,
+          connect: (_priority, attemptCallback) => {
+            reportFailure = () => attemptCallback(new Error("late failure"));
+            return { abort: vi.fn(), forceMinPriority: vi.fn() };
+          },
+        } as Strategy,
+      ],
+      { loop: true, retryDelay: 1000 },
+    );
+
+    const runner = strategy.connect(0, callback);
+    runner.abort();
+    reportFailure();
+
+    expect(vi.getTimerCount()).toBe(0);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(callback).not.toHaveBeenCalled();
+  });
+
   it("retries fast failures with retryDelay even when no strategy timeout is configured", async () => {
     vi.useFakeTimers();
     const attempts: number[] = [];

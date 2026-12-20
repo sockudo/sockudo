@@ -311,6 +311,49 @@ describe("Protocol V2 capability-token auth", () => {
     expect(upgradeCase.client.config.authToken).toBe("committed-initial-token");
   });
 
+  it("preserves a public restart requested by a synchronous token abort listener", async () => {
+    vi.useFakeTimers();
+    const first = createDeferred<string>();
+    const second = createDeferred<string>();
+    const reasons: string[] = [];
+    const signals: AbortSignal[] = [];
+    let call = 0;
+
+    const created = createTokenClient({
+      unavailableTimeout: 60_000,
+      authCallback: (request) => {
+        call += 1;
+        reasons.push(request.reason);
+        signals.push(request.signal);
+        if (call === 1) {
+          request.signal.addEventListener(
+            "abort",
+            () => {
+              created.client.disconnect();
+              created.client.connect();
+            },
+            { once: true },
+          );
+        }
+        return call === 1 ? first.promise : second.promise;
+      },
+    });
+    created.client.connect();
+    expect(reasons).toEqual(["initial"]);
+
+    created.client.disconnect();
+
+    expect(reasons).toEqual(["initial", "initial"]);
+    expect(created.client.connection.state).toBe("connecting");
+    expect(signals[0].aborted).toBe(true);
+    expect(signals[1].aborted).toBe(false);
+
+    second.resolve("replacement-token");
+    await flushMicrotasks(8);
+    expect(created.client.config.authToken).toBe("replacement-token");
+    expect(created.callbacks).toHaveLength(1);
+  });
+
   it("aborts authUrl fetches when an attempt is invalidated", async () => {
     vi.useFakeTimers();
     const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(
