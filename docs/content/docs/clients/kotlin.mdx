@@ -28,7 +28,7 @@ higher, Kotlin 1.9+, and Android API 26+ for Android apps.
 
 ```kotlin title="build.gradle.kts"
 dependencies {
-    implementation("io.sockudo:sockudo-kotlin:2.3.3")
+    implementation("io.sockudo:sockudo-kotlin:2.3.4")
 }
 ```
 
@@ -38,7 +38,7 @@ For Maven projects:
 <dependency>
   <groupId>io.sockudo</groupId>
   <artifactId>sockudo-kotlin</artifactId>
-  <version>2.3.3</version>
+  <version>2.3.4</version>
 </dependency>
 ```
 
@@ -97,9 +97,9 @@ process or signed-in mobile session.
 | `wsPort` | `Int` | `80` | Port for `ws://`. |
 | `wssPort` | `Int` | `443` | Port for `wss://`. |
 | `wsPath` | `String` | `""` | Path prefix for the WebSocket URL. |
-| `activityTimeout` | `Duration` | `120.seconds` | Idle time before the client checks liveness. |
-| `pongTimeout` | `Duration` | `30.seconds` | Time to wait for a pong. |
-| `unavailableTimeout` | `Duration` | `10.seconds` | Time before a stalled connection is reported `UNAVAILABLE`. |
+| `activityTimeout` | `Duration` | `120.seconds` | Protocol V1 activity timeout, negotiated per socket; Protocol V2 native WebSocket ping interval. |
+| `pongTimeout` | `Duration` | `30.seconds` | Protocol V1-only time to wait for `pusher:pong`. |
+| `unavailableTimeout` | `Duration` | `10.seconds` | Timeout for the full connect attempt, including token acquisition and the WebSocket handshake. |
 | `channelAuthorization` | `ChannelAuthorizationOptions` | endpoint `/sockudo/auth` | Private, presence, and encrypted channel auth. |
 | `userAuthentication` | `UserAuthenticationOptions` | endpoint `/sockudo/user-auth` | User sign-in auth. |
 | `presenceHistory` | `PresenceHistoryOptions?` | `null` | Backend proxy for presence history and snapshots. |
@@ -526,6 +526,11 @@ for up to `maxReconnectAttempts` (default `6`, `null` for unlimited). The
 attempt counter resets after a successful connection and on explicit
 `connect()` or `disconnect()` calls.
 
+`unavailableTimeout` covers the full connection attempt, including token
+acquisition and the WebSocket handshake. Stalled attempts are cancelled before
+retrying, server-initiated close frames are acknowledged immediately, and stale
+socket callbacks cannot disrupt a replacement connection.
+
 ```kotlin title="Realtime.kt"
 val client =
     SockudoClient(
@@ -602,8 +607,11 @@ reader thread. Public lifecycle mutators (`connect()`, `disconnect()`,
 `subscribe()`, `unsubscribe()`) enqueue work onto `sockudo-event` in FIFO order
 without blocking the calling thread, so they are safe to call from the Android
 main thread. Channel authorization HTTP requests run on `Dispatchers.IO`.
-Switch to the main thread before touching Android views, and keep callbacks
-short: move blocking work to your own dispatcher so the bounded inbound queue
+Capability-token providers also run off `sockudo-event` with bounded concurrency,
+and versioned-message JSON encoding and decoding run off the caller thread.
+Cancelling HTTP requests aborts the underlying OkHttp call. Switch to the main
+thread before touching Android views, and keep callbacks short: move blocking
+work to your own dispatcher so the bounded inbound queue
 does not overflow. Call `close()` when discarding the client to cancel pending
 work and shut down the `sockudo-event` executor.
 
@@ -616,11 +624,10 @@ should be left to the SDK's reconnect path.
 
 ### Heartbeats
 
-Sockudo servers use native WebSocket ping/pong frames for automatic heartbeat
-traffic. Kotlin/JVM runtimes may still use lightweight `sockudo:ping` /
-`sockudo:pong` fallback messages for client-side activity checks; those are
-excluded from V2 recovery metadata such as `message_id`, `serial`, and
-`stream_id`.
+Protocol V1 uses `pusher:ping` / `pusher:pong`; the negotiated activity timeout
+is scoped to each socket, and `pongTimeout` bounds the pong wait. Protocol V2
+uses OkHttp native WebSocket ping/pong frames with the configured
+`activityTimeout`; application-level fallback heartbeat messages are not sent.
 
 ### Push registration
 

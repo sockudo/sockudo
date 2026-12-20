@@ -31,7 +31,7 @@ Install the published package from Maven Central:
 
 ```kotlin
 dependencies {
-    implementation("io.sockudo:sockudo-kotlin:2.3.3")
+    implementation("io.sockudo:sockudo-kotlin:2.3.4")
 }
 ```
 
@@ -41,7 +41,7 @@ For Maven projects:
 <dependency>
   <groupId>io.sockudo</groupId>
   <artifactId>sockudo-kotlin</artifactId>
-  <version>2.3.3</version>
+  <version>2.3.4</version>
 </dependency>
 ```
 
@@ -101,11 +101,10 @@ val current = client.connectionState
 Remove listeners with `unbindConnectionListener(token)`. The Pusher-compatible `bind("state_change", ...)` event remains
 available for consumers that need the raw event API.
 
-Protocol V2 heartbeat behavior:
+Heartbeat behavior:
 
-- Sockudo servers use native WebSocket ping/pong frames for automatic heartbeat traffic
-- Kotlin/JVM runtimes may still use lightweight `sockudo:ping` / `sockudo:pong` fallback messages for client-side activity checks when the underlying transport does not expose a direct ping API
-- fallback heartbeat messages are intentionally excluded from V2 recovery metadata such as `message_id`, `serial`, and `stream_id`
+- Protocol V1 uses `pusher:ping` / `pusher:pong`; the negotiated activity timeout is scoped to each socket, and `pongTimeout` bounds the pong wait.
+- Protocol V2 uses OkHttp native WebSocket ping/pong frames with the configured `activityTimeout`; application-level fallback heartbeat messages are not sent.
 
 MessagePack and Protobuf preserve `ByteArray` message data as native binary. The
 MessagePack representation uses the additive `["binary", <bin>]` tagged value;
@@ -219,6 +218,8 @@ println(channel.attachSerial)
 For JWTs returned by `authTokenProvider`, the client reads `iat` / `exp` without validating the signature and schedules a proactive refresh at 80% of the token lifetime. When the server sends `sockudo:token_expired` or error code `40142`, the client asks `authTokenProvider` for a fresh token and sends it with `sockudo:auth`. Revocation code `40160` is surfaced without an in-place refresh.
 
 The provider is called before every reconnect, including for opaque tokens.
+Providers run on `Dispatchers.IO`, off `sockudo-event`, with at most two concurrent
+executions; stale attempts cannot commit tokens to a replacement connection.
 Static `authToken` values are never resent after expiry. Token auth configured
 outside Protocol V2 throws `SockudoException.InvalidOptions`.
 
@@ -374,6 +375,11 @@ val client =
 
 client.bind("reconnecting") { _, _ -> println("reconnecting") }
 ```
+
+`unavailableTimeout` bounds the full attempt, including token acquisition and
+the WebSocket handshake. Stalled attempts are cancelled before retrying,
+server-initiated close frames are acknowledged immediately, and stale socket
+callbacks cannot disrupt a replacement connection.
 
 The attempt counter resets after a successful connection and on explicit
 `connect()` or `disconnect()` calls.
