@@ -385,3 +385,8 @@ Result published = object.publish(List.of(
     Map.of("path", "votes", "counterInc", Map.of("number", 1))));
 Result votes = object.get(Map.of("path", "votes"));
 ```
+
+Both Java clients assign a distinct `id` to each operation that lacks one before
+signing the request. Automatic retries reuse the same IDs. If your application
+calls `publish` again to retry a write, supply the same operation IDs on both
+calls. Sockudo tracks the most recent 1,024 IDs per channel.

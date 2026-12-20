@@ -3,9 +3,11 @@ package io.sockudo.rest;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.util.ArrayList;
 import java.util.Base64;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -39,9 +41,24 @@ public final class HttpObject<T> {
         return publish(Collections.singletonList(operation));
     }
 
-    /** Send a batch of operations in LiveObjects JSON wire format. */
+    /** Send an atomic batch. Missing operation IDs are generated once per publish for transport retries. */
     public T publish(List<? extends Map<String, ?>> operations) {
-        return client.post(base, SockudoAbstract.BODY_SERIALISER.toJson(operations));
+        List<Map<String, ?>> batch = new ArrayList<>(operations.size());
+        String batchId = null;
+        for (Map<String, ?> operation : operations) {
+            if (operation.get("id") != null) {
+                batch.add(operation);
+                continue;
+            }
+            if (batchId == null) {
+                batchId = SockudoAbstract.generateIdempotencyKey();
+            }
+            // Two identical increments in one batch are distinct writes, even for the same input map.
+            Map<String, Object> copy = new LinkedHashMap<>(operation);
+            copy.put("id", batchId + ":" + batch.size());
+            batch.add(copy);
+        }
+        return client.post(base, SockudoAbstract.BODY_SERIALISER.toJson(batch));
     }
 
     /** Compute a map or counter ID from the exact initial value and a fresh nonce. */
