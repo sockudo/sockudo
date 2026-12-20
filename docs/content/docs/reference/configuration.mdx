@@ -477,6 +477,12 @@ send_hwm = 100000
 recv_hwm = 100000
 ```
 
+`send_hwm` and `recv_hwm` count messages, not bytes. With `omq-tokio` 0.43+,
+`0` selects the internal maximum of 1,048,576 messages per queue, and receive
+HWMs below 16 are honored exactly rather than rounded up to 16. Upgrading from
+0.42 can therefore change backpressure and memory use for configurations that
+use zero or small HWMs.
+
 OMQ uses transport topics derived from `prefix`: broadcast, request, response,
 and per-node request topics. The adapter is not persistent; if a process or
 network path is unavailable, messages in flight are not retained by a broker.
