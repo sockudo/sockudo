@@ -133,6 +133,36 @@ test("accepts identical contents, executable bits, and symlink targets", (t) => 
   assert.deepEqual(compare(), []);
 });
 
+test("ignores upstream eval fixtures absent from the vendored copy", (t) => {
+  const { expected, pair, write, compare } = treeFixture(t);
+  pair("SKILL.md", "# Rust review\n");
+  write(expected, "evals/case/prompt.md", "upstream test fixture\n");
+
+  assert.deepEqual(compare(), []);
+});
+
+test("rejects eval fixtures restored into the vendored copy", (t) => {
+  const { expected, actual, pair, write, compare } = treeFixture(t);
+  pair("SKILL.md", "# Rust review\n");
+  write(expected, "evals/case/prompt.md", "upstream test fixture\n");
+  write(actual, "evals/case/prompt.md", "upstream test fixture\n");
+
+  assert.deepEqual(compare(), [
+    "rust-review: evals/ is excluded from vendored skills",
+  ]);
+});
+
+test("does not exclude nested directories named evals", (t) => {
+  const { expected, actual, pair, write, compare } = treeFixture(t);
+  pair("SKILL.md", "# Rust review\n");
+  write(expected, "references/evals/guide.md", "expected guidance\n");
+  write(actual, "references/evals/guide.md", "changed guidance\n");
+
+  assert.deepEqual(compare(), [
+    "rust-review: references/evals/guide.md differs from the pinned commit",
+  ]);
+});
+
 test("rejects an executable bit change", (t) => {
   const { actual, pair, compare } = treeFixture(t);
   pair("place-files.sh", "#!/bin/sh\n", true);

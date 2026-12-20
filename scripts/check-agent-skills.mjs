@@ -4,8 +4,10 @@
 // Skills are prose: no compiler reads them, so a hand-edited copy or an upstream
 // that moved underneath the lock goes unnoticed until an agent acts on stale
 // guidance. This re-restores every skill that carries a commit pin from that exact
-// commit and fails on any difference. Entries without a commit pin predate commit
-// pinning (see the skills CLI changelog); they are reported and skipped.
+// commit and fails on any difference in vendored files. Top-level evals/ fixtures
+// are upstream test material, not runtime guidance, and are excluded. Entries
+// without a commit pin predate commit pinning (see the skills CLI changelog);
+// they are reported and skipped.
 //
 // Usage: node scripts/check-agent-skills.mjs
 // Requires network access to fetch the pinned commits.
@@ -22,6 +24,8 @@ const SKILLS_CLI = "skills@1.11.0";
 const SKILLS_DIR = path.join(ROOT, ".agents", "skills");
 const AGENT_LINK_DIR = path.join(ROOT, ".claude", "skills");
 const LOCK_PATH = path.join(ROOT, "skills-lock.json");
+// Ignore upstream eval fixtures in the reference and reject them locally.
+const NON_VENDORED_ROOT_ENTRIES = new Set(["evals"]);
 
 const problems = [];
 
@@ -69,6 +73,7 @@ function checkSets(lock) {
 }
 
 // A vendored tree must match its pinned commit in contents and file metadata.
+// Top-level evals/ is excluded from the reference and forbidden in the copy.
 export function compareTrees(expectedRoot, actualRoot, name) {
   const problems = [];
   const fail = (message) => problems.push(message);
@@ -80,13 +85,18 @@ export function compareTrees(expectedRoot, actualRoot, name) {
     return "other";
   }
 
-  const walk = (root) => {
+  const walk = (root, { skipExcluded = false } = {}) => {
     const found = new Map();
     const visit = (dir) => {
       for (const entry of fs.readdirSync(dir)) {
         const full = path.join(dir, entry);
-        const stats = fs.lstatSync(full);
         const rel = path.relative(root, full).split(path.sep).join("/");
+        if (!rel.includes("/") && NON_VENDORED_ROOT_ENTRIES.has(rel)) {
+          if (skipExcluded) continue;
+          fail(`${name}: ${rel}/ is excluded from vendored skills`);
+          continue;
+        }
+        const stats = fs.lstatSync(full);
         const type = fileType(stats);
         found.set(rel, { full, stats, type });
         if (type === "directory") visit(full);
@@ -96,7 +106,7 @@ export function compareTrees(expectedRoot, actualRoot, name) {
     return found;
   };
 
-  const expected = walk(expectedRoot);
+  const expected = walk(expectedRoot, { skipExcluded: true });
   const actual = walk(actualRoot);
 
   for (const [rel, expectedEntry] of expected) {
@@ -154,7 +164,7 @@ function restorePinned(pinned) {
   return { workdir, skillsRoot: path.join(workdir, ".agents", "skills") };
 }
 
-// Claude Code does not read .agents/skills, so the links are part of the install.
+// Claude Code does not auto-discover .agents/skills, so the links are part of the install.
 // Pinned skills need an exact link; legacy entries may opt out by being unpinned.
 export function checkAgentLinks(
   lock,
@@ -229,7 +239,7 @@ function main() {
   if (problems.length > 0) {
     for (const problem of problems) console.error(`error: ${problem}`);
     console.error(
-      `\n${problems.length} problem(s). Reinstall from the lockfile with:\n  npx -y ${SKILLS_CLI} install --force\nand commit the result, or bump the pin with \`npx -y ${SKILLS_CLI} update\`.`,
+      `\n${problems.length} problem(s). Reinstall from the lockfile with:\n  npx -y ${SKILLS_CLI} install --force\nKeep top-level evals/ fixtures out of .agents/skills, then commit the result, or bump the pin with \`npx -y ${SKILLS_CLI} update\`.`,
     );
     process.exit(1);
   }
