@@ -1809,20 +1809,22 @@ class SockudoChannel:
                 {"type": "AuthError", "error": str(exc)},
             )
 
-    async def unsubscribe(self) -> None:
+    def _disconnect_objects(self) -> None:
         if self._object:
             self._object._disconnect()
+
+    async def unsubscribe(self) -> None:
         self.is_subscribed = False
+        self._disconnect_objects()
         await self.client.send_event(
             self.client.prefix.event("unsubscribe"), {"channel": self.name}, None
         )
 
     def disconnect(self) -> None:
-        if self._object:
-            self._object._disconnect()
         self.is_subscribed = False
         self.subscription_pending = False
         self.attach_serial = None
+        self._disconnect_objects()
 
     def handle(self, event: SockudoEvent) -> None:
         p = self.client.prefix
@@ -1832,7 +1834,9 @@ class SockudoChannel:
             payload = event.data if isinstance(event.data, dict) else {}
             self.attach_serial = _coerce_int(payload.get("attach_serial"))
             if self.subscription_cancelled:
-                asyncio.create_task(self.client.unsubscribe(self.name))
+                if self.client.channel(self.name) is self:
+                    self.client.channels.pop(self.name)
+                    asyncio.create_task(self.unsubscribe())
             else:
                 self.dispatcher.emit(p.event("subscription_succeeded"), event.data)
         elif event.event == p.internal("subscription_count"):
@@ -1879,7 +1883,10 @@ class PresenceChannel(PrivateChannel):
 
     def handle(self, event: SockudoEvent) -> None:
         p = self.client.prefix
-        if event.event == p.internal("subscription_succeeded"):
+        if (
+            event.event == p.internal("subscription_succeeded")
+            and not self.subscription_cancelled
+        ):
             self.subscription_pending = False
             self.is_subscribed = True
             payload = event.data if isinstance(event.data, dict) else {}
@@ -2630,11 +2637,13 @@ class SockudoClient:
             return
         if channel.subscription_pending:
             channel.subscription_cancelled = True
+            channel._disconnect_objects()
         elif channel.is_subscribed:
             self.channels.pop(channel_name, None)
             await channel.unsubscribe()
         else:
             self.channels.pop(channel_name, None)
+            channel.disconnect()
         self._channel_positions.pop(channel_name, None)
         if self._delta_manager is not None:
             self._delta_manager.clear_channel_state(channel_name)
@@ -2660,10 +2669,15 @@ class SockudoClient:
         if self.socket is not None:
             await self.socket.close()
         self.socket = None
-        for channel in self.channels.values():
-            channel.disconnect()
+        self._disconnect_channels()
         self._update_state(ConnectionState.DISCONNECTED)
         await self.config.close()
+
+    def _disconnect_channels(self) -> None:
+        for channel in tuple(self.channels.values()):
+            if channel.subscription_cancelled and self.channel(channel.name) is channel:
+                self.channels.pop(channel.name)
+            channel.disconnect()
 
     async def close(self) -> None:
         await self.disconnect()
@@ -2781,7 +2795,10 @@ class SockudoClient:
                     if self._delta_manager is not None:
                         self._delta_manager.clear_channel_state(failed_channel_name)
                     failed_channel = self.channels.get(failed_channel_name)
-                    if failed_channel is not None:
+                    if (
+                        failed_channel is not None
+                        and not failed_channel.subscription_cancelled
+                    ):
                         failed_channel.is_subscribed = False
                         failed_channel.subscription_pending = False
                         failed_channel.subscribe_if_possible()
@@ -2866,8 +2883,7 @@ class SockudoClient:
         self._cancel_activity_timer()
         self._clear_unavailable_timer()
         self._cancel_auth_refresh_task()
-        for channel in self.channels.values():
-            channel.disconnect()
+        self._disconnect_channels()
         action = self._close_action(code)
         if action is _CloseAction.TLS_ONLY:
             self.config.use_tls = True

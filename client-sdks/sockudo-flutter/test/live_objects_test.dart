@@ -5,6 +5,34 @@ import 'package:sockudo_flutter/sockudo_flutter.dart';
 import 'package:sockudo_flutter/src/support.dart';
 
 void main() {
+  for (final pending in [false, true]) {
+    test(
+      'unsubscribe interrupts LiveObjects attachment (pending=$pending)',
+      () async {
+        final client = SockudoClient(
+          'key',
+          const SockudoOptions(cluster: 'local', protocolVersion: 2),
+        );
+        addTearDown(client.close);
+        final channel = client.subscribe('game')..subscriptionPending = pending;
+        final object = channel.object;
+        final sync = expectLater(
+          object.get().timeout(const Duration(seconds: 1)),
+          throwsA(isA<SockudoException>()),
+        );
+        client.unsubscribe('game');
+        expect(object.state, ObjectSyncState.disconnected);
+        await sync;
+        await expectLater(
+          object.get().timeout(const Duration(seconds: 1)),
+          throwsA(isA<SockudoException>()),
+        );
+        client.disconnect();
+        expect(client.channel('game'), isNull);
+      },
+    );
+  }
+
   test('LiveObjects requires V2', () async {
     final client = SockudoClient(
       'key',
@@ -103,6 +131,13 @@ void main() {
     expect(updates, [5]);
     expect(root.compact(), {'score': 5, 'a/~': true});
     off();
-    client.disconnect();
+    client.unsubscribe('game');
+    expect(channel.object.state, ObjectSyncState.disconnected);
+    expect(root.compact(), isNull);
+    client.subscribe('game');
+    await expectLater(
+      score.increment().timeout(const Duration(seconds: 1)),
+      throwsA(isA<SockudoException>()),
+    );
   });
 }

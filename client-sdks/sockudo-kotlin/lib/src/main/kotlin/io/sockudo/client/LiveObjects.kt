@@ -7,9 +7,12 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArraySet
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.job
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeout
@@ -130,8 +133,12 @@ class PathObject internal constructor(
 enum class ObjectSyncState { INITIALIZED, SYNCING, SYNCED, DISCONNECTED }
 
 class RealtimeObject internal constructor(private val channel: SockudoChannel) {
+    private class PendingRequest(val job: Job) {
+        val response = CompletableDeferred<Any?>()
+    }
+
     private val listeners = CopyOnWriteArraySet<(Any?) -> Unit>()
-    private val pending = ConcurrentHashMap<String, CompletableDeferred<Any?>>()
+    private val pending = ConcurrentHashMap<String, PendingRequest>()
     private val serial = MutableStateFlow(-1L)
     private val sync = Mutex()
     private val status = MutableStateFlow(ObjectSyncState.INITIALIZED)
@@ -178,9 +185,10 @@ class RealtimeObject internal constructor(private val channel: SockudoChannel) {
     }
 
     internal fun disconnect() {
-        status.value = ObjectSyncState.DISCONNECTED
         root = null
-        pending.values.forEach { it.completeExceptionally(IllegalStateException("Channel disconnected")) }
+        status.value = ObjectSyncState.DISCONNECTED
+        // Cancel only the request's timeout scope, including waits for attach or a post-ack update.
+        pending.values.forEach { it.job.cancel(CancellationException("Channel disconnected")) }
     }
 
     internal fun watch(listener: (Any?) -> Unit): () -> Unit {
@@ -190,12 +198,14 @@ class RealtimeObject internal constructor(private val channel: SockudoChannel) {
 
     private fun receive(frame: Any?) {
         val id = frame.field("requestId") as? String ?: return
+        val response = pending[id]?.response ?: return
         val error = frame.field("error")
-        if (error == null) pending[id]?.complete(frame)
-        else pending[id]?.completeExceptionally(IllegalStateException(error.field("message").toString()))
+        if (error == null) response.complete(frame)
+        else response.completeExceptionally(IllegalStateException(error.field("message").toString()))
     }
 
     private fun update(frame: Any?) {
+        if (!channel.isSubscribed || channel.client.channel(channel.name) !== channel) return
         val next = frame.field("serial").toString().toLongOrNull() ?: return
         if (serial.value >= next) return
         val before = root
@@ -213,12 +223,12 @@ class RealtimeObject internal constructor(private val channel: SockudoChannel) {
     }
 
     suspend fun get(): PathObject = sync.withLock {
+        check(channel.client.channel(channel.name) === channel) { "Channel disconnected" }
         if (root == null || state.value != ObjectSyncState.SYNCED) {
             status.value = ObjectSyncState.SYNCING
             try {
                 request(null)
                 check(root != null) { "Invalid object sync response" }
-                status.value = ObjectSyncState.SYNCED
             } finally {
                 status.compareAndSet(ObjectSyncState.SYNCING, ObjectSyncState.DISCONNECTED)
             }
@@ -232,25 +242,28 @@ class RealtimeObject internal constructor(private val channel: SockudoChannel) {
         check(channel.client.options.protocolVersion == 2 && !channel.name.startsWith("private-encrypted-")) {
             "LiveObjects requires an unencrypted Protocol V2 channel"
         }
-        if (!channel.isSubscribed) {
-            val ready = CompletableDeferred<Unit>()
-            val token = channel.bind("sockudo:subscription_succeeded") { _, _ -> ready.complete(Unit) }
-            try {
-                if (!channel.isSubscribed) ready.await()
-            } finally {
-                channel.unbind(token = token)
-            }
-        }
         check(pending.size < 256) { "Too many pending object requests" }
         val id = UUID.randomUUID().toString()
-        val result = CompletableDeferred<Any?>()
-        pending[id] = result
+        val request = PendingRequest(coroutineContext.job)
+        pending[id] = request
         try {
+            check(channel.client.channel(channel.name) === channel) { "Channel disconnected" }
+            if (!channel.isSubscribed) {
+                val ready = CompletableDeferred<Unit>()
+                val token = channel.bind("sockudo:subscription_succeeded") { _, _ -> ready.complete(Unit) }
+                try {
+                    if (!channel.isSubscribed) ready.await()
+                } finally {
+                    channel.unbind(token = token)
+                }
+            }
+            ensureActive()
+            check(channel.isSubscribed && channel.client.channel(channel.name) === channel) { "Channel disconnected" }
             val body = mutableMapOf<String, Any>("requestId" to id)
             if (ops != null) body["operations"] = ops else body["delta"] = true
             val event = if (ops == null) "sockudo:object_sync" else "sockudo:object"
             check(channel.client.sendEvent(event, body, channel.name)) { "Object request was not sent" }
-            val frame = result.await()
+            val frame = request.response.await()
             val expected = frame.field("serial").toString().toLongOrNull()
             if (expected != null && root != null) serial.first { it >= expected }
             frame

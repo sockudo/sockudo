@@ -28,6 +28,26 @@ func liveObjectsDisconnectOnChannelRemoval() throws {
 }
 
 @Test @SockudoActor
+func liveObjectsCannotQueueSyncAfterRemoval() async throws {
+  let client = try SockudoClient("key", options: .init(cluster: "local", protocolVersion: 2))
+  defer { client.disconnect() }
+  let channel = client.subscribe("game")
+  let object = channel.object
+  let off = object.onStateChange { state in
+    if state == .syncing {
+      client.unsubscribe("game")
+      _ = client.subscribe("game")
+    }
+  }
+  defer { off() }
+  await #expect(throws: SockudoError.connectionUnavailable) {
+    _ = try await object.get()
+  }
+  #expect(object.state == .disconnected)
+  #expect(client.channel(named: "game") !== channel)
+}
+
+@Test @SockudoActor
 func liveObjectsBatch() throws {
   var ops = [[String: Any]]()
   let batch = BatchContext([]) { ops.append($0) }

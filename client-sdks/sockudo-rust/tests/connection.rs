@@ -8,6 +8,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
+use futures_util::FutureExt;
 use sockudo_client::{ConnectionState, Error, ProtocolVersion, SockudoClient};
 use sonic_rs::{JsonValueTrait, json};
 use support::{MockServer, Recorder, client_for, data_of, eventually};
@@ -509,16 +510,25 @@ async fn client_events_and_unsubscribe_frames() {
 async fn unsubscribing_while_pending_completes_after_success() {
     let mut server = MockServer::start().await;
     let client = client_for(&server).build().unwrap();
-    client.subscribe("c");
+    let channel = client.subscribe("c");
     client.connect().unwrap();
     let mut conn = server.accept().await;
     conn.establish("1.1");
     conn.expect_event("sockudo:subscribe").await;
+    let graph = channel.object();
+    let mut get = std::pin::pin!(graph.get());
+    assert!(get.as_mut().now_or_never().is_none());
     client.unsubscribe("c"); // still pending
+    assert!(matches!(
+        tokio::time::timeout(Duration::from_secs(1), get).await,
+        Ok(Err(Error::NotConnected))
+    ));
     assert!(client.channel("c").is_some());
     conn.subscription_succeeded("c", &json!({}));
     conn.expect_event("sockudo:unsubscribe").await;
     eventually(|| client.channel("c").is_none()).await;
+    assert!(!channel.is_subscribed());
+    assert!(matches!(graph.get().await, Err(Error::NotConnected)));
 }
 
 #[tokio::test]
@@ -665,4 +675,27 @@ async fn live_objects_sync_and_update_by_path() {
     );
     updates.changed().await.unwrap();
     assert_eq!(score.value(), None);
+
+    let mut write = std::pin::pin!(score.increment(1.0));
+    assert!(write.as_mut().now_or_never().is_none());
+    let operation = data_of(&conn.expect_event("sockudo:object").await);
+    conn.send_event(
+        "sockudo:object_ack",
+        Some("game"),
+        &json!({"serial":5,"requestId":operation["requestId"]}),
+    );
+    let mut barrier = channel.stream_event("barrier", 1);
+    conn.send_event("barrier", Some("game"), &json!({}));
+    barrier.recv().await.unwrap();
+    assert!(write.as_mut().now_or_never().is_none());
+    client.unsubscribe("game");
+    assert_eq!(root.compact(), None);
+    assert_eq!(
+        *states.borrow(),
+        sockudo_client::live_objects::SyncState::Disconnected
+    );
+    assert!(matches!(
+        tokio::time::timeout(Duration::from_secs(1), write).await,
+        Ok(Err(Error::NotConnected))
+    ));
 }

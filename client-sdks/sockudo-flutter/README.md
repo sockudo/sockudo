@@ -509,6 +509,10 @@ Read `channel.object.state` for the current status. Listen to the
 `channel.object.stateChanges` and `channel.object.deletions` streams to
 observe synchronization and deleted object IDs.
 
+Unsubscribing clears the local snapshot and cancels outstanding object
+requests, including those waiting for the channel to attach. After
+resubscribing, obtain the root from the newly subscribed channel.
+
 The SDK starts with a full snapshot and requests incremental updates.
 It ignores stale revisions and resynchronizes if a patch does not match
 the local revision. The server may also send a full replacement. Persistence

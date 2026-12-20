@@ -541,6 +541,9 @@ client messages enabled, and permission to publish objects. These examples
 initialize a fresh channel. Repeating the setup replaces existing objects.
 
 Use `GetAsync()` to synchronize, then read the current value through a path.
+Unsubscribing clears the snapshot and fails outstanding requests, including
+those waiting for the subscription to attach. After resubscribing, call
+`await channel.Object.GetAsync()` on the returned channel to read the new snapshot.
 
 ```csharp
 var root = await channel.Object.GetAsync();

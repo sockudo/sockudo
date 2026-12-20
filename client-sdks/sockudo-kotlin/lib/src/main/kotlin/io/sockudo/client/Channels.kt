@@ -400,8 +400,11 @@ open class SockudoChannel internal constructor(
         client.sendEvent(client.p.event("unsubscribe"), mapOf("channel" to name), null)
     }
 
-    internal open fun disconnect() {
+    internal fun disconnectLiveObjects() {
         if (objects.isInitialized()) liveObject.disconnect()
+    }
+
+    internal open fun disconnect() {
         val previous = subscriptionState
         subscriptionState = SubscriptionState.Unsubscribed
         when (previous) {
@@ -413,6 +416,7 @@ open class SockudoChannel internal constructor(
             }
             SubscriptionState.Unsubscribed, SubscriptionState.Subscribed -> Unit
         }
+        disconnectLiveObjects()
     }
 
     internal fun prepareSubscriptionError(

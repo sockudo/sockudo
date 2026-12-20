@@ -214,6 +214,7 @@ class RealtimeObject {
   void _disconnect() {
     _root = null;
     _transition(ObjectSyncState.disconnected);
+    if (!_attached.isCompleted) _attached.complete();
     _attached = Completer<void>();
     for (final pending in _pending.values) {
       if (!pending.isCompleted) {
@@ -223,6 +224,7 @@ class RealtimeObject {
   }
 
   void _update(Map frame) {
+    if (!_channel.isSubscribed || _channel.subscriptionCancelled) return;
     final serial = BigInt.tryParse(frame['serial'].toString());
     if (serial == null) return;
     if (_serial != null && serial <= _serial!) return;
@@ -274,6 +276,13 @@ class RealtimeObject {
     }
   }
 
+  void _checkCurrent() {
+    if (_channel.subscriptionCancelled ||
+        !identical(_channel.client.channel(_channel.name), _channel)) {
+      throw const SockudoException('Channel disconnected');
+    }
+  }
+
   Future<Map> _request(List<Map<String, Object>>? ops) async {
     if (_channel.client.options.protocolVersion != 2 ||
         _channel is EncryptedChannel) {
@@ -281,7 +290,14 @@ class RealtimeObject {
         'LiveObjects requires an unencrypted Protocol V2 channel',
       );
     }
-    if (!_channel.isSubscribed) await _attached.future.timeout(_timeout);
+    _checkCurrent();
+    if (!_channel.isSubscribed) {
+      final attached = _attached;
+      await attached.future.timeout(_timeout);
+      if (attached != _attached || !_channel.isSubscribed) {
+        throw const SockudoException('Channel disconnected');
+      }
+    }
     if (_pending.length >= 256) {
       throw const SockudoException('Too many pending object requests');
     }
@@ -320,6 +336,7 @@ class RealtimeObject {
   }
 
   Future<PathObject> get() async {
+    _checkCurrent();
     if (_root == null || _sync != null || state != ObjectSyncState.synced) {
       await _synchronize();
     }

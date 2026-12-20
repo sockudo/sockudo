@@ -64,6 +64,7 @@ fn apply_patch(root: &Value, patch: &Value) -> Option<Value> {
 }
 
 pub(crate) struct State {
+    reset: watch::Sender<()>,
     status: watch::Sender<SyncState>,
     deleted: broadcast::Sender<String>,
     snapshot: watch::Sender<Snapshot>,
@@ -73,6 +74,7 @@ pub(crate) struct State {
 impl State {
     fn new() -> Self {
         Self {
+            reset: watch::channel(()).0,
             status: watch::channel(SyncState::Initialized).0,
             deleted: broadcast::channel(256).0,
             snapshot: watch::channel(None).0,
@@ -81,12 +83,21 @@ impl State {
     }
 
     pub(crate) fn reset(&self) {
-        self.status.send_replace(SyncState::Disconnected);
         self.snapshot.send_replace(None);
+        self.status.send_replace(SyncState::Disconnected);
+        self.reset.send_replace(());
         self.pending.lock().clear();
     }
 
-    pub(crate) fn begin_sync(&self) -> bool {
+    pub(crate) fn resume_sync(&self) -> bool {
+        // A first get waiting for attachment sends its own correlated sync.
+        if *self.status.borrow() == SyncState::Initialized {
+            return false;
+        }
+        self.begin_sync()
+    }
+
+    fn begin_sync(&self) -> bool {
         self.status.send_if_modified(|state| {
             if *state == SyncState::Syncing {
                 return false;
@@ -195,12 +206,7 @@ impl RealtimeObject {
 
     /// Wait for channel attachment and synchronize the root map.
     pub async fn get(&self) -> Result<PathObject> {
-        if let Err(error) = self.request(None).await {
-            if let Some(state) = self.0.inner().objects.get() {
-                state.status.send_replace(SyncState::Disconnected);
-            }
-            return Err(error);
-        }
+        self.request(None).await?;
         Ok(PathObject {
             object: self.clone(),
             keys: Vec::new(),
@@ -220,15 +226,30 @@ impl RealtimeObject {
                 "LiveObjects requires an unencrypted Protocol V2 channel",
             ));
         }
-        let id = fastrand::u128(..).to_string();
-        tokio::time::timeout(Duration::from_secs(15), async {
+        let state = self.state();
+        // Cover pre-attach and post-ack waits as well as requests in the pending
+        // table. A fast reconnect cannot undo a notification on this receiver.
+        let mut reset = state.reset.subscribe();
+        let request = async {
             if !channel.is_subscribed() {
                 let mut attached = channel.stream_event("sockudo:subscription_succeeded", 1);
+                if !shared
+                    .channel(channel.name())
+                    .is_some_and(|c| Arc::ptr_eq(&c, channel.inner()))
+                    || matches!(
+                        channel.inner().state.lock().sub,
+                        crate::channel::SubState::Pending {
+                            cancelled: true,
+                            ..
+                        }
+                    )
+                {
+                    return Err(Error::NotConnected);
+                }
                 if !channel.is_subscribed() {
                     attached.recv().await.ok_or(Error::Closed)?;
                 }
             }
-            let state = self.state();
             if operations.is_none() {
                 if *state.status.borrow() == SyncState::Synced && state.snapshot.borrow().is_some()
                 {
@@ -237,6 +258,7 @@ impl RealtimeObject {
                 state.begin_sync();
             }
             let mut updates = state.snapshot.subscribe();
+            let id = fastrand::u128(..).to_string();
             let (tx, rx) = oneshot::channel();
             {
                 let mut pending = state.pending.lock();
@@ -273,9 +295,16 @@ impl RealtimeObject {
                     .map_err(|_| Error::Closed)?;
             }
             Ok(frame)
-        })
-        .await
-        .map_err(|_| Error::Timeout)?
+        };
+        let result = tokio::select! {
+            biased;
+            _ = reset.changed() => return Err(Error::NotConnected),
+            result = tokio::time::timeout(Duration::from_secs(15), request) => result.unwrap_or(Err(Error::Timeout)),
+        };
+        if operations.is_none() && result.is_err() {
+            state.status.send_replace(SyncState::Disconnected);
+        }
+        result
     }
 }
 

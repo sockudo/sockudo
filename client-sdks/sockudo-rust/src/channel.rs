@@ -636,6 +636,7 @@ impl ChannelInner {
             name,
             "sockudo:object_sync" | "sockudo:object" | "sockudo:object_ack"
         ) && let Some(objects) = self.objects.get()
+            && self.state.lock().sub == SubState::Subscribed
             && objects.receive(event.value())
         {
             self.request_object_sync(shared, out);
@@ -676,12 +677,16 @@ impl ChannelInner {
                     ..
                 }
             );
-            state.sub = SubState::Subscribed;
-            state.attach_serial = payload
-                .get("attach_serial")
-                .and_then(crate::event::value_to_u64);
-            if self.kind == ChannelKind::Presence {
-                state.members.apply_subscription(&payload);
+            if cancelled {
+                state.sub = SubState::Unsubscribed;
+            } else {
+                state.sub = SubState::Subscribed;
+                state.attach_serial = payload
+                    .get("attach_serial")
+                    .and_then(crate::event::value_to_u64);
+                if self.kind == ChannelKind::Presence {
+                    state.members.apply_subscription(&payload);
+                }
             }
             cancelled
         };
@@ -698,7 +703,7 @@ impl ChannelInner {
             && self
                 .objects
                 .get()
-                .is_some_and(crate::live_objects::State::begin_sync)
+                .is_some_and(crate::live_objects::State::resume_sync)
         {
             self.request_object_sync(shared, out);
         }
@@ -1042,9 +1047,6 @@ pub(crate) fn unsubscribe(shared: &Arc<Shared>, name: &str) {
     let Some(channel) = shared.channel(name) else {
         return;
     };
-    if let Some(objects) = channel.objects.get() {
-        objects.reset();
-    }
     enum Next {
         Keep,
         Forget,
@@ -1083,6 +1085,9 @@ pub(crate) fn unsubscribe(shared: &Arc<Shared>, name: &str) {
                 });
             }
         }
+    }
+    if let Some(objects) = channel.objects.get() {
+        objects.reset();
     }
     shared.positions.lock().remove(name);
     if let Some(delta) = shared.delta.as_ref() {

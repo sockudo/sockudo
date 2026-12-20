@@ -16,10 +16,13 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.milliseconds
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.yield
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.WebSocket
@@ -1425,6 +1428,48 @@ class ReconnectionTest {
             assertEquals(1, authCalls)
             assertEquals(1, sentFrames.count { it.contains("\"event\":\"sockudo:subscribe\"") })
             client.close()
+        }
+
+    @Test
+    fun `unsubscribe cancels LiveObjects before attach and after an ack awaiting its update`() =
+        runBlocking {
+            val sent = CopyOnWriteArrayList<String>()
+            val client = recordingClient(sent, ChannelAuthorizationHandler { ChannelAuthorizationData(auth = "") })
+            try {
+                client.connect()
+                client.flushEventThreadForTest()
+                replayRaw(client, """{"event":"sockudo:connection_established","data":{"socket_id":"1.1"}}""")
+                val pending = client.subscribe("pending").liveObject
+                waitFor { sent.any { it.contains("sockudo:subscribe") } }
+                val sync = async(start = CoroutineStart.UNDISPATCHED) { runCatching { pending.get() } }
+                client.unsubscribe("pending")
+                client.flushEventThreadForTest()
+                assertEquals(ObjectSyncState.DISCONNECTED, pending.state.value)
+                assertTrue(withTimeout(1_000) { sync.await().isFailure })
+
+                val active = client.subscribe("active").liveObject
+                waitFor { sent.any { it.contains("active") } }
+                replayRaw(client, """{"event":"sockudo_internal:subscription_succeeded","channel":"active","data":{}}""")
+                replayRaw(client, """{"event":"sockudo:object","channel":"active","data":{"serial":1,"value":{"map":{"entries":{}}}}}""")
+                val root = active.get()
+                assertEquals(0, root.size())
+                val write = async(start = CoroutineStart.UNDISPATCHED) { runCatching { root.get("score").increment() } }
+                val frame = JsonSupport.fromJsonElement(JsonSupport.decode(sent.last())) as Map<*, *>
+                val id = (frame["data"] as Map<*, *>)["requestId"]
+                replayRaw(client, """{"event":"sockudo:object_ack","channel":"active","data":{"requestId":"$id","serial":2}}""")
+                yield()
+                assertFalse(write.isCompleted)
+                client.unsubscribe("active")
+                client.flushEventThreadForTest()
+                assertEquals(ObjectSyncState.DISCONNECTED, active.state.value)
+                assertNull(root.size())
+                assertTrue(withTimeout(1_000) { write.await().isFailure })
+                client.subscribe("active")
+                val stale = runCatching { withTimeout(1_000) { active.get() } }
+                assertEquals("Channel disconnected", stale.exceptionOrNull()?.message)
+            } finally {
+                client.close()
+            }
         }
 
     @Test

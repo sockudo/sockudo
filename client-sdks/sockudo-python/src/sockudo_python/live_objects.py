@@ -252,14 +252,30 @@ class RealtimeObject:
             self._channel.dispatcher.emit("sockudo:object_error", error)
 
     def _disconnect(self):
-        self._attached.clear()
-        self._transition("disconnected")
+        # Wake callers on this attachment only. A quick resubscribe must never
+        # replay a write queued by the previous subscription.
+        attached, self._attached = self._attached, asyncio.Event()
+        attached.set()
         self._root = {}
         for pending in self._pending.values():
             if not pending.done():
                 pending.set_exception(RuntimeError("Channel disconnected"))
+        self._transition("disconnected")
+
+    def _check_attachment(self, attached):
+        channel = self._channel
+        if (
+            attached is not self._attached
+            or channel.subscription_cancelled
+            or channel.client.channel(channel.name) is not channel
+        ):
+            raise RuntimeError("Channel disconnected")
 
     def _update(self, frame, *_):
+        if self._channel.subscription_cancelled or (
+            self.state == "disconnected" and not self._channel.is_subscribed
+        ):
+            return
         serial = int(frame["serial"])
         if self._root and serial <= self._serial:
             return
@@ -308,8 +324,11 @@ class RealtimeObject:
             raise RuntimeError(
                 "LiveObjects requires an unencrypted Protocol V2 channel"
             )
+        attached = self._attached
+        self._check_attachment(attached)
         if not channel.is_subscribed:
-            await asyncio.wait_for(self._attached.wait(), 15)
+            await asyncio.wait_for(attached.wait(), 15)
+            self._check_attachment(attached)
         if len(self._pending) >= 256:
             raise RuntimeError("Too many pending object requests")
         request_id = uuid4().hex
@@ -329,7 +348,9 @@ class RealtimeObject:
             del self._pending[request_id]
 
     async def get(self) -> PathObject:
+        attached = self._attached
         async with self._lock:
+            self._check_attachment(attached)
             if not self._root or self.state != "synced":
                 self._transition("syncing")
                 try:

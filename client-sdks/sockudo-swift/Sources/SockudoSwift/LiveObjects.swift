@@ -174,6 +174,7 @@ public enum ObjectSyncState: Sendable { case initialized, syncing, synced, disco
 
 @SockudoActor public final class RealtimeObject {
   private weak var channel: Channel?
+  private weak var client: SockudoClient?
   fileprivate var root: Fields?
   fileprivate var listeners: [UUID: (Fields?) -> Void] = [:]
   private var serial: UInt64?
@@ -205,6 +206,7 @@ public enum ObjectSyncState: Sendable { case initialized, syncing, synced, disco
 
   init(_ channel: Channel) {
     self.channel = channel
+    self.client = channel.client
     channel.bind("sockudo:object") { [weak self] data, _ in self?.update(data as? Fields) }
     channel.bind("sockudo:object_sync") { [weak self] data, _ in
       self?.update(data as? Fields)
@@ -241,6 +243,9 @@ public enum ObjectSyncState: Sendable { case initialized, syncing, synced, disco
   }
 
   private func update(_ frame: Fields?) {
+    guard let channel, channel.isSubscribed, client?.channel(named: channel.name) === channel else {
+      return
+    }
     guard let next = (frame?["serial"] as? NSNumber)?.uint64Value, serial == nil || next > serial!
     else { return }
     let before = root
@@ -296,7 +301,11 @@ public enum ObjectSyncState: Sendable { case initialized, syncing, synced, disco
   }
 
   private func request(_ operations: [Fields]?) async throws {
-    guard let channel, channel.client.config.protocolVersion == 2, !(channel is EncryptedChannel)
+    // A scheduled sync may run after unsubscribe or replacement by a new channel of the same name.
+    guard let channel, let client, client.channel(named: channel.name) === channel else {
+      throw SockudoError.connectionUnavailable
+    }
+    guard client.config.protocolVersion == 2, !(channel is EncryptedChannel)
     else {
       throw SockudoError.unsupportedFeature(
         "LiveObjects requires an unencrypted Protocol V2 channel")

@@ -11,6 +11,21 @@ public sealed class LiveIntegrationTests
     private readonly HttpClient _httpClient = new();
 
     [Fact]
+    public async Task LiveObjectsUnsubscribeClearsLocalSnapshot()
+    {
+        if (!LiveTestsEnabled()) return;
+        await using var client = new SockudoClient("app-key", new SockudoOptions(
+            "local", ForceTls: false, WsHost: "127.0.0.1", WsPort: 6001));
+        var channel = client.Subscribe("game");
+        await client.ConnectAsync();
+        var root = await channel.Object.GetAsync();
+        Assert.NotNull(root.Size());
+        await client.UnsubscribeAsync(channel.Name);
+        Assert.Null(root.Size());
+        Assert.Equal(ObjectSyncState.Disconnected, channel.Object.State);
+    }
+
+    [Fact]
     public async Task LocalSockudoConnectsAndReceivesPublishedEvent()
     {
         if (!LiveTestsEnabled())

@@ -257,6 +257,32 @@ async fn connect(client: &SockudoClient) -> String {
         .unwrap()
 }
 
+#[tokio::test]
+async fn live_objects_drop_the_snapshot_after_unsubscribe() {
+    let Some(live) = live() else { return };
+    let client = live.builder().build().unwrap();
+    let name = unique("private-live-objects-");
+    let channel = client.subscribe(&name);
+    connect(&client).await;
+    let graph = channel.object();
+    let root = graph.get().await.unwrap();
+    root.batch()
+        .create_counter("score", 0.0)
+        .commit()
+        .await
+        .unwrap();
+    let score = root.get("score");
+    score.increment(1.0).await.unwrap();
+    assert_eq!(score.value().unwrap().as_f64(), Some(1.0));
+
+    client.unsubscribe(&name);
+    assert_eq!(score.value(), None);
+    assert_eq!(
+        *graph.sync_state().borrow(),
+        sockudo_client::live_objects::SyncState::Disconnected
+    );
+}
+
 async fn publish_round_trip(protocol: ProtocolVersion, format: WireFormat) {
     let Some(live) = live() else { return };
     let client = live

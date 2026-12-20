@@ -451,6 +451,10 @@ Collect `channel.liveObject.state` to observe synchronization. Register
 `channel.liveObject.onDeleted { id -> ... }` to receive deleted object IDs.
 Call the returned function to stop listening.
 
+Unsubscribing clears the local snapshot and cancels outstanding object
+requests, including those waiting for the channel to attach. After
+resubscribing, obtain the root from the newly subscribed channel.
+
 The SDK starts with a full snapshot and requests incremental updates.
 It ignores stale revisions and resynchronizes if a patch does not match
 the local revision. The server may also send a full replacement. Persistence

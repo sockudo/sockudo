@@ -440,6 +440,9 @@ initialize a fresh channel. Repeating the setup replaces existing objects.
 
 The watch receiver retains only the latest channel snapshot. Read the
 path again after a change. `compact()` returns JSON with base64-encoded bytes.
+Unsubscribing clears the snapshot and fails outstanding requests, including
+those waiting for the subscription to attach. After resubscribing, call
+`channel.object().get().await` on the returned channel to read the new snapshot.
 
 ```rust,no_run
 # async fn play(channel: &sockudo_client::Channel) -> Result<(), Box<dyn std::error::Error>> {

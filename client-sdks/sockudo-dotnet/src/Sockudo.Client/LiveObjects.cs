@@ -166,9 +166,19 @@ public sealed class RealtimeObject
     internal void Disconnect()
     {
         Root = null;
-        Transition(ObjectSyncState.Disconnected);
+        var attached = _attached;
         _attached = new(TaskCreationOptions.RunContinuationsAsynchronously);
         foreach (var task in _pending.Values) task.TrySetException(new SockudoException("Channel disconnected"));
+        // Wake pre-attach requests too. The replacement signal belongs only to
+        // the next subscription, even if it succeeds before these tasks resume.
+        attached.TrySetResult();
+        Transition(ObjectSyncState.Disconnected);
+    }
+
+    private void CheckAttachment(TaskCompletionSource attached)
+    {
+        if (attached != _attached || _channel.SubscriptionCancelled || _channel.Client.Channel(_channel.Name) != _channel)
+            throw new SockudoException("Channel disconnected");
     }
 
     private static Data? ApplyPatch(Data root, IEnumerable<object?> changes)
@@ -211,6 +221,8 @@ public sealed class RealtimeObject
 
     private void Update(Data? frame)
     {
+        if (_channel.SubscriptionCancelled || (State == ObjectSyncState.Disconnected && !_channel.IsSubscribed))
+            return;
         if (frame == null || ProtocolCodec.CoerceLong(frame.Get("serial")) is not long serial || serial <= _serial)
             return;
         var previous = Root;
@@ -252,9 +264,11 @@ public sealed class RealtimeObject
 
     public async Task<PathObject> GetAsync(CancellationToken cancellationToken = default)
     {
+        var attached = _attached;
         await _sync.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
+            CheckAttachment(attached);
             if (Root == null || State != ObjectSyncState.Synced)
             {
                 Transition(ObjectSyncState.Syncing);
@@ -264,10 +278,14 @@ public sealed class RealtimeObject
             }
             return new PathObject(this, []);
         }
+        catch
+        {
+            if (State == ObjectSyncState.Syncing) Transition(ObjectSyncState.Disconnected);
+            throw;
+        }
         finally
         {
             _sync.Release();
-            if (State == ObjectSyncState.Syncing) Transition(ObjectSyncState.Disconnected);
         }
     }
 
@@ -280,12 +298,15 @@ public sealed class RealtimeObject
             throw new UnsupportedFeature("LiveObjects requires an unencrypted Protocol V2 channel");
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeout.CancelAfter(TimeSpan.FromSeconds(15));
-        if (!_channel.IsSubscribed) await _attached.Task.WaitAsync(timeout.Token).ConfigureAwait(false);
+        var attached = _attached;
+        CheckAttachment(attached);
+        if (!_channel.IsSubscribed) await attached.Task.WaitAsync(timeout.Token).ConfigureAwait(false);
         if (_pending.Count >= 256) throw new SockudoException("Too many pending object requests");
         var id = Guid.NewGuid().ToString("N");
         var task = _pending[id] = new(TaskCreationOptions.RunContinuationsAsynchronously);
         try
         {
+            CheckAttachment(attached);
             Data body = new() { ["requestId"] = id };
             if (ops != null) body["operations"] = ops;
             else body["delta"] = true;

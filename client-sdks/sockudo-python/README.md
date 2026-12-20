@@ -451,6 +451,9 @@ client messages enabled, and permission to publish objects. These examples
 initialize a fresh channel. Repeating the setup replaces existing objects.
 
 Use a synchronous callback to queue writes in a batch.
+Unsubscribing clears the snapshot and fails outstanding requests, including
+those waiting for the subscription to attach. After resubscribing, call
+`await channel.object.get()` on the returned channel to read the new snapshot.
 
 ```python
 from sockudo_python import LiveMap, LiveCounter

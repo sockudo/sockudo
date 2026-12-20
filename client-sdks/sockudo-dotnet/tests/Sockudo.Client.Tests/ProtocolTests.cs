@@ -1171,6 +1171,33 @@ public sealed class ProtocolTests
         off();
         await Snapshot(4, 7);
         Assert.Equal(5L, Assert.Single(changes));
+        await client.UnsubscribeAsync("game");
+        Assert.Equal(ObjectSyncState.Disconnected, graph.State);
+        Assert.Null(score.Value());
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task LiveObjectsCancelledPresenceDoesNotReattach(bool lateSuccess)
+    {
+        var auth = new ChannelAuthorizationOptions(CustomHandler: _ =>
+            Task.FromResult(new ChannelAuthorizationData("auth", """{"user_id":"user"}""")));
+        await using var client = new SockudoClient("key", new SockudoOptions("local", ChannelAuthorization: auth));
+        var channel = client.Subscribe("presence-game");
+        var graph = channel.Object;
+        await channel.SubscribeAsync();
+        Assert.True(channel.SubscriptionPending);
+        await client.UnsubscribeAsync(channel.Name);
+        if (lateSuccess)
+            await DispatchRawAsync(client, """
+                {"channel":"presence-game","event":"sockudo_internal:subscription_succeeded","data":{}}
+                """);
+        else
+            await client.DisconnectAsync();
+        Assert.Null(client.Channel(channel.Name));
+        Assert.False(channel.IsSubscribed);
+        Assert.Equal(ObjectSyncState.Disconnected, graph.State);
     }
 
     private static async Task DispatchRawAsync(SockudoClient client, string json)
