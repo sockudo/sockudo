@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 3.0.1 - 2026-12-20
 
 - Aligned reconnect recovery and resilience with `sockudo-kotlin` and `sockudo-js`:
   - Started `ReachabilityMonitor` on `connect()` (not only after first handshake), reset `reconnectAttempts` on connectivity recovery, and resumed `.disconnected` clients whose retry budget was exhausted while offline without overriding manual `disconnect()` or server-refused closes.
