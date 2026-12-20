@@ -215,3 +215,41 @@ describe("protocol wire formats", () => {
     expect(fakeChannel.subscribe).toHaveBeenCalledTimes(1);
   });
 });
+
+it.each(["idle", "pending", "active"])(
+  "cleans up LiveObjects on removal of a %s channel",
+  async (phase) => {
+    const { default: Channels } = await import("../src/core/channels/channels");
+    const channels = new Channels();
+    const client = {
+      protocolVersion: 2,
+      channels,
+      channelPositions: new Map(),
+      send_event: vi.fn(() => true),
+    };
+    const channel = channels.add("game", client as any);
+    channel.subscriptionPending = phase === "pending";
+    channel.subscribed = phase === "active";
+    const objects = channel.object;
+    const ready = objects.get();
+    if (channel.subscribed) {
+      channel.emit("sockudo:object_sync", {
+        requestId: "1",
+        serial: 1,
+        value: { objectId: "root", map: { entries: {} } },
+      });
+      await ready;
+    }
+    const pending = objects.publish({ counterInc: { number: 1 } });
+    if (channel.subscribed) channel.emit("sockudo:object_ack", { requestId: "2", serial: 2 });
+    Sockudo.prototype.unsubscribe.call(client, "game");
+    if (phase !== "active") await expect(ready).rejects.toThrow("disconnected");
+    await expect(pending).rejects.toThrow("disconnected");
+    if (phase === "pending") channels.disconnect();
+    expect(channels.find("game")).toBeUndefined();
+    expect(channels.add("game", client as any)).not.toBe(channel);
+    await expect(objects.get()).rejects.toThrow("disconnected");
+    expect(objects.state).toBe("disconnected");
+    expect(objects.resolve([])).toBeUndefined();
+  },
+);

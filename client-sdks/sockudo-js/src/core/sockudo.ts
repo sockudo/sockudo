@@ -634,7 +634,7 @@ export default class Sockudo {
       channel = this.channels.remove(channel_name);
       if (channel && channel.subscribed) {
         channel.unsubscribe();
-      }
+      } else channel?.disconnect();
     }
 
     this.channelPositions.delete(channel_name);

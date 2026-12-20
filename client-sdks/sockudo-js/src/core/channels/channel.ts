@@ -376,9 +376,9 @@ export default class Channel extends EventsDispatcher {
 
   /** Signals disconnection to the channel. For internal use only. */
   disconnect() {
-    this.liveObjects?.disconnect();
     this.subscribed = false;
     this.subscriptionPending = false;
+    this.liveObjects?.disconnect();
   }
 
   /** Handles a SockudoEvent. For internal use only.
@@ -439,6 +439,12 @@ export default class Channel extends EventsDispatcher {
     this.authorize(
       this.sockudo.connection.socket_id,
       (error: Error | null, data: ChannelAuthorizationData) => {
+        if (!this.subscriptionPending) return;
+        if (this.subscriptionCancelled) {
+          this.subscriptionPending = false;
+          this.sockudo.unsubscribe(this.name);
+          return;
+        }
         if (error) {
           this.subscriptionPending = false;
           // Why not bind to 'subscription_error' a level up, and log there?
@@ -605,16 +611,20 @@ export default class Channel extends EventsDispatcher {
 
   /** Sends an unsubscription request. For internal use only. */
   unsubscribe() {
-    this.liveObjects?.disconnect();
     this.subscribed = false;
-    this.sockudo.send_event(prefixedEvent("unsubscribe"), {
-      channel: this.name,
-    });
+    try {
+      this.sockudo.send_event(prefixedEvent("unsubscribe"), {
+        channel: this.name,
+      });
+    } finally {
+      this.liveObjects?.disconnect();
+    }
   }
 
   /** Cancels an in progress subscription. For internal use only. */
   cancelSubscription() {
     this.subscriptionCancelled = true;
+    this.liveObjects?.disconnect();
   }
 
   /** Reinstates an in progress subscripiton. For internal use only. */

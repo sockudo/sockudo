@@ -243,3 +243,71 @@ it("reconciles pinned IDs against an authoritative detached dictionary after lag
   expect(events.mock.calls[0][0].message.operation.action).toBe("object.delete");
   expect(() => pinned.increment()).toThrow("deleted");
 });
+
+it("keeps pinned cyclic maps complete when aliases are reordered or removed", async () => {
+  const channel = new Channel("private-game", {
+    protocolVersion: 2,
+    send_event: () => true,
+  } as any);
+  channel.subscribed = true;
+  const ready = channel.object.get();
+  const map = (objectId: string, label: string, peer: object) => ({
+    objectId,
+    map: { entries: { label: { data: { string: label } }, peer: { data: peer } } },
+  });
+  const a = { data: map("map:a", "A", map("map:b", "B", { objectId: "map:a" })) };
+  const b = { data: map("map:b", "B", map("map:a", "A", { objectId: "map:b" })) };
+  const snapshot = (entries: object) => ({ objectId: "root", map: { entries } });
+  channel.emit("sockudo:object_sync", {
+    requestId: "1",
+    serial: 1,
+    value: snapshot({ a, b }),
+  });
+  const root = await ready;
+  const first = root.get("a").instance();
+  const second = root.get("b").instance();
+  const verify = () => {
+    expect(first.compact()).toEqual({ label: "A", peer: { label: "B", peer: undefined } });
+    expect(second.compactJson()).toEqual({ label: "B", peer: { label: "A", peer: undefined } });
+    expect(first.get("peer").get("peer").get("label").value()).toBe("A");
+    expect(root.at("a.peer.peer.label").value()).toBe("A");
+  };
+  verify();
+  channel.emit("sockudo:object", { serial: 2, value: snapshot({ b, a }) });
+  verify();
+  channel.emit("sockudo:object", {
+    serial: 3,
+    baseSerial: 2,
+    patch: [{ op: "remove", path: "/map/entries/b" }],
+  });
+  verify();
+});
+
+it("cancels queued object calls without losing a pending channel subscription", async () => {
+  const send_event = vi.fn(() => true);
+  const channel = new Channel("private-game", { protocolVersion: 2, send_event } as any);
+  channel.subscriptionPending = true;
+  const ready = channel.object.get();
+  const write = channel.object.publish({ counterInc: { number: 1 } });
+  channel.cancelSubscription();
+  expect(channel.object.state).toBe("disconnected");
+  expect(channel.subscriptionPending).toBe(true);
+  await expect(ready).rejects.toThrow("disconnected");
+  await expect(write).rejects.toThrow("disconnected");
+  channel.reinstateSubscription();
+  channel.subscribed = true;
+  channel.emit("sockudo:subscription_succeeded");
+  expect(send_event).toHaveBeenCalledOnce();
+  expect(send_event).toHaveBeenCalledWith(
+    "sockudo:object_sync",
+    { requestId: "3", delta: true },
+    channel.name,
+  );
+  channel.emit("sockudo:object_sync", {
+    requestId: "3",
+    serial: 3,
+    value: { objectId: "root", map: { entries: {} } },
+  });
+  await channel.object.get();
+  expect(channel.object.state).toBe("synced");
+});

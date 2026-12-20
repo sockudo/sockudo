@@ -35,6 +35,11 @@ export type PathObjectSubscriptionOptions = { depth?: number };
 type Listener = (event: PathObjectEvent) => void;
 type Patch = { op: "add" | "replace" | "remove"; path: string; value?: unknown };
 
+function removed(channel: Channel) {
+  const registry = channel.sockudo.channels;
+  return channel.subscriptionCancelled || (registry && registry.find(channel.name) !== channel);
+}
+
 // Clone touched dictionaries once. No traversal through prototypes, including for
 // legitimate map keys such as "__proto__". A rejected patch leaves root intact.
 function applyPatch(root: Node, patch: Patch[]): Node | undefined {
@@ -163,12 +168,31 @@ function leaf(value: unknown): Node {
   throw new TypeError("Unsupported LiveObjects value");
 }
 
-function compact(node: Node | undefined, asJson: boolean): unknown {
+function compact(
+  node: Node | undefined,
+  asJson: boolean,
+  owner?: RealtimeObject,
+  ancestors?: Set<string>,
+): unknown {
   if (!node) return undefined;
-  if (node.map)
-    return Object.fromEntries(
-      Object.entries(node.map.entries).map(([key, entry]) => [key, compact(entry.data, asJson)]),
+  // A pinned subtree has a different starting point from the wire snapshot.
+  // Resolve cut edges by ID and stop only at cycles on this specific path.
+  const id = node.objectId;
+  if (owner && id) {
+    if (ancestors?.has(id)) return undefined;
+    if (!node.map && !node.counter) node = owner.find(id) ?? node;
+  }
+  if (node.map) {
+    if (owner && id) (ancestors ??= new Set()).add(id);
+    const result = Object.fromEntries(
+      Object.entries(node.map.entries).map(([key, entry]) => [
+        key,
+        compact(entry.data, asJson, owner, ancestors),
+      ]),
     );
+    if (id) ancestors?.delete(id);
+    return result;
+  }
   if (node.json != null) return JSON.parse(node.json);
   if (node.bytes != null) return asJson ? node.bytes : decode(node.bytes);
   return node.counter?.data.number ?? node.number ?? node.string ?? node.boolean;
@@ -326,6 +350,7 @@ export class Instance {
   }
   private current() {
     if (this.lifetime?.deleted) throw new Error("LiveObject has been deleted");
+    if (this.owner.state === "disconnected") throw new Error("Channel disconnected");
     if (this.id) this.last = this.owner.find(this.id) ?? this.last;
     return this.last;
   }
@@ -344,10 +369,10 @@ export class Instance {
     return n.map ? undefined : compact(n, false);
   }
   compact() {
-    return compact(this.current(), false);
+    return compact(this.current(), false, this.owner);
   }
   compactJson() {
-    return compact(this.current(), true);
+    return compact(this.current(), true, this.owner);
   }
   size() {
     const m = this.current().map;
@@ -448,13 +473,18 @@ export class RealtimeObject {
     let index = this.indexes.get(root);
     if (!index) {
       index = new Map();
-      const visit = (node: Node) => {
-        if (node.objectId) index.set(node.objectId, node);
-        for (const { data } of Object.values(node.map?.entries ?? {})) {
-          if (data?.map || data?.counter) visit(data);
+      // Breadth-first traversal prefers the least nested expansion. Never
+      // replace it with a copy truncated by an ancestor on another path.
+      const queue = [root];
+      for (const node of queue) {
+        if (node.objectId) {
+          if (index.has(node.objectId)) continue;
+          index.set(node.objectId, node);
         }
-      };
-      visit(root);
+        for (const { data } of Object.values(node.map?.entries ?? {})) {
+          if (data?.map || data?.counter) queue.push(data);
+        }
+      }
       this.indexes.set(root, index);
     }
     return index.get(id);
@@ -486,7 +516,9 @@ export class RealtimeObject {
   private waiting = new Map<string, Frame>();
 
   constructor(private channel: Channel) {
-    channel.bind("sockudo:object", (frame: Frame) => this.update(frame));
+    channel.bind("sockudo:object", (frame: Frame) => {
+      if (channel.subscribed && !channel.subscriptionCancelled) this.update(frame);
+    });
     channel.bind("sockudo:object_sync", (frame: Frame) => {
       const finish = this.pending.get(frame.requestId);
       if (!finish) return;
@@ -512,6 +544,7 @@ export class RealtimeObject {
     void this.synchronize().catch((error) => this.channel.emit("sockudo:object_error", error));
   }
   private synchronize() {
+    if (removed(this.channel)) return Promise.reject(new Error("Channel disconnected"));
     if (this.syncing) return this.syncing;
     const pending = this.request()
       .then((frame) => {
@@ -589,7 +622,12 @@ export class RealtimeObject {
   }
 
   resolve(keys: string[], root = this.root) {
-    return keys.reduce<Node | undefined>((node, key) => node?.map?.entries[key]?.data, root);
+    return keys.reduce<Node | undefined>((node, key) => {
+      const child = node?.map?.entries[key]?.data;
+      return child?.objectId && !child.map && !child.counter
+        ? (this.lookup(child.objectId, root) ?? child)
+        : child;
+    }, root);
   }
 
   watch(object: PathObject, keys: string[], listener: Listener, depth = Infinity) {
@@ -625,6 +663,9 @@ export class RealtimeObject {
 
   private request(operations?: ObjectOperation[]): Promise<Frame> {
     const channel = this.channel;
+    if (removed(channel)) {
+      return Promise.reject(new Error("Channel disconnected"));
+    }
     if (channel.sockudo.protocolVersion !== 2 || channel.name.startsWith("private-encrypted-")) {
       return Promise.reject(new Error("LiveObjects requires an unencrypted Protocol V2 channel"));
     }

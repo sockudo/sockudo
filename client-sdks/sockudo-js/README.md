@@ -603,6 +603,10 @@ if (pinned) {
 The optional message describes the operation action and target object ID.
 A batch or a fresh snapshot can result in a single notification. Use
 `channel.object.state` to read the current synchronization status.
+Unsubscribing clears the local snapshot and rejects pending requests, including
+those waiting for the channel to attach. After removing a channel, use the
+new subscription's `channel.object`. Pinned maps resolve aliases by object ID.
+When compacting a cycle, only the link back to an ancestor becomes `undefined`.
 
 The SDK starts with a full snapshot and requests incremental updates.
 It ignores stale revisions and resynchronizes if a patch does not match

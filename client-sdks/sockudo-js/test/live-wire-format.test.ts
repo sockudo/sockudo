@@ -503,6 +503,20 @@ it.runIf(liveTestsEnabled())(
       await channel.object.publish({ objectId: pinned.id, objectDelete: {} });
       expect(changes).toEqual(["counter.inc", "counter.inc", "object.delete"]);
       expect(() => pinned.value()).toThrow("deleted");
+      await root.set("left", LiveMap.create({ name: "Left" }));
+      await root.set("right", LiveMap.create({ name: "Right" }));
+      const left = root.get("left").instance();
+      const right = root.get("right").instance();
+      await left.set("peer", right);
+      await right.set("peer", left);
+      expect(left.compact()).toMatchObject({ peer: { name: "Right" } });
+      expect(right.compact()).toMatchObject({ peer: { name: "Left" } });
+      await root.remove("right");
+      expect(right.compact()).toMatchObject({ peer: { name: "Left" } });
+      client.unsubscribe(channel.name);
+      expect(channel.object.state).toBe("disconnected");
+      expect(root.compact()).toBeUndefined();
+      await expect(channel.object.get()).rejects.toThrow("disconnected");
     } finally {
       client.disconnect();
     }
