@@ -1,6 +1,13 @@
 import Foundation
 import Sodium
 
+enum SubscriptionState {
+  case unsubscribed
+  case authorizing(attempt: UUID, socketID: String)
+  case subscribing(cancelled: Bool)
+  case subscribed
+}
+
 @SockudoActor public class Channel: Sendable {
   public let name: String
   unowned let client: SockudoClient
@@ -12,9 +19,21 @@ import Sodium
     return instance
   }
   let dispatcher: EventDispatcher
-  var isSubscribed = false
-  var subscriptionPending = false
-  var subscriptionCancelled = false
+  var subscriptionState: SubscriptionState = .unsubscribed
+  var isSubscribed: Bool {
+    if case .subscribed = subscriptionState { return true }
+    return false
+  }
+  var subscriptionPending: Bool {
+    switch subscriptionState {
+    case .authorizing, .subscribing: true
+    case .unsubscribed, .subscribed: false
+    }
+  }
+  var subscriptionCancelled: Bool {
+    if case .subscribing(true) = subscriptionState { return true }
+    return false
+  }
   var subscriptionCount: Int?
   public internal(set) var attachSerial: Int64?
   var tagsFilter: FilterNode?
@@ -125,105 +144,180 @@ import Sodium
       .success(ChannelAuthorizationData(auth: "", channelData: nil, sharedSecret: nil)))
   }
 
+  func onAuthorized(_ data: ChannelAuthorizationData) -> ChannelAuthorizationData {
+    data
+  }
+
   func subscribeIfPossible() {
-    if subscriptionPending, subscriptionCancelled {
-      subscriptionCancelled = false
-    } else if subscriptionPending == false, client.connectionState == .connected {
+    switch subscriptionState {
+    case .subscribing(true):
+      subscriptionState = .subscribing(cancelled: false)
+    case .unsubscribed where client.connectionState == .connected:
       subscribe()
+    case .authorizing, .subscribing, .subscribed, .unsubscribed:
+      break
     }
   }
 
   func subscribe() {
-    guard isSubscribed == false else { return }
-    subscriptionPending = true
-    subscriptionCancelled = false
-    authorize(socketID: client.socketID ?? "") { [weak self] result in
+    guard case .unsubscribed = subscriptionState,
+      let targetSocketID = client.socketID,
+      targetSocketID.isEmpty == false
+    else { return }
+
+    let attempt = UUID()
+    subscriptionState = .authorizing(attempt: attempt, socketID: targetSocketID)
+
+    authorize(socketID: targetSocketID) { [weak self] result in
       Task { @SockudoActor in
-        guard let self else { return }
-        switch result {
-        case .failure(let error):
-          self.subscriptionPending = false
-          self.dispatcher.emit(
-            self.client.p.event("subscription_error"),
-            data: [
-              "type": "AuthError",
-              "error": error.localizedDescription,
-            ])
-        case .success(let data):
-          var payload: [String: Any] = [
-            "auth": data.auth,
-            "channel": self.name,
-          ]
-          if let channelData = data.channelData {
-            payload["channel_data"] = channelData
-          }
-          if self.eventsFilter != nil || self.expressionFilter != nil {
-            var filterPayload: [String: Any] = [:]
-            if let eventsFilter = self.eventsFilter {
-              filterPayload["events"] = eventsFilter
-            }
-            if let filter = self.tagsFilter, let filterJSON = try? JSON.encodeData(filter),
-              let tags = try? JSON.decode(filterJSON)
-            {
-              filterPayload["tags"] = tags
-            }
-            if let expression = self.expressionFilter {
-              filterPayload["expression"] = expression.subscriptionValue
-            }
-            payload["filter"] = filterPayload
-          } else if let filter = self.tagsFilter, let filterJSON = try? JSON.encodeData(filter),
-            let json = try? JSON.decode(filterJSON)
-          {
-            payload["tags_filter"] = json
-          }
-          if let deltaSettings = self.deltaSettings {
-            payload["delta"] = deltaSettings.subscriptionValue()
-          }
-          if let rewind = self.rewind {
-            payload["rewind"] = rewind.subscriptionValue()
-          }
-          if self.annotationSubscribe {
-            payload["modes"] = ["SUBSCRIBE", "ANNOTATION_SUBSCRIBE"]
-          }
-          do {
-            _ = try self.client.sendEvent(
-              name: self.client.p.event("subscribe"), data: payload, channel: nil)
-          } catch {
-            self.subscriptionPending = false
-            self.dispatcher.emit(
-              self.client.p.event("subscription_error"),
-              data: [
-                "type": "ConnectionError",
-                "error": error.localizedDescription,
-              ])
-          }
-        }
+        self?.completeAuthorization(result, attempt: attempt, targetSocketID: targetSocketID)
       }
     }
   }
 
-  func unsubscribe() {
+  private func completeAuthorization(
+    _ result: Result<ChannelAuthorizationData, Error>,
+    attempt: UUID,
+    targetSocketID: String
+  ) {
+    guard case .authorizing(attempt, targetSocketID) = subscriptionState,
+      client.connectionState == .connected,
+      client.socketID == targetSocketID,
+      client.channel(named: name) === self
+    else { return }
+
+    switch result {
+    case .failure(let error):
+      subscriptionState = .unsubscribed
+      dispatcher.emit(
+        client.p.event("subscription_error"),
+        data: [
+          "type": "AuthError",
+          "error": error.localizedDescription,
+        ])
+    case .success(let data):
+      let committed = onAuthorized(data)
+      let payload = buildSubscribePayload(auth: committed)
+      subscriptionState = .subscribing(cancelled: false)
+      do {
+        let sent = try client.sendEvent(
+          name: client.p.event("subscribe"), data: payload, channel: nil)
+        if sent == false {
+          subscriptionState = .unsubscribed
+        }
+      } catch {
+        subscriptionState = .unsubscribed
+        dispatcher.emit(
+          client.p.event("subscription_error"),
+          data: [
+            "type": "ConnectionError",
+            "error": error.localizedDescription,
+          ])
+      }
+    }
+  }
+
+  private func buildSubscribePayload(auth: ChannelAuthorizationData) -> [String: Any] {
+    var payload: [String: Any] = [
+      "auth": auth.auth,
+      "channel": name,
+    ]
+    if let channelData = auth.channelData {
+      payload["channel_data"] = channelData
+    }
+    if eventsFilter != nil || expressionFilter != nil {
+      var filterPayload: [String: Any] = [:]
+      if let eventsFilter {
+        filterPayload["events"] = eventsFilter
+      }
+      if let filter = tagsFilter, let filterJSON = try? JSON.encodeData(filter),
+        let tags = try? JSON.decode(filterJSON)
+      {
+        filterPayload["tags"] = tags
+      }
+      if let expression = expressionFilter {
+        filterPayload["expression"] = expression.subscriptionValue
+      }
+      payload["filter"] = filterPayload
+    } else if let filter = tagsFilter, let filterJSON = try? JSON.encodeData(filter),
+      let json = try? JSON.decode(filterJSON)
+    {
+      payload["tags_filter"] = json
+    }
+    if let deltaSettings {
+      payload["delta"] = deltaSettings.subscriptionValue()
+    }
+    if let rewind {
+      payload["rewind"] = rewind.subscriptionValue()
+    }
+    if annotationSubscribe {
+      payload["modes"] = ["SUBSCRIBE", "ANNOTATION_SUBSCRIBE"]
+    }
+    return payload
+  }
+
+  func disconnectLiveObjects() {
     liveObjects?.disconnect()
-    isSubscribed = false
+  }
+
+  func unsubscribe() {
+    subscriptionState = .unsubscribed
     attachSerial = nil
     _ = try? client.sendEvent(
       name: client.p.event("unsubscribe"), data: ["channel": name], channel: nil)
+    disconnectLiveObjects()
   }
 
   func disconnect() {
-    liveObjects?.disconnect()
-    isSubscribed = false
-    subscriptionPending = false
+    let wasCancelled = subscriptionCancelled
+    subscriptionState = .unsubscribed
     attachSerial = nil
+    if wasCancelled {
+      client.removeChannelIfPresent(name, expected: self)
+    }
+    disconnectLiveObjects()
+  }
+
+  func completeCancelledSubscription() {
+    subscriptionState = .unsubscribed
+    unsubscribe()
+  }
+
+  func markSubscriptionSucceeded() {
+    subscriptionState = .subscribed
+  }
+
+  func prepareSubscriptionError(
+    code: Int?,
+    message: String,
+    isAuthFailure: Bool
+  ) -> (@SockudoActor () -> Void)? {
+    guard case .subscribing(let cancelled) = subscriptionState else { return nil }
+    subscriptionState = .unsubscribed
+    if cancelled || client.channel(named: name) !== self {
+      client.removeChannelIfPresent(name, expected: self)
+      return nil
+    }
+    return { [weak self] in
+      guard let self else { return }
+      var payload: [String: Any] = [
+        "type": isAuthFailure ? "AuthError" : "ChannelError",
+        "error": message,
+      ]
+      if let code {
+        payload["code"] = code
+      }
+      self.dispatcher.emit(self.client.p.event("subscription_error"), data: payload)
+    }
   }
 
   func handle(event: SockudoEvent) {
     let p = client.p
     if event.event == p.internal("subscription_succeeded") {
-      subscriptionPending = false
-      isSubscribed = true
+      let wasCancelled = subscriptionCancelled
+      markSubscriptionSucceeded()
       attachSerial = Self.extractAttachSerial(from: event.data)
-      if subscriptionCancelled {
+      if wasCancelled {
         client.unsubscribe(name)
       } else {
         drainUnsentEvents()
@@ -386,9 +480,21 @@ import Sodium
     completion: @escaping @Sendable (Result<ChannelAuthorizationData, Error>) -> Void
   ) {
     client.config.channelAuthorizer(
-      ChannelAuthorizationRequest(socketID: socketID, channelName: name),
-      completion
-    )
+      ChannelAuthorizationRequest(socketID: socketID, channelName: name)
+    ) { [name] result in
+      switch result {
+      case .success(let data)
+        where data.auth.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty:
+        completion(
+          .failure(
+            SockudoError.authFailure(
+              statusCode: nil,
+              message: "Empty auth token returned for channel '\(name)'"
+            )))
+      default:
+        completion(result)
+      }
+    }
   }
 }
 
@@ -496,18 +602,7 @@ import Sodium
         case .failure:
           completion(result)
         case .success(let data):
-          if let channelData = data.channelData,
-            let channelDataAny = try? JSON.decodeString(channelData),
-            let dictionary = channelDataAny as? [String: Any],
-            let userID = dictionary["user_id"] as? String
-          {
-            self.members.setMyID(userID)
-            completion(.success(data))
-            return
-          }
-
-          if let userID = self.client.user.userID {
-            self.members.setMyID(userID)
+          if self.extractUserID(from: data) != nil {
             completion(.success(data))
           } else {
             completion(
@@ -522,13 +617,31 @@ import Sodium
     }
   }
 
+  override func onAuthorized(_ data: ChannelAuthorizationData) -> ChannelAuthorizationData {
+    if let userID = extractUserID(from: data) {
+      members.setMyID(userID)
+    }
+    return data
+  }
+
+  private func extractUserID(from data: ChannelAuthorizationData) -> String? {
+    if let channelData = data.channelData,
+      let channelDataAny = try? JSON.decodeString(channelData),
+      let dictionary = channelDataAny as? [String: Any],
+      let userID = dictionary["user_id"] as? String
+    {
+      return userID
+    }
+    return client.user.userID
+  }
+
   override func handle(event: SockudoEvent) {
     let p = client.p
     if event.event == p.internal("subscription_succeeded") {
-      subscriptionPending = false
-      isSubscribed = true
+      let wasCancelled = subscriptionCancelled
+      markSubscriptionSucceeded()
       attachSerial = Channel.extractAttachSerial(from: event.data)
-      if subscriptionCancelled {
+      if wasCancelled {
         client.unsubscribe(name)
       } else if let data = event.data as? [String: Any] {
         drainUnsentEvents()
@@ -645,8 +758,7 @@ import Sodium
         case .failure:
           completion(result)
         case .success(let data):
-          guard let secret = data.sharedSecret, let decoded = Data(base64Encoded: secret)
-          else {
+          guard let secret = data.sharedSecret, Data(base64Encoded: secret) != nil else {
             completion(
               .failure(
                 SockudoError.authFailure(
@@ -656,14 +768,19 @@ import Sodium
                 )))
             return
           }
-          self.sharedSecret = Array(decoded)
-          completion(
-            .success(
-              ChannelAuthorizationData(
-                auth: data.auth, channelData: data.channelData, sharedSecret: nil)))
+          // Validate base64 here; commit sharedSecret in onAuthorized() after the stale check.
+          completion(.success(data))
         }
       }
     }
+  }
+
+  override func onAuthorized(_ data: ChannelAuthorizationData) -> ChannelAuthorizationData {
+    if let secret = data.sharedSecret, let decoded = Data(base64Encoded: secret) {
+      sharedSecret = Array(decoded)
+    }
+    return ChannelAuthorizationData(
+      auth: data.auth, channelData: data.channelData, sharedSecret: nil)
   }
 
   override public func trigger(event: String, data: Any) throws -> Bool {
@@ -689,28 +806,41 @@ import Sodium
       return
     }
 
+    let cipherBytes = Array(ciphertextData)
+    let nonceBytes = Array(nonceData)
     guard
       let decrypted = sodium.secretBox.open(
-        authenticatedCipherText: Array(ciphertextData), secretKey: secret,
-        nonce: Array(nonceData))
+        authenticatedCipherText: cipherBytes, secretKey: secret, nonce: nonceBytes)
     else {
-      super.authorize(socketID: client.socketID ?? "") { [weak self] result in
+      guard let targetSocketID = client.socketID, targetSocketID.isEmpty == false else { return }
+      super.authorize(socketID: targetSocketID) { [weak self] result in
         Task { @SockudoActor in
-          guard let self else { return }
-          if case .success(let authData) = result,
-            let sharedSecret = authData.sharedSecret,
-            let refreshedData = Data(base64Encoded: sharedSecret)
-          {
-            self.sharedSecret = Array(refreshedData)
-            self.handle(event: event)
+          guard let self,
+            self.client.socketID == targetSocketID,
+            self.client.channel(named: self.name) === self,
+            self.isSubscribed
+          else { return }
+          guard case .success(let authData) = result else { return }
+          _ = self.onAuthorized(authData)
+          guard let refreshedSecret = self.sharedSecret,
+            let retried = self.sodium.secretBox.open(
+              authenticatedCipherText: cipherBytes, secretKey: refreshedSecret, nonce: nonceBytes)
+          else {
+            Logger.error("Failed to decrypt event with new key. Dropping encrypted event")
+            return
           }
+          self.emitDecrypted(eventName: event.event, decrypted: retried)
         }
       }
       return
     }
 
+    emitDecrypted(eventName: event.event, decrypted: decrypted)
+  }
+
+  private func emitDecrypted(eventName: String, decrypted: Bytes) {
     let bytes = Data(decrypted)
     let value = (try? JSON.decode(bytes)) ?? String(decoding: bytes, as: UTF8.self)
-    dispatcher.emit(event.event, data: value)
+    dispatcher.emit(eventName, data: value)
   }
 }

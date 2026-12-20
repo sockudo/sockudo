@@ -3,6 +3,31 @@ import Testing
 @testable import SockudoSwift
 
 @Test @SockudoActor
+func liveObjectsDisconnectOnChannelRemoval() throws {
+  let client = try SockudoClient("key", options: .init(cluster: "local", protocolVersion: 2))
+  defer { client.disconnect() }
+
+  let idle = client.subscribe("idle")
+  let idleObject = idle.object
+  client.unsubscribe("idle")
+  #expect(idleObject.state == .disconnected)
+
+  let pending = client.subscribe("pending")
+  pending.subscriptionState = .subscribing(cancelled: false)
+  let pendingObject = pending.object
+  client.unsubscribe("pending")
+  #expect(pendingObject.state == .disconnected)
+  #expect(pending.subscriptionCancelled)
+
+  let active = client.subscribe("active")
+  active.markSubscriptionSucceeded()
+  let activeObject = active.object
+  client.unsubscribe("active")
+  #expect(activeObject.state == .disconnected)
+  #expect(!active.isSubscribed)
+}
+
+@Test @SockudoActor
 func liveObjectsBatch() throws {
   var ops = [[String: Any]]()
   let batch = BatchContext([]) { ops.append($0) }

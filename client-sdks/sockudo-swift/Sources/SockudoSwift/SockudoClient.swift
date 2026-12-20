@@ -39,6 +39,8 @@ import Network
     public var maxReconnectGapInSeconds: Double = 120
     /// Fraction of the reconnect delay to randomize, 0 (off) to 1 (full jitter).
     public var reconnectJitter: Double = 0
+    /// Maximum random delay in milliseconds added to immediate 4200–4299 retries (0 = immediate).
+    public var retryJitterMs: Int = 0
 
     public init(
       cluster: String,
@@ -75,7 +77,8 @@ import Network
       appendRollupWindow: Int? = nil,
       maxReconnectAttempts: Int? = 6,
       maxReconnectGapInSeconds: Double = 120,
-      reconnectJitter: Double = 0
+      reconnectJitter: Double = 0,
+      retryJitterMs: Int = 0
     ) {
       self.cluster = cluster
       self.protocolVersion = protocolVersion
@@ -112,6 +115,7 @@ import Network
       self.maxReconnectAttempts = maxReconnectAttempts
       self.maxReconnectGapInSeconds = maxReconnectGapInSeconds
       self.reconnectJitter = reconnectJitter
+      self.retryJitterMs = retryJitterMs
     }
   }
 
@@ -131,7 +135,7 @@ import Network
   private nonisolated let messageProcessor: MessageProcessor
   var config: ResolvedConfiguration
   public private(set) var connectionState: ConnectionState = .initialized
-  public private(set) var socketID: String?
+  public var socketID: String? { transport.socketID }
   public private(set) var capabilityTokenAuth: CapabilityTokenAuthData?
   public private(set) var lastCapabilityTokenExpired: CapabilityTokenExpiredData?
   public let user: UserFacade
@@ -139,9 +143,12 @@ import Network
 
   let dispatcher = EventDispatcher()
   private var channels: [String: Channel] = [:]
+  private var cancelledPendingChannels: [String: Channel] = [:]
   private let urlSession: URLSession
   private let webSocketDelegate = WebSocketDelegate()
-  private var webSocketTask: URLSessionWebSocketTask?
+  private let webSocketFactory: WebSocketTaskFactory
+  private var transport: TransportState = .idle
+  private var activeTokenRefresh: UUID?
   private let activityTimer = SockudoTimer()
   private let unavailableTimer = SockudoTimer()
   private let retryTimer = SockudoTimer()
@@ -153,13 +160,23 @@ import Network
   private var currentTransport: Transport?
   private var attemptedFallback = false
   private var manuallyDisconnected = false
-  private var terminalEventHandled = false
-  private var tokenRequestInFlight = false
+  private var retryBudgetExhausted = false
   private var initialCapabilityTokenUsed = false
   var reconnectAttempts = 0
   private var cachedDeltaStats: DeltaStats?
 
-  public init(_ key: String, options: Options, urlSession: URLSession? = nil) throws {
+  var isReachabilityMonitoringStarted: Bool { reachability.hasStarted }
+
+  public convenience init(_ key: String, options: Options, urlSession: URLSession? = nil) throws {
+    try self.init(key, options: options, urlSession: urlSession, webSocketFactory: nil)
+  }
+
+  init(
+    _ key: String,
+    options: Options,
+    urlSession: URLSession? = nil,
+    webSocketFactory: WebSocketTaskFactory?
+  ) throws {
     guard key.isEmpty == false else { throw SockudoError.invalidAppKey }
     guard options.cluster.isEmpty == false else {
       throw SockudoError.invalidOptions("Options must provide a cluster")
@@ -191,22 +208,28 @@ import Network
     self.user = UserFacade()
     self.watchlist = WatchlistFacade()
     let configuration = URLSessionConfiguration.default
-    configuration.waitsForConnectivity = true
-    self.urlSession =
+    // Fail fast on TCP refusal/offline so SockudoClient's backoff + ReachabilityMonitor
+    // drive reconnects instead of URLSession parking the task waiting for a path change.
+    configuration.waitsForConnectivity = false
+    let resolvedSession =
       urlSession
       ?? URLSession(
         configuration: configuration, delegate: webSocketDelegate, delegateQueue: nil)
+    self.urlSession = resolvedSession
+    let delegate = self.webSocketDelegate
+    self.webSocketFactory =
+      webSocketFactory
+      ?? { url, didClose in
+        let task = resolvedSession.webSocketTask(with: url)
+        delegate.didClose = { closedTask, code, reason in
+          didClose(closedTask, code, reason)
+        }
+        return task
+      }
 
     reachability.stateDidChange = { [weak self] isOnline in
       Task { @SockudoActor in
-        guard let self else { return }
-        if isOnline {
-          if self.connectionState == .connecting || self.connectionState == .unavailable {
-            self.scheduleRetry(after: 0)
-          }
-        } else if self.webSocketTask != nil {
-          self.sendPing()
-        }
+        self?.handleReachabilityChange(isOnline: isOnline)
       }
     }
 
@@ -338,7 +361,11 @@ import Network
       channel.rewind = options.rewind
       channel.annotationSubscribe = options.annotationSubscribe
     }
-    channel.subscribeIfPossible()
+    // If an earlier subscribe frame for this channel is awaiting a server reply after
+    // unsubscribe(), defer subscribing the replacement until that reply settles.
+    if cancelledPendingChannels[name] == nil {
+      channel.subscribeIfPossible()
+    }
     return channel
   }
 
@@ -347,11 +374,17 @@ import Network
   }
 
   public func unsubscribe(_ name: String) {
-    if let channel = channels[name], channel.subscriptionPending {
-      channel.subscriptionCancelled = true
-    } else if let channel = channels.removeValue(forKey: name) {
+    if let channel = channels.removeValue(forKey: name) {
       channel.clearUnsentEvents()
-      if channel.isSubscribed {
+      switch channel.subscriptionState {
+      case .unsubscribed, .authorizing:
+        channel.disconnect()
+      case .subscribing:
+        channel.subscriptionState = .subscribing(cancelled: true)
+        cancelledPendingChannels[name] = channel
+        // The channel must await its server reply, but object requests can stop now.
+        channel.disconnectLiveObjects()
+      case .subscribed:
         channel.unsubscribe()
       }
     }
@@ -359,39 +392,81 @@ import Network
     Task { [messageProcessor] in await messageProcessor.clearDeltaState(name) }
   }
 
+  func removeChannelIfPresent(_ name: String, expected: Channel) {
+    if channels[name] === expected {
+      channels.removeValue(forKey: name)
+    }
+  }
+
+  func handleReachabilityChange(isOnline: Bool) {
+    if isOnline {
+      if connectionState == .disconnected, retryBudgetExhausted, manuallyDisconnected == false {
+        connect()
+      } else if connectionState == .connecting
+        || connectionState == .reconnecting
+        || connectionState == .unavailable
+      {
+        reconnectAttempts = 0
+        scheduleRetry(after: 0)
+      }
+    } else if transport.session != nil {
+      sendPing()
+    }
+  }
+
   public func connect() {
-    guard webSocketTask == nil, tokenRequestInFlight == false else { return }
+    guard transport.isIdle, connectionState != .connecting else { return }
+    retryTimer.cancel()
+    clearUnavailableTimer()
     let transports = transportSequence()
     guard transports.isEmpty == false else {
       updateState(.failed)
       return
     }
     manuallyDisconnected = false
-    terminalEventHandled = false
+    retryBudgetExhausted = false
     attemptedFallback = false
     reconnectAttempts = 0
     updateState(.connecting)
-    openWebSocketAfterInitialAuth(using: transports[0])
+    guard manuallyDisconnected == false, transport.isIdle else { return }
+    reachability.start()
     setUnavailableTimer()
+    openWebSocketAfterInitialAuth(using: transports[0])
   }
 
   public func disconnect() {
     manuallyDisconnected = true
-    terminalEventHandled = true
+    retryBudgetExhausted = false
     reconnectAttempts = 0
     invalidateTimers()
-    webSocketTask?.cancel(with: .normalClosure, reason: nil)
-    webSocketTask = nil
+    teardownTransport(closeCode: .normalClosure)
     currentTransport = nil
-    for channel in channels.values {
-      channel.disconnect()
-    }
     updateState(.disconnected)
   }
 
-  private func openWebSocketAfterInitialAuth(using transport: Transport) {
+  private func teardownTransport(closeCode: URLSessionWebSocketTask.CloseCode = .goingAway) {
+    invalidateActivityTimer()
+    clearUnavailableTimer()
+    invalidateCapabilityTokenRefreshTimer()
+    activeTokenRefresh = nil
+    let previous = transport.session
+    transport = .idle
+    previous?.cancel(with: closeCode)
+    for channel in Array(channels.values) {
+      channel.disconnect()
+    }
+    for channel in cancelledPendingChannels.values {
+      channel.disconnect()
+    }
+    cancelledPendingChannels.removeAll()
+  }
+
+  private func openWebSocketAfterInitialAuth(
+    using preferredTransport: Transport,
+    isReconnect: Bool = false
+  ) {
     guard config.protocolVersion == 2 else {
-      openWebSocket(using: transport)
+      openWebSocket(using: preferredTransport)
       return
     }
     if initialCapabilityTokenUsed == false, let token = config.capabilityToken,
@@ -399,26 +474,36 @@ import Network
     {
       initialCapabilityTokenUsed = true
       scheduleCapabilityTokenRefreshIfNeeded(for: token)
-      openWebSocket(using: transport)
+      openWebSocket(using: preferredTransport)
       return
     }
     guard config.capabilityTokenProvider != nil else {
-      openWebSocket(using: transport)
+      openWebSocket(using: preferredTransport)
       return
     }
 
     initialCapabilityTokenUsed = true
+    let attempt = UUID()
+    transport = .fetchingInitialToken(attempt: attempt)
 
     requestCapabilityToken { [weak self] result in
       Task { @SockudoActor in
-        guard let self else { return }
+        guard let self, case .fetchingInitialToken(attempt) = self.transport else { return }
         switch result {
-        case .success:
-          self.openWebSocket(using: transport)
+        case .success(let token):
+          self.commitCapabilityToken(token)
+          self.openWebSocket(using: preferredTransport)
         case .failure(let error):
+          self.transport = .idle
           self.clearUnavailableTimer()
-          self.updateState(.failed)
-          self.dispatcher.emit("error", data: error)
+          if isReconnect {
+            self.dispatcher.emit("error", data: error)
+            guard self.manuallyDisconnected == false, self.transport.isIdle else { return }
+            self.scheduleRetry(after: self.reconnectDelay(for: .backoff))
+          } else {
+            self.updateState(.failed)
+            self.dispatcher.emit("error", data: error)
+          }
         }
       }
     }
@@ -458,7 +543,7 @@ import Network
   }
 
   func sendEvent(name: String, data: Any, channel: String?) throws -> Bool {
-    guard let webSocketTask else { return false }
+    guard let task = transport.session?.task else { return false }
     var envelope: [String: Any] = [
       "event": name,
       "data": data,
@@ -472,7 +557,7 @@ import Network
       case .string(let text): .string(text)
       case .data(let data): .data(data)
       }
-    webSocketTask.send(message) { error in
+    task.send(message) { error in
       if let error {
         Task { @SockudoActor in
           Logger.error("Send failed", error.localizedDescription)
@@ -483,7 +568,7 @@ import Network
   }
 
   private func subscribeAll() {
-    for channel in channels.values {
+    for channel in Array(channels.values) where cancelledPendingChannels[channel.name] == nil {
       channel.subscribeIfPossible()
     }
   }
@@ -504,25 +589,40 @@ import Network
     return Channel(name: name, client: self)
   }
 
-  private func openWebSocket(using transport: Transport) {
+  private func openWebSocket(using preferredTransport: Transport) {
     do {
-      currentTransport = transport
-      let url = try socketURL(for: transport)
-      let task = urlSession.webSocketTask(with: url)
-      webSocketDelegate.didOpen = { [weak self] in
-        Task { @SockudoActor in self?.readNextMessage() }
-      }
-      webSocketDelegate.didClose = { [weak self] code, reason in
+      currentTransport = preferredTransport
+      let url = try socketURL(for: preferredTransport)
+      let task = webSocketFactory(url) { [weak self] closedTask, code, reason in
         Task { @SockudoActor in
-          self?.handleSocketClosed(code: code, reason: reason)
+          guard let self, self.transport.session?.task === closedTask else { return }
+          self.handleSocketClosed(code: code, reason: reason)
         }
       }
-      webSocketTask = task
+      let session = SocketSession(task: task)
+      transport = .connecting(session)
       task.resume()
+      session.receiveTask = Task { @SockudoActor [weak self, weak session, messageProcessor] in
+        await Self.runReceiveLoop(
+          task: task,
+          messageProcessor: messageProcessor,
+          activeClient: { [weak self, weak session] in
+            guard let self, let session, self.transport.session === session else { return nil }
+            return self
+          }
+        )
+      }
     } catch {
+      transport = .idle
+      clearUnavailableTimer()
       updateState(.failed)
       dispatcher.emit("error", data: error)
     }
+  }
+
+  private func commitCapabilityToken(_ token: String) {
+    config.capabilityToken = token
+    scheduleCapabilityTokenRefreshIfNeeded(for: token)
   }
 
   private func requestCapabilityToken(
@@ -541,16 +641,10 @@ import Network
       return
     }
 
-    guard tokenRequestInFlight == false else { return }
-    tokenRequestInFlight = true
-    provider { [weak self] result in
+    provider { result in
       Task { @SockudoActor in
-        guard let self else { return }
-        self.tokenRequestInFlight = false
         switch result {
         case .success(let token) where token.isEmpty == false:
-          self.config.capabilityToken = token
-          self.scheduleCapabilityTokenRefreshIfNeeded(for: token)
           completion(.success(token))
         case .success:
           completion(
@@ -563,30 +657,41 @@ import Network
     }
   }
 
-  private func readNextMessage() {
-    webSocketTask?.receive { [weak self, messageProcessor] result in
-      guard let self else { return }
-      switch result {
-      case .failure(let error):
-        Task { @SockudoActor in
-          self.dispatcher.emit("error", data: error)
-          self.handleSocketClosed(code: .abnormalClosure, reason: error.localizedDescription)
-        }
-      case .success(let message):
-        Task { @SockudoActor in
-          do {
-            guard let processed = try await messageProcessor.process(message) else {
-              self.readNextMessage()
-              return
-            }
-            self.deliverMessage(processed)
-            self.readNextMessage()
-          } catch {
-            self.dispatcher.emit("error", data: error)
-            self.readNextMessage()
-          }
-        }
+  private static func runReceiveLoop(
+    task: any WebSocketTaskProtocol,
+    messageProcessor: MessageProcessor,
+    activeClient: @SockudoActor () -> SockudoClient?
+  ) async {
+    while !Task.isCancelled {
+      let message: URLSessionWebSocketTask.Message
+      do {
+        message = try await task.receive()
+      } catch is CancellationError {
+        return
+      } catch {
+        guard !Task.isCancelled, let client = activeClient() else { return }
+        client.dispatcher.emit("error", data: error)
+        guard let client = activeClient() else { return }
+        let code = task.closeCode != .invalid ? task.closeCode : .abnormalClosure
+        let reason =
+          task.closeReason.flatMap { String(data: $0, encoding: .utf8) }
+          ?? error.localizedDescription
+        client.handleSocketClosed(code: code, reason: reason)
+        return
       }
+
+      do {
+        let processed = try await messageProcessor.process(message)
+        guard !Task.isCancelled, let client = activeClient() else { return }
+        if let processed {
+          client.deliverMessage(processed)
+        }
+      } catch {
+        guard !Task.isCancelled, let client = activeClient() else { return }
+        client.dispatcher.emit("error", data: error)
+      }
+
+      guard activeClient() != nil else { return }
     }
   }
 
@@ -612,7 +717,8 @@ import Network
         else {
           throw SockudoError.invalidHandshake
         }
-        self.socketID = socketID
+        let session = transport.session
+        transport = .connected(session: session, socketID: socketID)
         let negotiatedTimeout =
           (payload["activity_timeout"] as? Double ?? config.activityTimeout) * 1000
         config.activityTimeout =
@@ -620,6 +726,9 @@ import Network
         reconnectAttempts = 0
         clearUnavailableTimer()
         updateState(.connected, metadata: ["socket_id": socketID])
+        guard transport.session === session, transport.socketID == socketID,
+          connectionState == .connected
+        else { return }
         reachability.start()
         subscribeAll()
         if config.connectionRecovery, channelPositions.isEmpty == false {
@@ -650,7 +759,32 @@ import Network
         user.handleConnected()
       } else {
         if eventName == p.event("error") {
+          let resolution = resolveChannelProtocolError(channelName: event.channel, data: event.data)
+          let session = transport.session
           dispatcher.emit("error", data: event.data)
+          // Check transport (not connectionState): during reconnect the state is .reconnecting.
+          if case .connecting(let current) = transport,
+            current === session,
+            let payload = event.data as? [String: Any],
+            let code = wireInt64(payload["code"]).flatMap(Int.init(exactly:)),
+            code >= 4000,
+            let action = closeAction(forCode: code)
+          {
+            teardownTransport()
+            applyCloseAction(action)
+            return
+          }
+          switch resolution {
+          case .none:
+            break
+          case .notify(let notifications, let resumeNames):
+            for notify in notifications { notify() }
+            for name in resumeNames { channels[name]?.subscribeIfPossible() }
+          case .reconnectToResetCancelled:
+            if transport.session === session, manuallyDisconnected == false {
+              scheduleRetry(after: 0)
+            }
+          }
         } else if eventName == p.event("ping") {
           _ = try? sendEvent(name: p.event("pong"), data: [:], channel: nil)
         } else if eventName == p.event("pong") {
@@ -705,7 +839,14 @@ import Network
               extras: event.extras
             ) : event
           if let channelName = normalizedEvent.channel {
-            channels[channelName]?.handle(event: normalizedEvent)
+            if eventName == p.internal("subscription_succeeded"),
+              let cancelled = cancelledPendingChannels.removeValue(forKey: channelName)
+            {
+              cancelled.completeCancelledSubscription()
+              channels[channelName]?.subscribeIfPossible()
+            } else {
+              channels[channelName]?.handle(event: normalizedEvent)
+            }
           }
           if shouldEmitClientEvent(eventName) {
             dispatcher.emit(
@@ -729,12 +870,19 @@ import Network
 
   private func refreshCapabilityToken() {
     guard config.protocolVersion == 2, config.capabilityTokenProvider != nil else { return }
+    guard activeTokenRefresh == nil else { return }
     invalidateCapabilityTokenRefreshTimer()
+    let refreshID = UUID()
+    let session = transport.session
+    activeTokenRefresh = refreshID
     requestCapabilityToken { [weak self] result in
       Task { @SockudoActor in
-        guard let self else { return }
+        guard let self, self.activeTokenRefresh == refreshID else { return }
+        self.activeTokenRefresh = nil
+        guard self.transport.session === session else { return }
         switch result {
         case .success(let token):
+          self.commitCapabilityToken(token)
           do {
             let sent = try self.sendEvent(
               name: self.p.event("auth"),
@@ -752,6 +900,83 @@ import Network
         }
       }
     }
+  }
+
+  private enum ProtocolErrorResolution {
+    case none
+    case notify([@SockudoActor () -> Void], resume: [String])
+    case reconnectToResetCancelled
+  }
+
+  private static let channelAuthErrorMessages = [
+    "channel requires authentication",
+    "authentication signature required",
+    "invalid signature",
+    "invalid key",
+  ]
+
+  private static func isChannelAuthErrorMessage(_ message: String) -> Bool {
+    let lower = message.lowercased()
+    return channelAuthErrorMessages.contains { lower.contains($0) }
+  }
+
+  private func resolveChannelProtocolError(
+    channelName: String?,
+    data: Any?
+  ) -> ProtocolErrorResolution {
+    let dict = data as? [String: Any]
+    let code = wireInt64(dict?["code"] ?? dict?["status"] ?? dict?["error_code"])
+      .flatMap(Int.init(exactly:))
+    let message =
+      (dict?["message"] as? String) ?? (dict?["error"] as? String) ?? "Subscription error"
+    var resumedChannelNames: [String] = []
+    let targets: [Channel]
+
+    if let channelName {
+      if let cancelled = cancelledPendingChannels.removeValue(forKey: channelName) {
+        resumedChannelNames.append(channelName)
+        targets = [cancelled]
+      } else if let channel = channels[channelName] {
+        targets = [channel]
+      } else {
+        targets = []
+      }
+    } else if (code == 4009 && Self.isChannelAuthErrorMessage(message)) || code == 4300 {
+      let matches: (Channel) -> Bool = { channel in
+        guard case .subscribing = channel.subscriptionState else { return false }
+        return code == 4009 ? (channel is PrivateChannel) : true
+      }
+      let cancelledMatches = cancelledPendingChannels.filter { matches($0.value) }
+      let activeMatches = channels.values.filter(matches)
+      if cancelledMatches.isEmpty {
+        targets = activeMatches
+      } else if cancelledMatches.count == 1, activeMatches.isEmpty,
+        let (name, channel) = cancelledMatches.first
+      {
+        cancelledPendingChannels.removeValue(forKey: name)
+        resumedChannelNames.append(name)
+        targets = [channel]
+      } else {
+        // Ambiguous legacy channel-less error across multiple pending/cancelled attempts:
+        // keep cancelled entries tracked so a late ack cannot complete a replacement,
+        // and reconnect to reset cleanly.
+        return .reconnectToResetCancelled
+      }
+    } else {
+      targets = []
+    }
+
+    let notifications = targets.compactMap { channel in
+      channel.prepareSubscriptionError(
+        code: code,
+        message: message,
+        isAuthFailure: code == 4009 && channel is PrivateChannel
+      )
+    }
+    if notifications.isEmpty && resumedChannelNames.isEmpty {
+      return .none
+    }
+    return .notify(notifications, resume: resumedChannelNames)
   }
 
   private func shouldEmitClientEvent(_ eventName: String) -> Bool {
@@ -773,16 +998,16 @@ import Network
   }
 
   private func handleSocketClosed(code: URLSessionWebSocketTask.CloseCode, reason: String?) {
-    guard !terminalEventHandled else { return }
-    terminalEventHandled = true
-    invalidateActivityTimer()
-    clearUnavailableTimer()
-    webSocketTask = nil
-    for channel in channels.values {
-      channel.disconnect()
-    }
+    teardownTransport(closeCode: code)
+    applyCloseAction(closeAction(for: code))
 
-    let action = closeAction(for: code)
+    if let reason, reason.isEmpty == false {
+      dispatcher.emit("error", data: SockudoError.connectionUnavailable)
+      Logger.warn("Socket closed", code.rawValue, reason)
+    }
+  }
+
+  private func applyCloseAction(_ action: CloseAction?) {
     switch action {
     case .tlsOnly:
       config.useTLS = true
@@ -792,21 +1017,21 @@ import Network
     case .retry:
       scheduleRetry(after: reconnectDelay(for: action))
     case .refused:
+      retryBudgetExhausted = false
       updateState(.disconnected)
     case .none:
       if manuallyDisconnected == false {
         scheduleRetry(after: reconnectDelay(for: nil))
       }
     }
-
-    if let reason, reason.isEmpty == false {
-      dispatcher.emit("error", data: SockudoError.connectionUnavailable)
-      Logger.warn("Socket closed", code.rawValue, reason)
-    }
   }
 
   func reconnectDelay(for action: CloseAction?) -> TimeInterval {
-    if action == .retry { return 0 }  // close codes 4200-4299: reconnect immediately
+    if action == .retry {
+      // close codes 4200-4299: reconnect immediately (with optional bounded jitter)
+      let jitter = config.retryJitterMs
+      return jitter > 0 ? TimeInterval(Int.random(in: 0...jitter)) / 1000 : 0
+    }
     if action == .tlsOnly { return 0 }  // TLS upgrade: reconnect immediately
     let interval = Double(reconnectAttempts * reconnectAttempts)
     let delay = min(interval, config.maxReconnectGapInSeconds)
@@ -817,7 +1042,10 @@ import Network
   }
 
   private func closeAction(for code: URLSessionWebSocketTask.CloseCode) -> CloseAction? {
-    let value = Int(code.rawValue)
+    closeAction(forCode: Int(code.rawValue))
+  }
+
+  private func closeAction(forCode value: Int) -> CloseAction? {
     if value < 4000 {
       if (1002...1004).contains(value) { return .backoff }
       return nil
@@ -874,13 +1102,15 @@ import Network
   }
 
   private func sendPing() {
-    if config.protocolVersion == 2, let task = webSocketTask {
-      activityTimer.schedule(after: config.pongTimeout) { [weak self] in
-        self?.scheduleRetry(after: 0)
-      }
-      task.sendPing { [weak self] error in
+    guard let session = transport.session else { return }
+    activityTimer.schedule(after: config.pongTimeout) { [weak self] in
+      guard let self, self.transport.session === session else { return }
+      self.scheduleRetry(after: 0)
+    }
+    if config.protocolVersion == 2 {
+      session.task.sendPing { [weak self] error in
         Task { @SockudoActor in
-          guard let self else { return }
+          guard let self, self.transport.session === session else { return }
           if error != nil {
             self.scheduleRetry(after: 0)
             return
@@ -892,9 +1122,6 @@ import Network
     }
 
     _ = try? sendEvent(name: p.event("ping"), data: [:], channel: nil)
-    activityTimer.schedule(after: config.pongTimeout) { [weak self] in
-      self?.scheduleRetry(after: 0)
-    }
   }
 
   private func resetActivityTimer() {
@@ -909,7 +1136,11 @@ import Network
 
   private func setUnavailableTimer() {
     unavailableTimer.schedule(after: config.unavailableTimeout) { [weak self] in
-      self?.updateState(.unavailable)
+      guard let self, self.manuallyDisconnected == false else { return }
+      self.teardownTransport()
+      self.updateState(.unavailable)
+      guard self.manuallyDisconnected == false, self.transport.isIdle else { return }
+      self.scheduleRetry(after: self.reconnectDelay(for: .backoff))
     }
   }
 
@@ -920,27 +1151,28 @@ import Network
   func scheduleRetry(after seconds: TimeInterval) {
     guard manuallyDisconnected == false else { return }
     if let max = config.maxReconnectAttempts, reconnectAttempts >= max {
+      retryBudgetExhausted = true
+      teardownTransport()
       updateState(.disconnected)
       return
     }
     reconnectAttempts += 1
     retryTimer.schedule(after: seconds) { [weak self] in
-      guard let self else { return }
-      self.terminalEventHandled = false
-      self.webSocketTask?.cancel(with: .goingAway, reason: nil)
-      self.webSocketTask = nil
+      guard let self, self.manuallyDisconnected == false else { return }
+      self.teardownTransport()
       self.updateState(.reconnecting)
+      guard self.manuallyDisconnected == false, self.transport.isIdle else { return }
       let transports = self.transportSequence()
+      self.setUnavailableTimer()
       if self.currentTransport == .ws, self.attemptedFallback == false,
         transports.contains(.wss)
       {
         self.attemptedFallback = true
-        self.openWebSocketAfterInitialAuth(using: .wss)
+        self.openWebSocketAfterInitialAuth(using: .wss, isReconnect: true)
       } else {
         self.attemptedFallback = false
-        self.openWebSocketAfterInitialAuth(using: transports.first ?? .wss)
+        self.openWebSocketAfterInitialAuth(using: transports.first ?? .wss, isReconnect: true)
       }
-      self.setUnavailableTimer()
     }
   }
 
@@ -1067,7 +1299,10 @@ import Network
     client.config.userAuthenticator(UserAuthenticationRequest(socketID: socketID)) {
       [weak self] result in
       Task { @SockudoActor in
-        guard let self, let client = self.client else { return }
+        guard let self, let client = self.client,
+          client.connectionState == .connected,
+          client.socketID == socketID
+        else { return }
         switch result {
         case .failure:
           self.cleanup()
@@ -1256,6 +1491,7 @@ extension SockudoClient {
     let maxReconnectAttempts: Int?
     let maxReconnectGapInSeconds: Double
     let reconnectJitter: Double
+    let retryJitterMs: Int
 
     init(options: Options) {
       cluster = options.cluster
@@ -1290,6 +1526,7 @@ extension SockudoClient {
       maxReconnectAttempts = options.maxReconnectAttempts
       maxReconnectGapInSeconds = options.maxReconnectGapInSeconds
       reconnectJitter = clampJitter(options.reconnectJitter)
+      retryJitterMs = max(0, options.retryJitterMs)
       channelAuthorizer =
         options.channelAuthorization.customHandler
         ?? Self.makeChannelAuthorizer(options.channelAuthorization)
@@ -2133,27 +2370,89 @@ extension SockudoClient {
   }
 }
 
-private final class WebSocketDelegate: NSObject, URLSessionWebSocketDelegate, @unchecked Sendable {
-  // NSLock guards the closure storage: @SockudoActor reassigns these on every
-  // (re)connect while URLSession's delegate queue reads them on socket events.
-  private let lock = NSLock()
-  private var _didOpen: (@Sendable () -> Void)?
-  private var _didClose: (@Sendable (URLSessionWebSocketTask.CloseCode, String?) -> Void)?
+protocol WebSocketTaskProtocol: AnyObject, Sendable {
+  var closeCode: URLSessionWebSocketTask.CloseCode { get }
+  var closeReason: Data? { get }
+  func resume()
+  func cancel(with closeCode: URLSessionWebSocketTask.CloseCode, reason: Data?)
+  func send(
+    _ message: URLSessionWebSocketTask.Message,
+    completionHandler: @escaping @Sendable ((any Error)?) -> Void
+  )
+  func receive() async throws -> URLSessionWebSocketTask.Message
+  func sendPing(pongReceiveHandler: @escaping @Sendable ((any Error)?) -> Void)
+}
 
-  var didOpen: (@Sendable () -> Void)? {
-    get {
-      lock.lock()
-      defer { lock.unlock() }
-      return _didOpen
+extension URLSessionWebSocketTask: WebSocketTaskProtocol {}
+
+typealias WebSocketTaskFactory = @SockudoActor (
+  URL,
+  _ didClose: @escaping @Sendable (
+    any WebSocketTaskProtocol, URLSessionWebSocketTask.CloseCode, String?
+  ) -> Void
+) -> any WebSocketTaskProtocol
+
+@SockudoActor
+private final class SocketSession {
+  let task: any WebSocketTaskProtocol
+  var receiveTask: Task<Void, Never>?
+  private nonisolated(unsafe) var didCancel = false
+
+  init(task: any WebSocketTaskProtocol) {
+    self.task = task
+  }
+
+  func cancel(with code: URLSessionWebSocketTask.CloseCode) {
+    receiveTask?.cancel()
+    receiveTask = nil
+    guard didCancel == false else { return }
+    didCancel = true
+    task.cancel(with: code, reason: nil)
+  }
+
+  deinit {
+    // Runs only after all actor references are gone; ensures releasing a connected
+    // SockudoClient without disconnect() still closes the underlying socket task.
+    if didCancel == false {
+      task.cancel(with: .goingAway, reason: nil)
     }
-    set {
-      lock.lock()
-      defer { lock.unlock() }
-      _didOpen = newValue
+  }
+}
+
+private enum TransportState {
+  case idle
+  case fetchingInitialToken(attempt: UUID)
+  case connecting(SocketSession)
+  case connected(session: SocketSession?, socketID: String)
+
+  var session: SocketSession? {
+    switch self {
+    case .connecting(let session), .connected(let session?, _): session
+    case .idle, .fetchingInitialToken, .connected(nil, _): nil
     }
   }
 
-  var didClose: (@Sendable (URLSessionWebSocketTask.CloseCode, String?) -> Void)? {
+  var socketID: String? {
+    if case .connected(_, let socketID) = self { return socketID }
+    return nil
+  }
+
+  var isIdle: Bool {
+    if case .idle = self { return true }
+    return false
+  }
+}
+
+private final class WebSocketDelegate: NSObject, URLSessionWebSocketDelegate, @unchecked Sendable {
+  // NSLock guards the closure storage: @SockudoActor reassigns this on every
+  // (re)connect while URLSession's delegate queue reads it on socket events.
+  private let lock = NSLock()
+  private var _didClose:
+    (@Sendable (URLSessionWebSocketTask, URLSessionWebSocketTask.CloseCode, String?) -> Void)?
+
+  var didClose:
+    (@Sendable (URLSessionWebSocketTask, URLSessionWebSocketTask.CloseCode, String?) -> Void)?
+  {
     get {
       lock.lock()
       defer { lock.unlock() }
@@ -2168,17 +2467,10 @@ private final class WebSocketDelegate: NSObject, URLSessionWebSocketDelegate, @u
 
   func urlSession(
     _ session: URLSession, webSocketTask: URLSessionWebSocketTask,
-    didOpenWithProtocol protocol: String?
-  ) {
-    didOpen?()
-  }
-
-  func urlSession(
-    _ session: URLSession, webSocketTask: URLSessionWebSocketTask,
     didCloseWith closeCode: URLSessionWebSocketTask.CloseCode, reason: Data?
   ) {
     let reasonText = reason.flatMap { String(data: $0, encoding: .utf8) }
-    didClose?(closeCode, reasonText)
+    didClose?(webSocketTask, closeCode, reasonText)
   }
 }
 
@@ -2190,18 +2482,32 @@ enum CloseAction {
 }
 
 @SockudoActor private final class ReachabilityMonitor: Sendable {
+  // NWPathMonitor is single-use: once started (or cancelled in SockudoClient.deinit), it cannot be restarted.
   private let monitor = NWPathMonitor()
   private let queue = DispatchQueue(label: "sockudo.reachability")
+  private(set) var hasStarted = false
+  private var lastIsOnline: Bool?
   var stateDidChange: (@Sendable (Bool) -> Void)?
 
   func start() {
-    let callback = stateDidChange
-    monitor.pathUpdateHandler = { path in
+    guard hasStarted == false else { return }
+    hasStarted = true
+    monitor.pathUpdateHandler = { [weak self] path in
+      let isOnline = path.status == .satisfied
       Task { @SockudoActor in
-        callback?(path.status == .satisfied)
+        self?.handlePathUpdate(isOnline: isOnline)
       }
     }
     monitor.start(queue: queue)
+  }
+
+  private func handlePathUpdate(isOnline: Bool) {
+    let previous = lastIsOnline
+    lastIsOnline = isOnline
+    // Ignore the initial path snapshot and duplicate updates with the same online state
+    // so starting NWPathMonitor never disrupts an active handshake or reconnect.
+    guard let previous, previous != isOnline else { return }
+    stateDidChange?(isOnline)
   }
 
   nonisolated func stop() {
