@@ -133,6 +133,11 @@ pub struct LiveObjects {
 }
 
 impl LiveObjects {
+    /// Effective time an unreachable object remains available for relinking.
+    pub fn orphan_grace_ms(&self) -> u64 {
+        self.policy.grace_ms
+    }
+
     pub fn is_shared(&self) -> bool {
         #[cfg(feature = "shared")]
         {

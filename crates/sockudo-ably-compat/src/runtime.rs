@@ -4766,6 +4766,7 @@ where
 }
 
 fn connected_message(
+    objects: &sockudo_live_objects::LiveObjects,
     connection_id: &str,
     connection_key: &str,
     client_id: Option<String>,
@@ -4781,7 +4782,7 @@ fn connected_message(
             connection_key: connection_key.to_string(),
             connection_state_ttl: DEFAULT_CONNECTION_STATE_TTL_MS,
             site_code: sockudo_live_objects::SITE.to_owned(),
-            objects_gc_grace_period: 86_400_000,
+            objects_gc_grace_period: objects.orphan_grace_ms(),
             max_idle_interval: DEFAULT_MAX_IDLE_INTERVAL_MS,
             max_message_size: DEFAULT_MAX_MESSAGE_SIZE,
             max_frame_size: DEFAULT_MAX_MESSAGE_SIZE,

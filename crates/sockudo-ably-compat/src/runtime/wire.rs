@@ -681,7 +681,7 @@ pub(super) fn send_publish_nack(
     let status = match code {
         40100..=40199 => StatusCode::UNAUTHORIZED,
         40400 => StatusCode::NOT_FOUND,
-        41300 => StatusCode::PAYLOAD_TOO_LARGE,
+        40009 | 41300 => StatusCode::PAYLOAD_TOO_LARGE,
         50300 => StatusCode::SERVICE_UNAVAILABLE,
         _ => StatusCode::BAD_REQUEST,
     };

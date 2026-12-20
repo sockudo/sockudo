@@ -65,3 +65,50 @@ test('inband objects enforce metadata access and deliver full state or links', {
   assert.equal(last.nextCursor, undefined);
   assert.equal((first.object.counter || last.object.counter).count, 4);
 });
+
+test('object policy applies to both WebSocket codecs before committing a batch', { timeout: 15000 }, async t => {
+  const provision = await fetch(sandbox + '/apps', {
+    method: 'POST',
+    body: JSON.stringify({ sockudoObjectLimits: true }),
+  });
+  assert.equal(provision.status, 201);
+  const { port, keys, appId } = await provision.json();
+  t.after(() => fetch(sandbox + '/apps/' + appId, { method: 'DELETE' }));
+  const key = keys[0].keyStr;
+  const msgpack = createRequire(join(process.cwd(), 'package.json'))('@ably/msgpack-js');
+  for (const format of ['json', 'msgpack']) {
+    const encode = format === 'json' ? JSON.stringify : msgpack.encode;
+    const decode = format === 'json' ? JSON.parse : msgpack.decode;
+    const ws = new WebSocket(`ws://127.0.0.1:${port}/?key=${encodeURIComponent(key)}&v=3&format=${format}`);
+    t.after(() => ws.terminate());
+    const events = on(ws, 'message', { signal: t.signal });
+    async function next() {
+      const { value: [data] } = await events.next();
+      return decode(data);
+    }
+    const connected = await next();
+    assert.equal(connected.connectionDetails.objectsGCGracePeriod, 37000);
+    const channel = 'limit-' + format;
+    ws.send(encode({ action: 10, channel, flags: 1 << 25 })); // OBJECT_PUBLISH only
+    assert.equal((await next()).action, 11);
+    const set = (key, string) => ({
+      operation: { action: 1, objectId: 'root', mapSet: { key, value: { string } } },
+    });
+    const first = set('first', 'x'.repeat(500));
+    const second = set('second', 'y'.repeat(500));
+    ws.send(encode({ action: 19, channel, msgSerial: 0, state: [first, second] }));
+    const rejected = await next();
+    assert.equal(rejected.action, 2);
+    assert.equal(rejected.msgSerial, 0);
+    assert.equal(rejected.error.statusCode, 413);
+    assert.equal(rejected.error.code, 40009);
+
+    ws.send(encode({ action: 19, channel, msgSerial: 1, state: [set('accepted', 'yes')] }));
+    assert.equal((await next()).action, 1);
+    const response = await fetch(`http://127.0.0.1:${port}/channels/${channel}/object`, {
+      headers: { authorization: 'Basic ' + Buffer.from(key).toString('base64') },
+    });
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), { accepted: 'yes' });
+  }
+});

@@ -533,6 +533,7 @@ pub(super) async fn run_ably_realtime_socket(
     send_protocol(
         &sender,
         connected_message(
+            &handler.live_objects,
             &connection_id,
             &connection_key,
             authorization.connection_client_id.clone(),
@@ -748,6 +749,7 @@ pub(super) async fn run_ably_realtime_socket(
             &mut attached_channels,
             &mut inbound_serials,
             replace_presence_on_reenter,
+            bytes.len(),
             inbound,
         )
         .await
@@ -1121,6 +1123,7 @@ pub(super) async fn handle_ably_auth_update(
     send_protocol(
         sender,
         connected_message(
+            &handler.live_objects,
             connection_id,
             &connection_key,
             authorization.connection_client_id.clone(),
@@ -1184,6 +1187,7 @@ pub(super) async fn handle_ably_protocol_message(
     attached_channels: &mut HashMap<String, AblyConnectionAttachment>,
     inbound_serials: &mut AblyInboundSerialTracker,
     replace_presence_on_reenter: bool,
+    frame_bytes: usize,
     mut inbound: AblyProtocolMessage,
 ) -> SockudoResult<AblyProtocolControl> {
     let control = ably_protocol_control(inbound.action);
@@ -1224,6 +1228,7 @@ pub(super) async fn handle_ably_protocol_message(
             send_protocol(
                 sender,
                 connected_message(
+                    &handler.live_objects,
                     connection_id,
                     &connection_key,
                     connection_client_id.map(str::to_string),
@@ -1535,6 +1540,9 @@ pub(super) async fn handle_ably_protocol_message(
                 channel = %channel.requested(),
                 "channel detached"
             );
+        }
+        ACTION_OBJECT if object_payload_too_large(app, &inbound, sender.format(), frame_bytes) => {
+            send_publish_nack(sender, &inbound, 40009, "Object payload too large");
         }
         ACTION_OBJECT => {
             handle_object_publish(

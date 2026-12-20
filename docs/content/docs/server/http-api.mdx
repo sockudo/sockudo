@@ -509,7 +509,9 @@ Use annotations for reactions, read receipts, moderation signals, and summary pr
 
 The native [LiveObjects API](/docs/server/live-objects#signed-http-operations) shares
 channel maps and counters with Protocol V2 clients. It requires the `v2` build and, in a
-cluster, a shared Redis cache. Sign every request, including `path` and `compact` query parameters.
+cluster, a [shared object store](/docs/server/live-objects#shared-storage). You can use the
+configured PostgreSQL, MySQL, DynamoDB, ScyllaDB or SurrealDB history connection, or a shared
+Redis or Redis Cluster cache. Sign every request, including `path` and `compact` query parameters.
 
 ```http
 GET /apps/{app_id}/channels/{channel_name}/object

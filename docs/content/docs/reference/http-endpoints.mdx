@@ -234,8 +234,9 @@ capabilities `annotation-publish`, `annotation-subscribe`, `annotation-delete-ow
 ## LiveObjects
 
 The [LiveObjects guide](/docs/server/live-objects) covers operation bodies, permissions, and
-recovery. Native routes require `v2`. Ably routes require `ably-compat`. Both require shared
-Redis storage in a cluster and return `503` when that storage is unavailable.
+recovery. Native routes require `v2`. Ably routes require `ably-compat`. In a cluster, both routes require a
+[shared object store](/docs/server/live-objects#shared-storage) and return `503` when it is unavailable.
+Use PostgreSQL, MySQL, DynamoDB, ScyllaDB, SurrealDB, Redis or Redis Cluster for object state.
 
 | Method | Path | Auth | Purpose |
 | --- | --- | --- | --- |

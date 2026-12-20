@@ -268,6 +268,10 @@ await root.get("game").get("score").increment(1)
 ```
 
 Ably uses WebSocket actions `19` (`OBJECT`) and `20` (`OBJECT_SYNC`) with JSON or MessagePack.
+The `CONNECTED` message reports the configured orphan grace period in milliseconds as
+`connectionDetails.objectsGCGracePeriod`. The app's `max_event_payload_in_kb` limit
+applies to the entire `state` array. Oversized writes receive a `NACK` with code
+`40009` and status `413` before any operation takes effect.
 The Ably client applies operation messages after the initial sync. On an object stream gap,
 reattach and resynchronize. For upstream concepts and request formats see
 [Ably LiveObjects](https://ably.com/docs/liveobjects) and

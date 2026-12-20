@@ -94,6 +94,52 @@ fn compact_binary(node: &Json) -> Wire {
         .map_or(Wire::Null, |v| to_wire(v, false))
 }
 
+fn object_payload_limit(app: &App) -> Option<usize> {
+    app.event_payload_limit_kb()
+        .map(|kb| (kb as usize).saturating_mul(1024))
+}
+
+// The envelope (channel, action, msgSerial) is not part of the object body.
+// Only measure state when the complete frame exceeds the app limit. Stream
+// into a byte budget to avoid allocating a second copy of oversized input.
+pub(super) fn object_payload_too_large(
+    app: &App,
+    inbound: &AblyProtocolMessage,
+    format: AblyFormat,
+    frame_bytes: usize,
+) -> bool {
+    let Some(limit) = object_payload_limit(app).filter(|limit| frame_bytes > *limit) else {
+        return false;
+    };
+    let Some(state) = &inbound.state else {
+        return false;
+    };
+    struct Budget(usize);
+    impl std::io::Write for Budget {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0 = self
+                .0
+                .checked_sub(bytes.len())
+                .ok_or(std::io::ErrorKind::WriteZero)?;
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut budget = Budget(limit);
+    let result = match format {
+        AblyFormat::Json => serde_json::to_writer(&mut budget, state).map_err(|_| ()),
+        AblyFormat::MsgPack => rmp_serde::encode::write(&mut budget, state).map_err(|_| ()),
+    };
+    if let Err(()) = result {
+        debug!(app_id = %app.id, frame_bytes, "object payload exceeds app limit");
+        return true;
+    }
+    false
+}
+
 pub(super) async fn ably_objects(
     Path(params): Path<HashMap<String, String>>,
     Query(query): Query<ObjectQuery>,
@@ -142,11 +188,7 @@ pub(super) async fn ably_objects(
     let store = &handler.live_objects;
     let compact = query.compact.unwrap_or(true);
     let result = if publish {
-        if auth
-            .app
-            .event_payload_limit_kb()
-            .is_some_and(|max| body.len() > (max as usize).saturating_mul(1024))
-        {
+        if object_payload_limit(&auth.app).is_some_and(|max| body.len() > max) {
             return ably_error_response_format(
                 StatusCode::PAYLOAD_TOO_LARGE,
                 40009,
@@ -629,6 +671,49 @@ pub(super) fn start_inband(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn object_payload_budget_excludes_envelope_and_counts_whole_batch() {
+        let mut app = App::default();
+        let mut inbound = empty_protocol_message(ACTION_OBJECT);
+        for format in [AblyFormat::Json, AblyFormat::MsgPack] {
+            let size = |len| match format {
+                AblyFormat::Json => Wire::String("x".repeat(len)),
+                AblyFormat::MsgPack => Wire::Binary(vec![0xff; len]),
+            };
+            // JSON array delimiters, comma and two quoted strings take 7
+            // bytes. MessagePack uses fixarray and two bin16 headers.
+            for (bytes, rejected) in [(1016, false), (1017, false), (1018, true)] {
+                inbound.state = Some(Wire::Array(vec![size(500), size(bytes - 500)]));
+                app.policy.limits.max_event_payload_in_kb = None;
+                assert!(!object_payload_too_large(&app, &inbound, format, 1200));
+                app.policy.limits.max_event_payload_in_kb = Some(1);
+                assert_eq!(
+                    object_payload_too_large(&app, &inbound, format, 1200),
+                    rejected
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn connected_advertises_the_engines_effective_orphan_grace_in_milliseconds() {
+        let store = sockudo_live_objects::LiveObjects::default().configured(
+            sockudo_core::options::LiveObjectsConfig {
+                orphan_grace_seconds: 37,
+                ..Default::default()
+            },
+        );
+        let message = connected_message(&store, "conn", "key", None, None);
+        for format in [AblyFormat::Json, AblyFormat::MsgPack] {
+            let bytes = crate::codec::encode_protocol_bytes(&message, format).unwrap();
+            let wire = decode_value::<Wire>(&bytes, format).unwrap();
+            assert_eq!(
+                from_wire(wire)["connectionDetails"]["objectsGCGracePeriod"],
+                37_000
+            );
+        }
+    }
     #[test]
     fn inband_metadata_is_complete_and_bounded() {
         let data =
