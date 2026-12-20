@@ -1,6 +1,6 @@
 {
   "name": "sockudo",
-  "version": "2.2.0",
+  "version": "3.0.0",
   "description": "Node.js client to interact with the Sockudo REST API",
   "keywords": [
     "realtime",
