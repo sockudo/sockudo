@@ -1,17 +1,32 @@
 {
-  "version": 1,
   "skills": {
-    "rust-skills": {
-      "source": "leonardomso/rust-skills",
-      "sourceType": "github",
-      "skillPath": "SKILL.md",
-      "computedHash": "6451366a387b2c62fbebfefc955ae2c88be99fe3a3af739072df96a7fb2d4028"
+    "rust-best-practices": {
+      "commit": "355776404b0a115df476401f86e3cbe2bc9cd15d",
+      "computedHash": "98f6198b1bc00ccd4d81bfee80c496b43d4dbea4b4ce0635aa539b4351d103bb",
+      "skillPath": "skills/rust-best-practices/SKILL.md",
+      "source": "morganlinton/BeautifulRust",
+      "sourceType": "github"
+    },
+    "rust-port": {
+      "commit": "355776404b0a115df476401f86e3cbe2bc9cd15d",
+      "computedHash": "b125be23ffeac1c4b67d018282f60acee159a228a83d6aebfc4848dd3d3c2efa",
+      "skillPath": "skills/rust-port/SKILL.md",
+      "source": "morganlinton/BeautifulRust",
+      "sourceType": "github"
+    },
+    "rust-review": {
+      "commit": "355776404b0a115df476401f86e3cbe2bc9cd15d",
+      "computedHash": "cfdcb4748dcfa700a8007cc52469cc8bf879dadbc020799fe05d13262dd62ec3",
+      "skillPath": "skills/rust-review/SKILL.md",
+      "source": "morganlinton/BeautifulRust",
+      "sourceType": "github"
     },
     "security-audit": {
-      "source": "cloudflare/security-audit-skill",
-      "sourceType": "github",
+      "computedHash": "17d2333a6027811b967981e846ed552df73b9b043aede99e2ef23f62423b1e20",
       "skillPath": "SKILL.md",
-      "computedHash": "aa04baf45a3816ec8ae05b8bff01f9fc51eddf0caa9db7225fd1096ac029d171"
+      "source": "cloudflare/security-audit-skill",
+      "sourceType": "github"
     }
-  }
+  },
+  "version": 2
 }

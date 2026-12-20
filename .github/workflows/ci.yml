@@ -129,6 +129,29 @@ jobs:
         run: cargo doc --workspace --no-deps --all-features
 
   # =============================================================================
+  # Agent skills. .agents/skills is vendored prose that no compiler reads, so
+  # re-restore each pinned skill and fail if the copy has drifted from its commit.
+  # =============================================================================
+  agent-skills:
+    name: Verify Agent Skills
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up Node
+        uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+
+      - name: Test agent skill verification
+        run: node --test scripts/check-agent-skills.test.mjs
+
+      - name: Verify vendored skills match skills-lock.json
+        run: node scripts/check-agent-skills.mjs
+
+  # =============================================================================
   # Test Suite (sharded; union of the shards is the whole workspace)
   # =============================================================================
   test:
