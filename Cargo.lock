@@ -592,9 +592,9 @@ dependencies = [
 
 [[package]]
 name = "aws-lc-rs"
-version = "1.19.0"
+version = "1.20.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "048006790404103c488e6c5616b3e7e702a71292aadda08e8f7698a9e0d2eb53"
+checksum = "2dbbdc8722ddc7f6da71858a981715a41419aec33c97fee383567cece1b67ba8"
 dependencies = [
  "aws-lc-sys",
  "untrusted 0.7.1",
@@ -603,14 +603,13 @@ dependencies = [
 
 [[package]]
 name = "aws-lc-sys"
-version = "0.47.0"
+version = "0.48.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8bfbe32ac36b3c428696ce315464181bc4029d689fd58e3f2a4e58c252242f52"
+checksum = "82ec955e13eec806cd038e664fd67b891ed5df90d973b525ce6b61464f0e2563"
 dependencies = [
  "cc",
  "cmake",
  "dunce",
- "fs_extra",
  "pkg-config",
 ]
 
@@ -2216,7 +2215,7 @@ dependencies = [
  "digest 0.11.3",
  "elliptic-curve",
  "rfc6979",
- "signature 3.0.0",
+ "signature",
  "spki 0.8.1",
  "zeroize",
 ]
@@ -2543,12 +2542,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "fs_extra"
-version = "1.3.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "42703706b716c37f96a77aea830392ad231f44c9e9a67872fa5548707e11b11c"
-
-[[package]]
 name = "futures"
 version = "0.3.34"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2826,20 +2819,20 @@ dependencies = [
 
 [[package]]
 name = "google-cloud-auth"
-version = "1.19.0"
+version = "1.20.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "76c32ec5fc751fadaad12f9d135ac1e2672d28fa84190319d654c99075699b22"
+checksum = "1ef43ddb4282a429a9fc5b7da70f24448325577cc3e4c69a1e629c656178d9ea"
 dependencies = [
  "async-trait",
  "aws-lc-rs",
+ "base16ct",
  "base64 0.23.1",
  "bytes",
  "google-cloud-gax",
- "hex",
  "hmac 0.13.0",
  "http",
- "jiff 0.2.38",
- "jsonwebtoken 11.1.0",
+ "jiff 1.0.3",
+ "jsonwebtoken",
  "reqwest 0.13.5",
  "rustc_version",
  "rustls",
@@ -2855,9 +2848,9 @@ dependencies = [
 
 [[package]]
 name = "google-cloud-gax"
-version = "1.15.0"
+version = "1.16.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fc64ee071c0d22cb68662b454f1bea5424506cafeaddc51260fbc585bac1d29d"
+checksum = "d302c5034590de1a471bc2b62983e58086321805eec9a11298206d73c66cecc2"
 dependencies = [
  "bytes",
  "futures",
@@ -2875,9 +2868,9 @@ dependencies = [
 
 [[package]]
 name = "google-cloud-gax-internal"
-version = "0.7.22"
+version = "0.7.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1a289ddad42a31682034b6359b1837cd2b529487491ae64dc4e9930a9d0152f2"
+checksum = "4b3e0c5c7e3dd78ef342c5374adc74a381be2448c2026b15bc028198ef6088b7"
 dependencies = [
  "bytes",
  "futures",
@@ -2915,9 +2908,9 @@ dependencies = [
 
 [[package]]
 name = "google-cloud-iam-v1"
-version = "1.13.0"
+version = "1.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "48f0895fa7b7bd70629ae58daaa962677e93a72c251b2f297bc058a035940821"
+checksum = "0289f0bb2ebe508707e51331e2e12e1ce049b04caad52759e564abceccfb0c76"
 dependencies = [
  "async-trait",
  "bytes",
@@ -2933,9 +2926,9 @@ dependencies = [
 
 [[package]]
 name = "google-cloud-pubsub"
-version = "1.8.0"
+version = "1.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "617c2470dc2caa06e40573699c58c18f33a482e9980db16e8bf628a177b2b299"
+checksum = "54ed23debddcb64e3792665eba363d7dd4bccce948565e4dda198d4c9de7702b"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
@@ -2988,9 +2981,9 @@ dependencies = [
 
 [[package]]
 name = "google-cloud-wkt"
-version = "1.11.0"
+version = "1.12.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "75d00ec306dbc2cf7adf222409ec22515c39308124e3d357ecb163ffa61172ba"
+checksum = "c37348f4c007108d36b3829e46d0fe167285bb92f59bb124fb66b22b8586f3bb"
 dependencies = [
  "base64 0.23.1",
  "bytes",
@@ -3319,9 +3312,9 @@ checksum = "6dbf3de79e51f3d586ab4cb9d5c3e2c14aa28ed23d180cf89b4df0454a69cc87"
 
 [[package]]
 name = "httpdate"
-version = "1.0.3"
+version = "1.0.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "df3b46402a9d5adb4c86a0cf463f42e19994e3ee891101b1841f30a545cb49a9"
+checksum = "62d75c6c4b2ce8385bdbe2bd2355b3df6a50f75d42b18d460d05c6e094c025b3"
 
 [[package]]
 name = "humantime"
@@ -3968,22 +3961,6 @@ dependencies = [
 
 [[package]]
 name = "jsonwebtoken"
-version = "11.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e75fe14a82d81e5f5af639997db37d8b96045938a7ac6ab18cdbe1c7467e05e1"
-dependencies = [
- "aws-lc-rs",
- "base64 0.22.1",
- "getrandom 0.2.17",
- "js-sys",
- "serde",
- "serde_json",
- "signature 2.2.0",
- "zeroize",
-]
-
-[[package]]
-name = "jsonwebtoken"
 version = "12.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f347a975eb5fa8f5c4eadce6c1152c11c326cf32cf839fb64ff12d5cb8f4ce8b"
@@ -3995,7 +3972,7 @@ dependencies = [
  "pem 4.0.0",
  "serde",
  "serde_json",
- "signature 3.0.0",
+ "signature",
  "simple_asn1",
  "zeroize",
 ]
@@ -5517,7 +5494,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1ad9c5423459fa2f729b8d9235fab810aa29628b171467744fc86d21460ad70d"
 dependencies = [
  "anyhow",
- "itertools 0.15.0",
+ "itertools 0.13.0",
  "proc-macro2",
  "quote",
  "syn 2.0.119",
@@ -5957,9 +5934,9 @@ dependencies = [
 
 [[package]]
 name = "redis"
-version = "1.8.4"
+version = "1.8.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ece4ecb6aedca8e106b6c9adde031be35d31e0e8573cc90c4370e4709a2e715f"
+checksum = "83cab959dede97fd49a1b0bdceb5cecede918c8ae4d64f1002a85d9d7e37555d"
 dependencies = [
  "arc-swap",
  "arcstr",
@@ -6304,9 +6281,9 @@ dependencies = [
 
 [[package]]
 name = "rmcp"
-version = "3.13.0"
+version = "3.16.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3649431065fbd379791432dfdf5568c27223f07b1ee12f3f911242c8766f2fe7"
+checksum = "e0bd0df65c02a8f9ea22a93879a9dffb1636f1ec5fb248b932067c1f2d7e7e50"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
@@ -6325,7 +6302,6 @@ dependencies = [
  "schemars 1.2.3",
  "serde",
  "serde_json",
- "sha2 0.11.3",
  "sse-stream",
  "thiserror",
  "tokio",
@@ -6641,9 +6617,9 @@ dependencies = [
 
 [[package]]
 name = "scc"
-version = "3.9.4"
+version = "3.9.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4c7915b2ae216f8900eb3f74030f1806d48bbcbf24041534694b15e7c65accbe"
+checksum = "a4addc92f8f5b15c354d15759daec02150ec02f3deaf51be05e93ec49109c105"
 dependencies = [
  "saa",
  "sdd",
@@ -7131,15 +7107,6 @@ dependencies = [
 
 [[package]]
 name = "signature"
-version = "2.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "77549399552de45a898a580c1b41d445bf730df867cc44e6c0233bbc4b8329de"
-dependencies = [
- "rand_core 0.6.4",
-]
-
-[[package]]
-name = "signature"
 version = "3.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "28d567dcbaf0049cb8ac2608a76cd95ff9e4412e1899d389ee400918ca7537f5"
@@ -7256,7 +7223,7 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
- "jsonwebtoken 12.0.0",
+ "jsonwebtoken",
  "md5",
  "metrics",
  "num_cpus",
@@ -7322,7 +7289,7 @@ dependencies = [
  "dashmap",
  "hmac 0.13.0",
  "http",
- "jsonwebtoken 12.0.0",
+ "jsonwebtoken",
  "proptest",
  "rmp-serde",
  "serde",
@@ -7482,7 +7449,7 @@ dependencies = [
  "futures-util",
  "hex",
  "hmac 0.13.0",
- "jsonwebtoken 12.0.0",
+ "jsonwebtoken",
  "md5",
  "memchr",
  "metrics",
@@ -7620,7 +7587,7 @@ dependencies = [
  "hkdf",
  "hmac 0.13.0",
  "httpdate",
- "jsonwebtoken 12.0.0",
+ "jsonwebtoken",
  "metrics",
  "opentelemetry",
  "p256",
@@ -8085,9 +8052,9 @@ checksum = "13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292"
 
 [[package]]
 name = "surrealdb"
-version = "4.1.0"
+version = "4.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8deb46fa245a0109dfffffa0d25c137b2493069ad92a39f038cfe5703337545d"
+checksum = "5e3530a9f0a25d74e0891179821d67a4ed9c782437b390eff6c9e1cc429c80c8"
 dependencies = [
  "anyhow",
  "async-channel",
@@ -8129,18 +8096,18 @@ dependencies = [
 
 [[package]]
 name = "surrealdb-cbor"
-version = "4.1.0"
+version = "4.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d093fe782a91a964b482873ef27f2505150c9b4f7544690e8bc7ce1f83930e55"
+checksum = "4e305f654ad4b9d2f38a457d731b2a826daf8000fffdd451a60c10a40088c29f"
 dependencies = [
  "half",
 ]
 
 [[package]]
 name = "surrealdb-cnf"
-version = "4.1.0"
+version = "4.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "af0593d0a8f32ed2fd80b63a46005caf72b69371a314e47166eaa69f58b7ea88"
+checksum = "7c4ec632a1b6d7e3096a172b37d7b82ddd6596c64fac1c446ea76784edf3aa0c"
 dependencies = [
  "num-traits",
  "path-clean",
@@ -8151,18 +8118,18 @@ dependencies = [
 
 [[package]]
 name = "surrealdb-collections"
-version = "4.1.0"
+version = "4.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "51090c60a7a5dbb10a97679c6660911fca818f34066c8b2c5225478738516aab"
+checksum = "879864840a171ca238cb094f87035006d7d09bb38f8b5f59294506115f3adc29"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "surrealdb-common"
-version = "4.1.0"
+version = "4.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c84c5cf5bb70a31ad3e65fb8ea91291f7e8824d996683bb59922063871153e62"
+checksum = "8247e09c580a61b124b5e6f0e0c635ffd804efe4c2edda1d8d3154ff3155be6a"
 dependencies = [
  "chrono",
  "futures",
@@ -8180,9 +8147,9 @@ dependencies = [
 
 [[package]]
 name = "surrealdb-engine-api"
-version = "4.1.0"
+version = "4.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bd0160a5da6b08cc2cc3e809f412e452a48e4812a24d67ad592881bcfd661244"
+checksum = "10677fa731fb27bac4c235305c2ed4f5a3bb5d578b8f0e1546447b0b45a45b4a"
 dependencies = [
  "async-channel",
  "surrealdb-rpc",
@@ -8193,9 +8160,9 @@ dependencies = [
 
 [[package]]
 name = "surrealdb-iam"
-version = "4.1.0"
+version = "4.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2a5c1e7c1723ec84b4f46e20eec405b56327ef1319805fbf5474eb3be85f3810"
+checksum = "0efbeb424a60b3f611a19083987871dab2cf9c708b4ff0db8958c43c28a0d8d6"
 dependencies = [
  "anyhow",
  "argon2",
@@ -8214,9 +8181,9 @@ dependencies = [
 
 [[package]]
 name = "surrealdb-parse-common"
-version = "4.1.0"
+version = "4.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "773f50230f5fe3dfa49a96aa86ef7991cb1e2b1d78d2cdf69d1d6a79b923e05e"
+checksum = "89adb7a33f0543583727d96062c1dcb2f4e29309a9899feb5e519ec239949cb8"
 dependencies = [
  "chrono",
  "logos 0.16.1",
@@ -8245,9 +8212,9 @@ dependencies = [
 
 [[package]]
 name = "surrealdb-rpc"
-version = "4.1.0"
+version = "4.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a2fa5d57e18e5b67158a72d17749c4e7bd7b9f885ee79e8b3b1236c56e72ad23"
+checksum = "9b80fd793035eb8c2e18b6b8319191c96773317b173cfd9a64a725e6cda095f9"
 dependencies = [
  "anyhow",
  "bytes",
@@ -8269,9 +8236,9 @@ dependencies = [
 
 [[package]]
 name = "surrealdb-types"
-version = "4.1.0"
+version = "4.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b4b19361b36b9506c0e1ace4416ed3819e2d99c88c2043c44b43bde46abe69db"
+checksum = "88a7f910b98b2004f3f5db34fc289410698f3cdbcf95f89aa42df2cd52d01c10"
 dependencies = [
  "anyhow",
  "async-channel",
@@ -8310,9 +8277,9 @@ dependencies = [
 
 [[package]]
 name = "surrealdb-types-derive"
-version = "4.1.0"
+version = "4.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "edf43745f8a4dc47c81234e9d6e737ccb181be6b8927a90276140f121b51271a"
+checksum = "4bed5b7918aa5ecca01a77852fcce386881d6ad50208bc5305a3b87c60c4d1af"
 dependencies = [
  "heck",
  "proc-macro2",
@@ -8879,9 +8846,9 @@ checksum = "8df9b6e13f2d32c91b9bd719c00d1958837bc7dec474d94952798cc8e69eeec3"
 
 [[package]]
 name = "tracing"
-version = "0.1.44"
+version = "0.1.45"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "63e71662fa4b2a2c3a26f570f037eb95bb1f85397f3cd8076caed2f026a6d100"
+checksum = "9261c4c33832b1ab2d4467efefbcb48b616461db0bc85dbbb398ef8058d71e77"
 dependencies = [
  "log",
  "pin-project-lite",
@@ -8891,13 +8858,13 @@ dependencies = [
 
 [[package]]
 name = "tracing-attributes"
-version = "0.1.31"
+version = "0.1.32"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7490cfa5ec963746568740651ac6781f701c9c5ea257c58e057f3ba8cf69e8da"
+checksum = "a1bf18edb3c3149ac77584ae2b04ad490ff938f9acf35a61296cf105509fef64"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn 2.0.119",
+ "syn 3.0.10",
 ]
 
 [[package]]
@@ -8949,9 +8916,9 @@ dependencies = [
 
 [[package]]
 name = "tracing-subscriber"
-version = "0.3.23"
+version = "0.3.24"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cb7f578e5945fb242538965c2d0b04418d38ec25c79d160cd279bf0731c8d319"
+checksum = "9e98ad6ef3fc67ef03a0d0907ced80cb96de58862a9bcca4cb7b97405178c213"
 dependencies = [
  "matchers",
  "nu-ansi-term",
