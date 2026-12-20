@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 
-import { checkAgentLinks } from "./check-agent-skills.mjs";
+import { checkAgentLinks, compareTrees } from "./check-agent-skills.mjs";
 
 const lock = {
   skills: {
@@ -84,5 +84,85 @@ test("rejects a link for a skill absent from the lockfile", (t) => {
 
   assert.deepEqual(check(), [
     ".claude/skills/unknown: links a skill that is not in skills-lock.json",
+  ]);
+});
+
+function treeFixture(t) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "agent-tree-test-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+
+  const expected = path.join(root, "expected");
+  const actual = path.join(root, "actual");
+  fs.mkdirSync(expected);
+  fs.mkdirSync(actual);
+
+  const write = (root, relativePath, contents, executable = false) => {
+    const full = path.join(root, relativePath);
+    fs.mkdirSync(path.dirname(full), { recursive: true });
+    fs.writeFileSync(full, contents);
+    fs.chmodSync(full, executable ? 0o755 : 0o644);
+  };
+  const link = (root, relativePath, target) => {
+    const full = path.join(root, relativePath);
+    fs.mkdirSync(path.dirname(full), { recursive: true });
+    fs.symlinkSync(target, full);
+  };
+  const pair = (relativePath, contents, executable = false) => {
+    write(expected, relativePath, contents, executable);
+    write(actual, relativePath, contents, executable);
+  };
+
+  return {
+    expected,
+    actual,
+    write,
+    link,
+    pair,
+    compare: () => compareTrees(expected, actual, "rust-review"),
+  };
+}
+
+test("accepts identical contents, executable bits, and symlink targets", (t) => {
+  const { expected, actual, pair, link, compare } = treeFixture(t);
+  pair("SKILL.md", "# Rust review\n");
+  pair("place-files.sh", "#!/bin/sh\n", true);
+  pair("target.txt", "same contents\n");
+  link(expected, "alias.txt", "target.txt");
+  link(actual, "alias.txt", "target.txt");
+
+  assert.deepEqual(compare(), []);
+});
+
+test("rejects an executable bit change", (t) => {
+  const { actual, pair, compare } = treeFixture(t);
+  pair("place-files.sh", "#!/bin/sh\n", true);
+  fs.chmodSync(path.join(actual, "place-files.sh"), 0o644);
+
+  assert.deepEqual(compare(), [
+    "rust-review: place-files.sh executable bit differs from the pinned commit",
+  ]);
+});
+
+test("rejects a regular file replaced by a symlink with identical contents", (t) => {
+  const { actual, pair, compare } = treeFixture(t);
+  pair("SKILL.md", "same contents\n");
+  pair("target.txt", "same contents\n");
+  fs.rmSync(path.join(actual, "SKILL.md"));
+  fs.symlinkSync("target.txt", path.join(actual, "SKILL.md"));
+
+  assert.deepEqual(compare(), [
+    "rust-review: SKILL.md file type differs from the pinned commit",
+  ]);
+});
+
+test("rejects changed symlink targets with identical contents", (t) => {
+  const { expected, actual, pair, link, compare } = treeFixture(t);
+  pair("first.txt", "same contents\n");
+  pair("second.txt", "same contents\n");
+  link(expected, "alias.txt", "first.txt");
+  link(actual, "alias.txt", "second.txt");
+
+  assert.deepEqual(compare(), [
+    "rust-review: alias.txt symlink target differs from the pinned commit",
   ]);
 });

@@ -68,15 +68,28 @@ function checkSets(lock) {
   }
 }
 
-// A vendored tree must equal the tree its pinned commit ships, byte for byte.
-function compareTrees(expectedRoot, actualRoot, name) {
+// A vendored tree must match its pinned commit in contents and file metadata.
+export function compareTrees(expectedRoot, actualRoot, name) {
+  const problems = [];
+  const fail = (message) => problems.push(message);
+
+  function fileType(stats) {
+    if (stats.isDirectory()) return "directory";
+    if (stats.isFile()) return "file";
+    if (stats.isSymbolicLink()) return "symlink";
+    return "other";
+  }
+
   const walk = (root) => {
     const found = new Map();
     const visit = (dir) => {
-      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-        const full = path.join(dir, entry.name);
-        if (entry.isDirectory()) visit(full);
-        else found.set(path.relative(root, full).split(path.sep).join("/"), full);
+      for (const entry of fs.readdirSync(dir)) {
+        const full = path.join(dir, entry);
+        const stats = fs.lstatSync(full);
+        const rel = path.relative(root, full).split(path.sep).join("/");
+        const type = fileType(stats);
+        found.set(rel, { full, stats, type });
+        if (type === "directory") visit(full);
       }
     };
     visit(root);
@@ -86,18 +99,38 @@ function compareTrees(expectedRoot, actualRoot, name) {
   const expected = walk(expectedRoot);
   const actual = walk(actualRoot);
 
-  for (const [rel, full] of expected) {
-    if (!actual.has(rel)) {
+  for (const [rel, expectedEntry] of expected) {
+    const actualEntry = actual.get(rel);
+    if (!actualEntry) {
       fail(`${name}: missing ${rel}`);
       continue;
     }
-    if (!fs.readFileSync(full).equals(fs.readFileSync(actual.get(rel)))) {
+    if (expectedEntry.type !== actualEntry.type) {
+      fail(`${name}: ${rel} file type differs from the pinned commit`);
+      continue;
+    }
+
+    if (expectedEntry.type === "symlink") {
+      if (fs.readlinkSync(expectedEntry.full) !== fs.readlinkSync(actualEntry.full)) {
+        fail(`${name}: ${rel} symlink target differs from the pinned commit`);
+      }
+      continue;
+    }
+    if (expectedEntry.type !== "file") continue;
+
+    const expectedExecutable = (expectedEntry.stats.mode & 0o111) !== 0;
+    const actualExecutable = (actualEntry.stats.mode & 0o111) !== 0;
+    if (expectedExecutable !== actualExecutable) {
+      fail(`${name}: ${rel} executable bit differs from the pinned commit`);
+    }
+    if (!fs.readFileSync(expectedEntry.full).equals(fs.readFileSync(actualEntry.full))) {
       fail(`${name}: ${rel} differs from the pinned commit`);
     }
   }
   for (const rel of actual.keys()) {
     if (!expected.has(rel)) fail(`${name}: ${rel} is not in the pinned commit`);
   }
+  return problems;
 }
 
 function restorePinned(pinned) {
@@ -186,7 +219,7 @@ function main() {
           continue;
         }
         if (!fs.existsSync(actualRoot)) continue; // already reported by checkSets
-        compareTrees(expectedRoot, actualRoot, name);
+        for (const problem of compareTrees(expectedRoot, actualRoot, name)) fail(problem);
       }
     } finally {
       fs.rmSync(workdir, { recursive: true, force: true });
