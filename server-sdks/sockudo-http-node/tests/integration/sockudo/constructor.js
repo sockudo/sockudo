@@ -1,5 +1,5 @@
 const expect = require("expect.js");
-const { HttpsProxyAgent } = require("https-proxy-agent");
+const { ProxyAgent } = require("undici");
 
 const Sockudo = require("../../../dist/sockudo");
 
@@ -76,15 +76,15 @@ describe("Sockudo", function () {
       expect(sockudo.config.port).to.equal(8080);
     });
 
-    it("should default `agent` to `undefined`", function () {
+    it("should default `dispatcher` to `undefined`", function () {
       const sockudo = new Sockudo({});
-      expect(sockudo.config.agent).to.be(undefined);
+      expect(sockudo.config.dispatcher).to.be(undefined);
     });
 
-    it("should support `agent`", function () {
-      const agent = new HttpsProxyAgent("https://test:tset@example.com");
-      const sockudo = new Sockudo({ agent });
-      expect(sockudo.config.agent).to.equal(agent);
+    it("should support `dispatcher`", function () {
+      const dispatcher = new ProxyAgent("https://test:tset@example.com");
+      const sockudo = new Sockudo({ dispatcher });
+      expect(sockudo.config.dispatcher).to.equal(dispatcher);
     });
 
     it("should default `timeout` to `undefined`", function () {
