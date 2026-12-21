@@ -207,22 +207,24 @@ declare namespace Sockudo {
   export function forURL(connectionString: string, opts?: Partial<Options>): Sockudo;
 
   export interface BaseOptions {
-    appId: string;
+    appId: string | number;
     key: string;
     secret: string;
+    port?: string | number;
     useTLS?: boolean;
     encrypted?: boolean;
     timeout?: number;
     dispatcher?: unknown;
     encryptionMasterKeyBase64?: string;
     autoIdempotencyKey?: boolean;
+    maxRetries?: number;
   }
   interface ClusterOptions extends BaseOptions {
     cluster: string;
   }
   interface HostOptions extends BaseOptions {
     host: string;
-    port?: string;
+    port?: string | number;
   }
 
   export type Options = ClusterOptions | HostOptions;

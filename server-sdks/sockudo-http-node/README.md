@@ -28,10 +28,10 @@ npm run build
 
 ```javascript
 // CommonJS
-const { Sockudo } = require("sockudo")
+const Sockudo = require("sockudo")
 
-// ESM / TypeScript
-import { Sockudo } from "sockudo"
+// ESM
+import Sockudo from "sockudo"
 ```
 
 All external APIs have TypeScript definitions included — no separate `@types` package required.
@@ -49,15 +49,16 @@ const sockudo = new Sockudo({
 })
 ```
 
-| Option    | Type    | Default      | Description                           |
-|-----------|---------|--------------|---------------------------------------|
-| `appId`   | string  | —            | Application ID                        |
-| `key`     | string  | —            | Application key                       |
-| `secret`  | string  | —            | Application secret                    |
-| `host`    | string  | `127.0.0.1` | Sockudo server host                   |
-| `port`    | number  | `6001`       | Sockudo server port                   |
-| `useTLS`  | boolean | `false`      | Use HTTPS/WSS                         |
-| `timeout` | number  | `30000`      | Request timeout in milliseconds       |
+| Option | Type | Default | Description |
+|--------|------|---------|-------------|
+| `appId` | string \| number | — | Application ID |
+| `key` | string | — | Application key |
+| `secret` | string | — | Application secret |
+| `host` | string | `localhost` | Sockudo server host |
+| `port` | string \| number | `undefined` | Sockudo server port; omit to use the scheme default |
+| `useTLS` | boolean | `false` | Use HTTPS/WSS |
+| `timeout` | number | `undefined` | Request timeout in milliseconds, until response headers |
+| `maxRetries` | number | `3` | Maximum total attempts for retryable `trigger` and `triggerBatch` failures |
 | `dispatcher` | `undici` dispatcher | Node default | Custom `undici` dispatcher for keep-alive pools, proxies, or TLS settings. Requires installing `undici`. |
 
 To route through a proxy, pass an `undici` dispatcher. `undici` is not bundled with this SDK, so
@@ -120,11 +121,11 @@ await sockudo.trigger("my-channel", "my-event", { message: "hello" }, {
 })
 ```
 
-## Idempotent Publishing
+### Idempotent Publishing
 
 Use `idempotency_key` to safely retry publishes without causing duplicate deliveries. The server deduplicates events with the same key within the configured window.
 
-### Explicit key
+#### Explicit key
 
 ```javascript
 await sockudo.trigger("my-channel", "my-event", { message: "hello" }, {
@@ -132,7 +133,7 @@ await sockudo.trigger("my-channel", "my-event", { message: "hello" }, {
 })
 ```
 
-### Auto-generated UUID
+#### Auto-generated UUID
 
 Pass `true` to have the SDK generate a UUID automatically:
 
@@ -140,6 +141,23 @@ Pass `true` to have the SDK generate a UUID automatically:
 await sockudo.trigger("my-channel", "my-event", { message: "hello" }, {
   idempotency_key: true,
 })
+```
+
+### LiveObjects
+
+Create a counter and increment it in one signed batch. See the [operation formats](../README.md#liveobjects-over-signed-http) for maps, typed reads, and IDs.
+
+```js
+const object = sockudo.channel("room").object;
+await object.publish([
+  { path: "votes", counterCreate: { count: 0 } },
+  { path: "votes", counterInc: { number: 1 } },
+]);
+const votes = await object.get({ path: "votes" });
+const { objectId, ...mapCreateWithObjectId } = await object.generateObjectId({
+  mapCreate: { semantics: "lww" },
+});
+await object.publish({ objectId, mapCreateWithObjectId });
 ```
 
 ## Channel Authorization
@@ -265,7 +283,7 @@ const response = await sockudo.get({ path: "/channels/presence-room/users" })
 
 ```javascript
 import express from "express"
-import { Sockudo } from "sockudo"
+import Sockudo from "sockudo"
 
 const app = express()
 const sockudo = new Sockudo({
@@ -333,7 +351,7 @@ SOCKUDO_APP_ID=<app-id> SOCKUDO_KEY=<app-key> SOCKUDO_SECRET=<app-secret> \
 
 ```javascript
 import Fastify from "fastify"
-import { Sockudo } from "sockudo"
+import Sockudo from "sockudo"
 
 const app = Fastify()
 const sockudo = new Sockudo({
@@ -360,22 +378,23 @@ app.post("/sockudo/auth", (req, reply) => {
 ## TypeScript
 
 ```typescript
-import { Sockudo, TriggerOptions, BatchEvent } from "sockudo"
+import Sockudo = require("sockudo")
 
 const sockudo = new Sockudo({
   appId: process.env.SOCKUDO_APP_ID!,
   key: process.env.SOCKUDO_KEY!,
   secret: process.env.SOCKUDO_SECRET!,
+  host: "127.0.0.1",
 })
 
-const options: TriggerOptions = {
+const options: Sockudo.TriggerParams = {
   socket_id: "123.456",
   idempotency_key: "my-idempotency-key",
 }
 
 await sockudo.trigger("my-channel", "my-event", { data: true }, options)
 
-const batch: BatchEvent[] = [
+const batch: Sockudo.BatchEvent[] = [
   { channel: "ch-1", name: "event-a", data: { value: 1 } },
   { channel: "ch-2", name: "event-b", data: { value: 2 } },
 ]
@@ -456,20 +475,3 @@ All standard Pusher SDK calls work against a self-hosted Sockudo server without 
 ## License
 
 MIT
-
-## LiveObjects
-
-Create a counter and increment it in one signed batch. See the [operation formats](../README.md#liveobjects-over-signed-http) for maps, typed reads, and IDs.
-
-```js
-const object = sockudo.channel("room").object;
-await object.publish([
-  { path: "votes", counterCreate: { count: 0 } },
-  { path: "votes", counterInc: { number: 1 } },
-]);
-const votes = await object.get({ path: "votes" });
-const { objectId, ...mapCreateWithObjectId } = await object.generateObjectId({
-  mapCreate: { semantics: "lww" },
-});
-await object.publish({ objectId, mapCreateWithObjectId });
-```
