@@ -3,6 +3,9 @@ import CryptoKit
 import Foundation
 import Testing
 
+// swiftlint:disable function_body_length
+// Integration scenarios intentionally keep their arrange/act/assert flow together.
+
 @testable import SockudoSwift
 
 private final class Box<T>: @unchecked Sendable {
@@ -27,19 +30,23 @@ private final class LockedCounter: @unchecked Sendable {
   }
 }
 
-private final class PushURLProtocol: URLProtocol, @unchecked Sendable {
+private class HTTPStubURLProtocol: URLProtocol, @unchecked Sendable {
   nonisolated(unsafe) static var requestHandler: ((URLRequest) throws -> (HTTPURLResponse, Data?))?
 
-  override class func canInit(with request: URLRequest) -> Bool {
+  class var handler: ((URLRequest) throws -> (HTTPURLResponse, Data?))? {
+    requestHandler
+  }
+
+  override static func canInit(with request: URLRequest) -> Bool {
     true
   }
 
-  override class func canonicalRequest(for request: URLRequest) -> URLRequest {
+  override static func canonicalRequest(for request: URLRequest) -> URLRequest {
     request
   }
 
   override func startLoading() {
-    guard let handler = Self.requestHandler else {
+    guard let handler = Self.handler else {
       client?.urlProtocol(self, didFailWithError: TimeoutError())
       return
     }
@@ -59,14 +66,33 @@ private final class PushURLProtocol: URLProtocol, @unchecked Sendable {
   override func stopLoading() {}
 }
 
+private class PushURLProtocol: HTTPStubURLProtocol {
+  nonisolated(unsafe) static var pushHandler: ((URLRequest) throws -> (HTTPURLResponse, Data?))?
+  override class var handler: ((URLRequest) throws -> (HTTPURLResponse, Data?))? {
+    pushHandler
+  }
+}
+private class AuthSuccessURLProtocol: HTTPStubURLProtocol {
+  nonisolated(unsafe) static var authHandler: ((URLRequest) throws -> (HTTPURLResponse, Data?))?
+  override class var handler: ((URLRequest) throws -> (HTTPURLResponse, Data?))? {
+    authHandler
+  }
+}
+private class AuthMalformedURLProtocol: HTTPStubURLProtocol {
+  nonisolated(unsafe) static var authHandler: ((URLRequest) throws -> (HTTPURLResponse, Data?))?
+  override class var handler: ((URLRequest) throws -> (HTTPURLResponse, Data?))? {
+    authHandler
+  }
+}
+
 private final class VersionedProxyURLProtocol: URLProtocol, @unchecked Sendable {
   nonisolated(unsafe) static var requestHandler: ((URLRequest) throws -> (HTTPURLResponse, Data?))?
 
-  override class func canInit(with request: URLRequest) -> Bool {
+  override static func canInit(with request: URLRequest) -> Bool {
     true
   }
 
-  override class func canonicalRequest(for request: URLRequest) -> URLRequest {
+  override static func canonicalRequest(for request: URLRequest) -> URLRequest {
     request
   }
 
@@ -104,6 +130,20 @@ private struct TimeoutError: Error {}
       return value
     }
     try await Task.sleep(nanoseconds: pollInterval)
+  }
+  throw TimeoutError()
+}
+
+@SockudoActor private func waitForValueError<T>(
+  timeout: TimeInterval = 5,
+  pollInterval: UInt64 = 50_000_000,
+  _ body: @escaping () -> Result<T, Error>?
+) async throws -> Error {
+  let result = try await waitForValue(timeout: timeout, pollInterval: pollInterval, body)
+  do {
+    _ = try result.get()
+  } catch {
+    return error
   }
   throw TimeoutError()
 }
@@ -304,6 +344,146 @@ private func requestBodyData(_ request: URLRequest) -> Data? {
 }
 
 @Test @SockudoActor
+func authenticationHandlersDecodeTypedResponses() async throws {
+  let configuration = URLSessionConfiguration.ephemeral
+  configuration.protocolClasses = [AuthSuccessURLProtocol.self]
+  let session = URLSession(configuration: configuration)
+  defer {
+    AuthSuccessURLProtocol.authHandler = nil
+    session.invalidateAndCancel()
+  }
+
+  AuthSuccessURLProtocol.authHandler = { request in
+    let payload: [String: Any]
+    if request.url?.path == "/channel-auth" {
+      payload = [
+        "auth": "key:channel-signature",
+        "channel_data": #"{"user_id":"user-1"}"#,
+        "shared_secret": "secret"
+      ]
+    } else {
+      payload = [
+        "auth": "key:user-signature",
+        "user_data": #"{"user_id":"user-1"}"#
+      ]
+    }
+    let response = HTTPURLResponse(
+      url: request.url!, statusCode: 200, httpVersion: nil,
+      headerFields: ["Content-Type": "application/json"])!
+    return (response, try JSONSerialization.data(withJSONObject: payload))
+  }
+
+  let channelResult = Box<Result<ChannelAuthorizationData, Error>>()
+  SockudoClient.ResolvedConfiguration.makeChannelAuthorizer(
+    .init(endpoint: "https://api.example.test/channel-auth"),
+    urlSession: session
+  )(ChannelAuthorizationRequest(socketID: "socket-1", channelName: "private-chat")) {
+    channelResult.value = $0
+  }
+  let channel = try await waitForValue { channelResult.value }.get()
+  #expect(channel == ChannelAuthorizationData(
+    auth: "key:channel-signature",
+    channelData: #"{"user_id":"user-1"}"#,
+    sharedSecret: "secret"
+  ))
+
+  let userResult = Box<Result<UserAuthenticationData, Error>>()
+  SockudoClient.ResolvedConfiguration.makeUserAuthenticator(
+    .init(endpoint: "https://api.example.test/user-auth"),
+    urlSession: session
+  )(UserAuthenticationRequest(socketID: "socket-1")) {
+    userResult.value = $0
+  }
+  let user = try await waitForValue { userResult.value }.get()
+  #expect(user == UserAuthenticationData(
+    auth: "key:user-signature",
+    userData: #"{"user_id":"user-1"}"#
+  ))
+}
+
+@Test @SockudoActor
+func authenticationHandlersRejectMalformedResponses() async throws {
+  let configuration = URLSessionConfiguration.ephemeral
+  configuration.protocolClasses = [AuthMalformedURLProtocol.self]
+  let session = URLSession(configuration: configuration)
+  defer {
+    AuthMalformedURLProtocol.authHandler = nil
+    session.invalidateAndCancel()
+  }
+
+  AuthMalformedURLProtocol.authHandler = { request in
+    let response = HTTPURLResponse(
+      url: request.url!, statusCode: 200, httpVersion: nil,
+      headerFields: ["Content-Type": "application/json"])!
+    return (response, Data(#"{"unexpected":true}"#.utf8))
+  }
+
+  let channelResult = Box<Result<ChannelAuthorizationData, Error>>()
+  SockudoClient.ResolvedConfiguration.makeChannelAuthorizer(
+    .init(endpoint: "https://api.example.test/channel-auth"),
+    urlSession: session
+  )(ChannelAuthorizationRequest(socketID: "socket-1", channelName: "private-chat")) {
+    channelResult.value = $0
+  }
+  let channelError = try await #require(
+    waitForValueError { channelResult.value }
+  )
+  #expect(
+    channelError as? SockudoError
+      == .authFailure(statusCode: 200, message: "JSON returned from auth endpoint was invalid")
+  )
+
+  let userResult = Box<Result<UserAuthenticationData, Error>>()
+  SockudoClient.ResolvedConfiguration.makeUserAuthenticator(
+    .init(endpoint: "https://api.example.test/user-auth"),
+    urlSession: session
+  )(UserAuthenticationRequest(socketID: "socket-1")) {
+    userResult.value = $0
+  }
+  let userError = try await #require(
+    waitForValueError { userResult.value }
+  )
+  #expect(
+    userError as? SockudoError
+      == .authFailure(statusCode: 200, message: "JSON returned from auth endpoint was invalid")
+  )
+}
+
+@Test func authResponseDecodersPreserveTypedPayloads() throws {
+  let channel = try #require(
+    SockudoClient.ResolvedConfiguration.decodeChannelAuthorization([
+      "auth": "key:signature",
+      "channel_data": #"{"user_id":"user-1"}"#,
+      "shared_secret": "secret"
+    ])
+  )
+  #expect(channel == ChannelAuthorizationData(
+    auth: "key:signature",
+    channelData: #"{"user_id":"user-1"}"#,
+    sharedSecret: "secret"
+  ))
+
+  let user = try #require(
+    SockudoClient.ResolvedConfiguration.decodeUserAuthentication([
+      "auth": "key:user-signature",
+      "user_data": #"{"user_id":"user-1"}"#
+    ])
+  )
+  #expect(user == UserAuthenticationData(
+    auth: "key:user-signature",
+    userData: #"{"user_id":"user-1"}"#
+  ))
+}
+
+@Test func authResponseDecodersRejectMalformedPayloads() {
+  #expect(SockudoClient.ResolvedConfiguration.decodeChannelAuthorization(["auth": 42]) == nil)
+  #expect(SockudoClient.ResolvedConfiguration.decodeChannelAuthorization(["channel_data": "data"]) == nil)
+  #expect(SockudoClient.ResolvedConfiguration.decodeUserAuthentication(["auth": "signature"]) == nil)
+  #expect(SockudoClient.ResolvedConfiguration.decodeUserAuthentication(["user_data": "data"]) == nil)
+  #expect(SockudoClient.ResolvedConfiguration.decodeUserAuthentication("not a dictionary") == nil)
+}
+
+@Test @SockudoActor
 func filterValidationAcceptsNestedFilters() {
   let filter = Filter.or(
     .init(key: "sport", cmp: "eq", val: "football"),
@@ -483,11 +663,11 @@ func pushProxyHelpersUseBackendEndpointAndAsyncPublishDefaults() async throws {
   configuration.protocolClasses = [PushURLProtocol.self]
   let session = URLSession(configuration: configuration)
   defer {
-    PushURLProtocol.requestHandler = nil
+    PushURLProtocol.pushHandler = nil
     session.invalidateAndCancel()
   }
 
-  PushURLProtocol.requestHandler = { request in
+  PushURLProtocol.pushHandler = { request in
     requests.value?.append(request)
     let path = request.url?.path ?? ""
     let payload: [String: Any]
@@ -1686,8 +1866,8 @@ func clientEventBufferCapDropsOldestAtOverflow() throws {
   let client = try SockudoClient("app-key", options: .init(cluster: "local", protocolVersion: 2))
   let channel = client.subscribe("private-chat")
 
-  for i in 0..<51 {
-    _ = try channel.trigger(event: "client-event", data: i)
+  for index in 0..<51 {
+    _ = try channel.trigger(event: "client-event", data: index)
   }
 
   #expect(channel.bufferedEventCount == 50)
@@ -1739,7 +1919,7 @@ func connectionStateTransitionIncludesReconnecting() async throws {
   #expect(client.connectionState == .connecting)
 
   let connEstablished = URLSessionWebSocketTask.Message.string(
-    "{\"event\":\"pusher:connection_established\",\"data\":\"{\\\"socket_id\\\":\\\"42.1\\\",\\\"activity_timeout\\\":120}\"}"
+    #"{"event":"pusher:connection_established","data":"{\"socket_id\":\"42.1\",\"activity_timeout\":120}"}"#
   )
   client.handle(rawMessage: connEstablished)
   #expect(client.connectionState == .connected)
@@ -1995,3 +2175,5 @@ func schedule_whenActionReschedulesSameTimer_keepsNewTimerActiveAndCancellable()
   try await Task.sleep(nanoseconds: 300_000_000)
   #expect(rescheduledFired.value == nil)
 }
+
+// swiftlint:enable function_body_length

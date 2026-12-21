@@ -446,6 +446,7 @@ public final class SockudoPushRegistration: Sendable {
     }
   }
 
+  // swiftlint:disable:next function_body_length cyclomatic_complexity
   private func requestValue(
     method: String,
     path: String,

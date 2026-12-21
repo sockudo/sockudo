@@ -190,7 +190,7 @@ enum SubscriptionState {
     case .failure(let error):
       subscriptionState = .unsubscribed
       dispatcher.emit(
-        client.p.event("subscription_error"),
+        client.protocolPrefix.event("subscription_error"),
         data: [
           "type": "AuthError",
           "error": error.localizedDescription,
@@ -201,14 +201,14 @@ enum SubscriptionState {
       subscriptionState = .subscribing(cancelled: false)
       do {
         let sent = try client.sendEvent(
-          name: client.p.event("subscribe"), data: payload, channel: nil)
+          name: client.protocolPrefix.event("subscribe"), data: payload, channel: nil)
         if sent == false {
           subscriptionState = .unsubscribed
         }
       } catch {
         subscriptionState = .unsubscribed
         dispatcher.emit(
-          client.p.event("subscription_error"),
+          client.protocolPrefix.event("subscription_error"),
           data: [
             "type": "ConnectionError",
             "error": error.localizedDescription,
@@ -264,7 +264,7 @@ enum SubscriptionState {
     subscriptionState = .unsubscribed
     attachSerial = nil
     _ = try? client.sendEvent(
-      name: client.p.event("unsubscribe"), data: ["channel": name], channel: nil)
+      name: client.protocolPrefix.event("unsubscribe"), data: ["channel": name], channel: nil)
     disconnectLiveObjects()
   }
 
@@ -307,13 +307,14 @@ enum SubscriptionState {
       if let code {
         payload["code"] = code
       }
-      self.dispatcher.emit(self.client.p.event("subscription_error"), data: payload)
+      self.dispatcher.emit(
+        self.client.protocolPrefix.event("subscription_error"), data: payload)
     }
   }
 
   func handle(event: SockudoEvent) {
-    let p = client.p
-    if event.event == p.internal("subscription_succeeded") {
+    let prefix = client.protocolPrefix
+    if event.event == prefix.internal("subscription_succeeded") {
       let wasCancelled = subscriptionCancelled
       markSubscriptionSucceeded()
       attachSerial = Self.extractAttachSerial(from: event.data)
@@ -321,29 +322,29 @@ enum SubscriptionState {
         client.unsubscribe(name)
       } else {
         drainUnsentEvents()
-        dispatcher.emit(p.event("subscription_succeeded"), data: event.data)
+        dispatcher.emit(prefix.event("subscription_succeeded"), data: event.data)
       }
-    } else if event.event == p.internal("subscription_count") {
+    } else if event.event == prefix.internal("subscription_count") {
       if let data = event.data as? [String: Any],
         let count = data["subscription_count"] as? Int
       {
         subscriptionCount = count
       }
-      dispatcher.emit(p.event("subscription_count"), data: event.data)
-    } else if event.event == p.internal("message"),
+      dispatcher.emit(prefix.event("subscription_count"), data: event.data)
+    } else if event.event == prefix.internal("message"),
       let data = event.data as? [String: Any],
       data["action"] as? String == "message.summary"
     {
       dispatcher.emit("message.summary", data: data, metadata: EventMetadata(userID: event.userID))
-    } else if event.event == p.internal("annotation"),
+    } else if event.event == prefix.internal("annotation"),
       let data = event.data as? [String: Any],
       let action = data["action"] as? String
     {
       dispatcher.emit(action, data: data, metadata: EventMetadata(userID: event.userID))
-    } else if p.isInternalEvent(event.event) {
+    } else if prefix.isInternalEvent(event.event) {
       dispatcher.emit(
         event.event, data: event.data, metadata: EventMetadata(userID: event.userID))
-    } else if p.isInternalEvent(event.event) == false {
+    } else if prefix.isInternalEvent(event.event) == false {
       dispatcher.emit(
         event.event, data: event.data, metadata: EventMetadata(userID: event.userID))
     }
@@ -635,9 +636,10 @@ enum SubscriptionState {
     return client.user.userID
   }
 
+  // swiftlint:disable:next cyclomatic_complexity
   override func handle(event: SockudoEvent) {
-    let p = client.p
-    if event.event == p.internal("subscription_succeeded") {
+    let prefix = client.protocolPrefix
+    if event.event == prefix.internal("subscription_succeeded") {
       let wasCancelled = subscriptionCancelled
       markSubscriptionSucceeded()
       attachSerial = Channel.extractAttachSerial(from: event.data)
@@ -646,36 +648,36 @@ enum SubscriptionState {
       } else if let data = event.data as? [String: Any] {
         drainUnsentEvents()
         members.applySubscriptionData(data)
-        dispatcher.emit(p.event("subscription_succeeded"), data: members)
+        dispatcher.emit(prefix.event("subscription_succeeded"), data: members)
       }
-    } else if event.event == p.internal("subscription_count") {
+    } else if event.event == prefix.internal("subscription_count") {
       super.handle(event: event)
-    } else if event.event == p.internal("member_added") {
+    } else if event.event == prefix.internal("member_added") {
       if let data = event.data as? [String: Any], let member = members.add(data) {
-        dispatcher.emit(p.event("member_added"), data: member)
+        dispatcher.emit(prefix.event("member_added"), data: member)
       }
-    } else if event.event == p.internal("member_removed") {
+    } else if event.event == prefix.internal("member_removed") {
       if let data = event.data as? [String: Any], let member = members.remove(data) {
-        dispatcher.emit(p.event("member_removed"), data: member)
+        dispatcher.emit(prefix.event("member_removed"), data: member)
       }
-    } else if event.event == p.internal("presence_update") {
+    } else if event.event == prefix.internal("presence_update") {
       if let data = event.data as? [String: Any], let member = members.update(data) {
-        dispatcher.emit(p.event("presence_update"), data: member)
+        dispatcher.emit(prefix.event("presence_update"), data: member)
       }
-    } else if event.event == p.internal("message"),
+    } else if event.event == prefix.internal("message"),
       let data = event.data as? [String: Any],
       data["action"] as? String == "message.summary"
     {
       dispatcher.emit("message.summary", data: data, metadata: EventMetadata(userID: event.userID))
-    } else if event.event == p.internal("annotation"),
+    } else if event.event == prefix.internal("annotation"),
       let data = event.data as? [String: Any],
       let action = data["action"] as? String
     {
       dispatcher.emit(action, data: data, metadata: EventMetadata(userID: event.userID))
-    } else if p.isInternalEvent(event.event) {
+    } else if prefix.isInternalEvent(event.event) {
       dispatcher.emit(
         event.event, data: event.data, metadata: EventMetadata(userID: event.userID))
-    } else if p.isInternalEvent(event.event) == false {
+    } else if prefix.isInternalEvent(event.event) == false {
       dispatcher.emit(
         event.event, data: event.data, metadata: EventMetadata(userID: event.userID))
     }
@@ -733,7 +735,7 @@ enum SubscriptionState {
       throw SockudoError.unsupportedFeature("presence.update(data:) requires Protocol V2")
     }
     return try client.sendEvent(
-      name: client.p.event("presence_update"),
+      name: client.protocolPrefix.event("presence_update"),
       data: [
         "channel": name,
         "data": data,
@@ -789,8 +791,8 @@ enum SubscriptionState {
   }
 
   override func handle(event: SockudoEvent) {
-    let p = client.p
-    if p.isInternalEvent(event.event) || p.isPlatformEvent(event.event) {
+    let prefix = client.protocolPrefix
+    if prefix.isInternalEvent(event.event) || prefix.isPlatformEvent(event.event) {
       super.handle(event: event)
       return
     }

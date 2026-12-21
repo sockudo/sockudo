@@ -105,6 +105,7 @@ final class DeltaCompressionManager {
     channelStates[channel] = state
   }
 
+  // swiftlint:disable:next function_body_length
   func handleDeltaMessage(channel: String, data: Any?) -> SockudoEvent? {
     guard
       let payload = data as? [String: Any],

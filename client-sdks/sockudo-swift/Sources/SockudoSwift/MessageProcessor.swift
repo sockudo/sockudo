@@ -35,9 +35,9 @@ actor MessageProcessor {
     }
 
     let recoveryUpdate: (channel: String, position: RecoveryPosition)?
-    if let ch = event.channel, let serial = event.serial {
+    if let channel = event.channel, let serial = event.serial {
       recoveryUpdate = (
-        ch,
+        channel,
         RecoveryPosition(
           streamID: event.streamID, serial: serial, lastMessageID: event.messageId)
       )
@@ -45,32 +45,32 @@ actor MessageProcessor {
       recoveryUpdate = nil
     }
 
-    if event.event == prefix.event("delta"), let ch = event.channel {
-      guard let reconstructed = deltaManager?.handleDeltaMessage(channel: ch, data: event.data)
+    if event.event == prefix.event("delta"), let channel = event.channel {
+      guard let reconstructed = deltaManager?.handleDeltaMessage(channel: channel, data: event.data)
       else {
         return ProcessedMessage(
           event: event, recoveryUpdate: recoveryUpdate,
-          resyncChannel: ch, updatedDeltaStats: deltaManager?.getStats())
+          resyncChannel: channel, updatedDeltaStats: deltaManager?.getStats())
       }
       return ProcessedMessage(
         event: reconstructed, recoveryUpdate: recoveryUpdate,
         resyncChannel: nil, updatedDeltaStats: deltaManager?.getStats())
     }
 
-    if event.event == prefix.event("delta_cache_sync"), let ch = event.channel {
-      deltaManager?.handleCacheSync(channel: ch, data: event.data)
+    if event.event == prefix.event("delta_cache_sync"), let channel = event.channel {
+      deltaManager?.handleCacheSync(channel: channel, data: event.data)
     }
     if event.event == prefix.event("delta_compression_enabled") {
       deltaManager?.handleEnabled(event.data)
     }
 
-    if let ch = event.channel, let seq = event.sequence,
+    if let channel = event.channel, let sequence = event.sequence,
       !prefix.isPlatformEvent(event.event), !prefix.isInternalEvent(event.event)
     {
       let stripped = pipeline.stripDeltaMetadata(from: message)
       deltaManager?.handleFullMessage(
-        channel: ch, rawMessage: stripped,
-        sequence: seq, conflationKey: event.conflationKey)
+        channel: channel, rawMessage: stripped,
+        sequence: sequence, conflationKey: event.conflationKey)
     }
 
     return ProcessedMessage(

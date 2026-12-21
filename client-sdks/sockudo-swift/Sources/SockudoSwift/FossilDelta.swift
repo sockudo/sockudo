@@ -50,6 +50,7 @@ enum FossilDelta: Sendable {
     func append(contentsOf slice: ArraySlice<UInt8>) { bytes.append(contentsOf: slice) }
   }
 
+  // swiftlint:disable:next cyclomatic_complexity
   static func apply(base: Data, delta: Data) throws -> Data {
     var reader = Reader(data: Array(delta))
     let outputSize = try reader.integer()

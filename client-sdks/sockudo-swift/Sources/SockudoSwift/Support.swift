@@ -761,6 +761,7 @@ public enum SockudoJSONValue: Sendable, Codable, Equatable, Hashable {
     objectValue?[key]
   }
 
+  // swiftlint:disable:next cyclomatic_complexity
   static func from(_ value: Any?) -> SockudoJSONValue? {
     guard let value else { return nil }
     switch value {
@@ -1169,6 +1170,7 @@ public struct SockudoEvent: @unchecked Sendable {
   let extras: MessageExtras?
 }
 
+// swiftlint:disable:next cyclomatic_complexity
 func wireInt64(_ value: Any?) -> Int64? {
   guard let value else { return nil }
   switch value {

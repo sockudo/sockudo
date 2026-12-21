@@ -1,5 +1,8 @@
 import Foundation
 
+// swiftlint:disable function_body_length cyclomatic_complexity
+// Wire-format tag dispatch is table-like; splitting it would obscure codec behavior.
+
 enum EncodedPayload: Sendable {
   case string(String)
   case data(Data)
@@ -323,7 +326,8 @@ private enum MessagePackCodec: Sendable {
 }
 
 private struct MessagePackEncoder: @unchecked Sendable {
-  // @unchecked Sendable: value type with mutable field, created and consumed within a single synchronous call stack, never shared across threads
+  // @unchecked Sendable: mutable value used only within one synchronous call stack,
+  // never shared across threads.
   private(set) var data = Data()
 
   mutating func encode(_ value: Any) throws {
@@ -494,7 +498,8 @@ private struct MessagePackEncoder: @unchecked Sendable {
 }
 
 private struct MessagePackDecoder: @unchecked Sendable {
-  // @unchecked Sendable: value type with mutable field, created and consumed within a single synchronous call stack, never shared across threads
+  // @unchecked Sendable: mutable value used only within one synchronous call stack,
+  // never shared across threads.
   let data: Data
   var offset: Data.Index
 
@@ -927,7 +932,8 @@ private enum ProtobufCodec: Sendable {
 }
 
 private struct ProtoWriter: @unchecked Sendable {
-  // @unchecked Sendable: value type with mutable field, created and consumed within a single synchronous call stack, never shared across threads
+  // @unchecked Sendable: mutable value used only within one synchronous call stack,
+  // never shared across threads.
   private(set) var data = Data()
 
   mutating func writeString(field: UInt64, value: String) {
@@ -983,7 +989,8 @@ private enum ProtoWireType: UInt64, Sendable {
 }
 
 private struct ProtoReader: @unchecked Sendable {
-  // @unchecked Sendable: value type with mutable fields, created and consumed within a single synchronous call stack, never shared across threads
+  // @unchecked Sendable: mutable value used only within one synchronous call stack,
+  // never shared across threads.
   let data: Data
   var offset: Data.Index
   private var currentTag: UInt64 = 0
@@ -1064,3 +1071,5 @@ private struct ProtoReader: @unchecked Sendable {
     }
   }
 }
+
+// swiftlint:enable function_body_length cyclomatic_complexity

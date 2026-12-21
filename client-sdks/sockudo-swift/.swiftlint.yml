@@ -1,0 +1,25 @@
+included:
+  - Package.swift
+  - Sources
+  - Tests
+
+excluded:
+  - .build
+  - Vendor
+
+# String(decoding:as:) intentionally preserves the SDK's lossy UTF-8 behavior.
+# String(bytes:encoding:) is failable and would change that contract.
+disabled_rules:
+  - optional_data_string_conversion
+  # Keep existing large files/types rather than risking a broad modularization refactor.
+  - file_length
+  - type_body_length
+
+identifier_name:
+  # Preserve SwiftLint's default ^id$ exception and public API/Codable/raw-value names.
+  excluded:
+    - "^id$"
+    - "^op$"
+    - "^at$"
+    - "^me$"
+    - "^ws$"
