@@ -192,7 +192,7 @@ private func publishToLocalSockudo(
   let bodyObject: [String: Any] = [
     "name": eventName,
     "channels": [channel],
-    "data": String(decoding: eventData, as: UTF8.self),
+    "data": String(decoding: eventData, as: UTF8.self)
   ]
   let body = try JSONSerialization.data(withJSONObject: bodyObject, options: [])
   let bodyMD5 = md5Hex(body)
@@ -201,7 +201,7 @@ private func publishToLocalSockudo(
     ("auth_key", "app-key"),
     ("auth_timestamp", timestamp),
     ("auth_version", "1.0"),
-    ("body_md5", bodyMD5),
+    ("body_md5", bodyMD5)
   ]
   let canonicalQuery =
     queryItems
@@ -254,7 +254,7 @@ private func liveSockudoURL(protocolVersion: Int) -> URL {
   var queryItems = [
     URLQueryItem(name: "protocol", value: "\(protocolVersion)"),
     URLQueryItem(name: "client", value: "swift-e2e"),
-    URLQueryItem(name: "version", value: "3.0.1"),
+    URLQueryItem(name: "version", value: "3.0.1")
   ]
   if protocolVersion == 2 {
     queryItems.append(URLQueryItem(name: "format", value: liveWireFormat().queryValue))
@@ -703,7 +703,7 @@ func pushProxyHelpersUseBackendEndpointAndAsyncPublishDefaults() async throws {
   client.publish(
     [
       "recipients": [["type": "channel", "channel": "orders"]],
-      "payload": ["title": "Order", "body": "Updated"],
+      "payload": ["title": "Order", "body": "Updated"]
     ]
   ) { result in
     publishBox.value = result
@@ -718,7 +718,7 @@ func pushProxyHelpersUseBackendEndpointAndAsyncPublishDefaults() async throws {
       "platform": "ios",
       "timezone": "UTC",
       "locale": "en",
-      "push": ["recipient": ["transportType": "apns", "deviceToken": "rotated"]],
+      "push": ["recipient": ["transportType": "apns", "deviceToken": "rotated"]]
     ],
     deviceIdentityToken: "identity"
   ) { result in
@@ -821,7 +821,7 @@ func versionedMessageProxyWritesUseEndpointTimeoutAndTypedAcks() async throws {
             "message_serial": "msg:1",
             "version_serial": "v1",
             "history_serial": 1,
-            "delivery_serial": 1,
+            "delivery_serial": 1
           ]
         ]
       ]
@@ -834,7 +834,7 @@ func versionedMessageProxyWritesUseEndpointTimeoutAndTypedAcks() async throws {
         "version_serial": "v2",
         "history_serial": 2,
         "delivery_serial": 2,
-        "status": "applied",
+        "status": "applied"
       ]
     case "append_message":
       payload = [
@@ -845,7 +845,7 @@ func versionedMessageProxyWritesUseEndpointTimeoutAndTypedAcks() async throws {
         "version_serial": "v3",
         "history_serial": 3,
         "delivery_serial": 3,
-        "status": "applied",
+        "status": "applied"
       ]
     case "delete_message":
       payload = [
@@ -856,7 +856,7 @@ func versionedMessageProxyWritesUseEndpointTimeoutAndTypedAcks() async throws {
         "version_serial": "v4",
         "history_serial": 4,
         "delivery_serial": 4,
-        "status": "applied",
+        "status": "applied"
       ]
     default:
       payload = ["error": "unexpected action"]
@@ -1278,13 +1278,13 @@ func messagePackRoundTrip() throws {
       "channel": "chat:room-1",
       "data": [
         "hello": "world",
-        "count": 3,
+        "count": 3
       ],
       "stream_id": "stream-1",
       "message_id": "msg-1",
       "serial": 7,
       "__delta_seq": 7,
-      "__conflation_key": "room",
+      "__conflation_key": "room"
     ],
     format: .messagepack
   )
@@ -1316,7 +1316,7 @@ func nativeBinaryRoundTrip() throws {
       [
         "event": "sockudo:binary",
         "channel": "binary:room-1",
-        "data": data,
+        "data": data
       ],
       format: wireFormat
     )
@@ -1365,12 +1365,12 @@ func resumeSuccessAppliesAuthoritativeChannelPosition() throws {
           "position": [
             "stream_id": "stream-2",
             "serial": 42,
-            "last_message_id": "message-42",
-          ],
+            "last_message_id": "message-42"
+          ]
         ]
       ],
-      "failed": [],
-    ],
+      "failed": []
+    ]
   ])
 
   client.handle(rawMessage: .string(raw))
@@ -1399,19 +1399,19 @@ func protobufRoundTrip() throws {
         "headers": [
           "region": "eu",
           "ttl": 5,
-          "replay": true,
+          "replay": true
         ],
         "ai": [
           "transport": [
             "turn-id": "turn-1",
-            "status": "streaming",
+            "status": "streaming"
           ],
           "codec": [
             "x-custom": "opaque"
-          ],
+          ]
         ],
-        "echo": false,
-      ],
+        "echo": false
+      ]
     ],
     format: .protobuf
   )
@@ -1468,7 +1468,7 @@ func forwardCompatFixturesReplayThroughClientDispatch() throws {
     "future-v2-frame.json",
     "future-versioned-action.json",
     "future-webhook-events.json",
-    "unknown-ai-extras.json",
+    "unknown-ai-extras.json"
   ] {
     client.handle(rawMessage: .string(try forwardCompatFixture(fixture)))
   }
@@ -1533,8 +1533,8 @@ func binaryCodecsPreserveLargeSerialsAndAIExtras() throws {
         "transport": [
           "turn-id": "turn-1"
         ]
-      ],
-    ],
+      ]
+    ]
   ]
 
   let messagePack = try ProtocolCodec.decodeEvent(
@@ -1576,7 +1576,7 @@ func presenceUnknownInternalEventsDoNotCorruptMembers() throws {
       "hash": [
         "user-1": "reader"
       ],
-      "count": 1,
+      "count": 1
     ]
   ])
 
@@ -1689,7 +1689,7 @@ func localSockudoIntegrationConnectsAndReceivesPublishedEvent() async throws {
     payload: [
       "message": "hello from test",
       "item_id": "swift-client",
-      "padding": String(repeating: "x", count: 140),
+      "padding": String(repeating: "x", count: 140)
     ]
   )
 

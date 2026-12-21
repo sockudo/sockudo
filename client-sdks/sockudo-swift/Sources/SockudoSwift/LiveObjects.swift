@@ -107,8 +107,7 @@ private func pathString(_ keys: [String]) -> String {
   public func size() -> Int? { entries(resolve(owner.root))?.count }
 
   public func subscribe(_ callback: @escaping @SockudoActor (PathObject) -> Void)
-    -> @SockudoActor () -> Void
-  {
+    -> @SockudoActor () -> Void {
     let id = UUID()
     owner.listeners[id] = { [self] previous in
       let before = resolve(previous) as NSDictionary?
@@ -187,16 +186,14 @@ public enum ObjectSyncState: Sendable { case initialized, syncing, synced, disco
   private var deletions: [UUID: (String) -> Void] = [:]
 
   public func onStateChange(_ callback: @escaping @SockudoActor (ObjectSyncState) -> Void)
-    -> @SockudoActor () -> Void
-  {
+    -> @SockudoActor () -> Void {
     let id = UUID()
     states[id] = callback
     return { [weak self] in self?.states[id] = nil }
   }
 
   public func onDeleted(_ callback: @escaping @SockudoActor (String) -> Void)
-    -> @SockudoActor () -> Void
-  {
+    -> @SockudoActor () -> Void {
     let id = UUID()
     deletions[id] = callback
     return { [weak self] in self?.deletions[id] = nil }

@@ -527,8 +527,7 @@ enum QueryString {
     }
 
     if let order = callbackOrder[eventName], !order.isEmpty,
-      let eventCallbacks = callbacks[eventName]
-    {
+      let eventCallbacks = callbacks[eventName] {
       for token in order {
         if let callback = eventCallbacks[token] {
           callback(data, metadata)

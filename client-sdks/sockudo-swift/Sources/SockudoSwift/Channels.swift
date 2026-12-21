@@ -65,8 +65,7 @@ enum SubscriptionState {
   public func on(
     _ eventName: String, callback: @escaping @SockudoActor (Any?, EventMetadata?) -> Void
   )
-    -> EventBindingToken
-  {
+    -> EventBindingToken {
     dispatcher.bind(eventName, callback: callback)
   }
 
@@ -74,22 +73,19 @@ enum SubscriptionState {
   public func bind(
     _ eventName: String, callback: @escaping @SockudoActor (Any?, EventMetadata?) -> Void
   )
-    -> EventBindingToken
-  {
+    -> EventBindingToken {
     on(eventName, callback: callback)
   }
 
   @discardableResult
   public func onGlobal(_ callback: @escaping @SockudoActor (String, Any?) -> Void)
-    -> EventBindingToken
-  {
+    -> EventBindingToken {
     dispatcher.bindGlobal(callback)
   }
 
   @discardableResult
   public func bindGlobal(_ callback: @escaping @SockudoActor (String, Any?) -> Void)
-    -> EventBindingToken
-  {
+    -> EventBindingToken {
     onGlobal(callback)
   }
 
@@ -193,7 +189,7 @@ enum SubscriptionState {
         client.protocolPrefix.event("subscription_error"),
         data: [
           "type": "AuthError",
-          "error": error.localizedDescription,
+          "error": error.localizedDescription
         ])
     case .success(let data):
       let committed = onAuthorized(data)
@@ -211,7 +207,7 @@ enum SubscriptionState {
           client.protocolPrefix.event("subscription_error"),
           data: [
             "type": "ConnectionError",
-            "error": error.localizedDescription,
+            "error": error.localizedDescription
           ])
       }
     }
@@ -220,7 +216,7 @@ enum SubscriptionState {
   private func buildSubscribePayload(auth: ChannelAuthorizationData) -> [String: Any] {
     var payload: [String: Any] = [
       "auth": auth.auth,
-      "channel": name,
+      "channel": name
     ]
     if let channelData = auth.channelData {
       payload["channel_data"] = channelData
@@ -231,8 +227,7 @@ enum SubscriptionState {
         filterPayload["events"] = eventsFilter
       }
       if let filter = tagsFilter, let filterJSON = try? JSON.encodeData(filter),
-        let tags = try? JSON.decode(filterJSON)
-      {
+        let tags = try? JSON.decode(filterJSON) {
         filterPayload["tags"] = tags
       }
       if let expression = expressionFilter {
@@ -240,8 +235,7 @@ enum SubscriptionState {
       }
       payload["filter"] = filterPayload
     } else if let filter = tagsFilter, let filterJSON = try? JSON.encodeData(filter),
-      let json = try? JSON.decode(filterJSON)
-    {
+      let json = try? JSON.decode(filterJSON) {
       payload["tags_filter"] = json
     }
     if let deltaSettings {
@@ -302,7 +296,7 @@ enum SubscriptionState {
       guard let self else { return }
       var payload: [String: Any] = [
         "type": isAuthFailure ? "AuthError" : "ChannelError",
-        "error": message,
+        "error": message
       ]
       if let code {
         payload["code"] = code
@@ -326,20 +320,17 @@ enum SubscriptionState {
       }
     } else if event.event == prefix.internal("subscription_count") {
       if let data = event.data as? [String: Any],
-        let count = data["subscription_count"] as? Int
-      {
+        let count = data["subscription_count"] as? Int {
         subscriptionCount = count
       }
       dispatcher.emit(prefix.event("subscription_count"), data: event.data)
     } else if event.event == prefix.internal("message"),
       let data = event.data as? [String: Any],
-      data["action"] as? String == "message.summary"
-    {
+      data["action"] as? String == "message.summary" {
       dispatcher.emit("message.summary", data: data, metadata: EventMetadata(userID: event.userID))
     } else if event.event == prefix.internal("annotation"),
       let data = event.data as? [String: Any],
-      let action = data["action"] as? String
-    {
+      let action = data["action"] as? String {
       dispatcher.emit(action, data: data, metadata: EventMetadata(userID: event.userID))
     } else if prefix.isInternalEvent(event.event) {
       dispatcher.emit(
@@ -629,8 +620,7 @@ enum SubscriptionState {
     if let channelData = data.channelData,
       let channelDataAny = try? JSON.decodeString(channelData),
       let dictionary = channelDataAny as? [String: Any],
-      let userID = dictionary["user_id"] as? String
-    {
+      let userID = dictionary["user_id"] as? String {
       return userID
     }
     return client.user.userID
@@ -666,13 +656,11 @@ enum SubscriptionState {
       }
     } else if event.event == prefix.internal("message"),
       let data = event.data as? [String: Any],
-      data["action"] as? String == "message.summary"
-    {
+      data["action"] as? String == "message.summary" {
       dispatcher.emit("message.summary", data: data, metadata: EventMetadata(userID: event.userID))
     } else if event.event == prefix.internal("annotation"),
       let data = event.data as? [String: Any],
-      let action = data["action"] as? String
-    {
+      let action = data["action"] as? String {
       dispatcher.emit(action, data: data, metadata: EventMetadata(userID: event.userID))
     } else if prefix.isInternalEvent(event.event) {
       dispatcher.emit(
@@ -738,7 +726,7 @@ enum SubscriptionState {
       name: client.protocolPrefix.event("presence_update"),
       data: [
         "channel": name,
-        "data": data,
+        "data": data
       ],
       channel: nil
     )

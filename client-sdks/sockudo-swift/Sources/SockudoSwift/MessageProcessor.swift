@@ -65,8 +65,7 @@ actor MessageProcessor {
     }
 
     if let channel = event.channel, let sequence = event.sequence,
-      !prefix.isPlatformEvent(event.event), !prefix.isInternalEvent(event.event)
-    {
+      !prefix.isPlatformEvent(event.event), !prefix.isInternalEvent(event.event) {
       let stripped = pipeline.stripDeltaMetadata(from: message)
       deltaManager?.handleFullMessage(
         channel: channel, rawMessage: stripped,

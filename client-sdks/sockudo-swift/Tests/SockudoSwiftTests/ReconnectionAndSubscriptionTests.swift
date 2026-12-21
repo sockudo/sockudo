@@ -356,8 +356,7 @@ struct ReconnectionAndSubscriptionTests {
     #expect(socket2.sentSubscribePayloads().first?["auth"] as? String == "app-key:fresh-sig")
   }
 
-  @Test func staleAuthorizationCompletingDuringReconnectGapDoesNotSendOnOpeningSocket() async throws
-  {
+  @Test func staleAuthorizationCompletingDuringReconnectGapDoesNotSendOnOpeningSocket() async throws {
     let harness = FakeSocketHarness()
     let authStore = PendingAuthStore()
     let client = try harness.makeClient { request, completion in
@@ -534,8 +533,7 @@ struct ReconnectionAndSubscriptionTests {
   }
 
   @Test func protocolError4009ClearsPendingBeforeListenersAndAllowsImmediateResubscribe()
-    async throws
-  {
+    async throws {
     let harness = FakeSocketHarness()
     let authAttempt = AtomicCounter()
     let client = try harness.makeClient { request, completion in
@@ -815,8 +813,7 @@ struct ReconnectionAndSubscriptionTests {
     #expect(client.socketID == nil)
   }
 
-  @Test func unsubscribeAndResubscribeFromConnectionErrorListenerSucceedsImmediately() async throws
-  {
+  @Test func unsubscribeAndResubscribeFromConnectionErrorListenerSucceedsImmediately() async throws {
     let harness = FakeSocketHarness()
     let authCount = AtomicCounter()
     let client = try harness.makeClient { _, completion in

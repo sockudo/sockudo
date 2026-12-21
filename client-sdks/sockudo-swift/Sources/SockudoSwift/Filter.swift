@@ -97,7 +97,7 @@ public func validateFilter(_ filter: FilterNode) -> String? {
     return "Leaf node requires a comparison operator"
   }
   let validOps = [
-    "eq", "neq", "in", "nin", "ex", "nex", "sw", "ew", "ct", "gt", "gte", "lt", "lte",
+    "eq", "neq", "in", "nin", "ex", "nex", "sw", "ew", "ct", "gt", "gte", "lt", "lte"
   ]
   guard validOps.contains(cmp) else {
     return "Invalid comparison operator: \(cmp)"
