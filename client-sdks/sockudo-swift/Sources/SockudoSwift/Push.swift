@@ -140,7 +140,7 @@ public struct ApnsLiveActivityPayload: @unchecked Sendable {
       "timestamp": timestamp,
       "contentState": contentState,
       "inputPushToken": inputPushToken,
-      "priority": priority.rawValue,
+      "priority": priority.rawValue
     ]
     value["attributesType"] = attributesType
     value["attributes"] = attributes
@@ -277,11 +277,11 @@ public final class SockudoPushRegistration: Sendable {
         "type": "recipient",
         "recipient": [
           "transportType": "apnsLiveActivity",
-          "activityToken": activityToken,
-        ],
+          "activityToken": activityToken
+        ]
       ]],
       "payload": [String: Any](),
-      "liveActivity": payload.dictionary,
+      "liveActivity": payload.dictionary
     ]
     request["publishId"] = publishID
     request["expiresAtMs"] = expiresAtMilliseconds
@@ -302,11 +302,11 @@ public final class SockudoPushRegistration: Sendable {
         "recipient": [
           "transportType": "apnsLiveActivityBroadcast",
           "channelId": channelID,
-          "storagePolicy": storagePolicy.rawValue,
-        ],
+          "storagePolicy": storagePolicy.rawValue
+        ]
       ]],
       "payload": [String: Any](),
-      "liveActivity": payload.dictionary,
+      "liveActivity": payload.dictionary
     ]
     request["publishId"] = publishID
     request["expiresAtMs"] = expiresAtMilliseconds
@@ -446,6 +446,7 @@ public final class SockudoPushRegistration: Sendable {
     }
   }
 
+  // swiftlint:disable:next function_body_length cyclomatic_complexity
   private func requestValue(
     method: String,
     path: String,

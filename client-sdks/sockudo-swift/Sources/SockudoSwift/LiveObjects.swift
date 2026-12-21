@@ -31,9 +31,9 @@ private func pathString(_ keys: [String]) -> String {
   public func get(_ key: String) -> BatchContext { BatchContext(keys + [key], add: add) }
 
   private func write(_ kind: String, _ body: Fields) {
-    var op: Fields = keys.isEmpty ? ["objectId": "root"] : ["path": pathString(keys)]
-    op[kind] = body
-    add(op)
+    var operation: Fields = keys.isEmpty ? ["objectId": "root"] : ["path": pathString(keys)]
+    operation[kind] = body
+    add(operation)
   }
 
   public func set(_ key: String, _ value: Any) throws {
@@ -45,7 +45,7 @@ private func pathString(_ keys: [String]) -> String {
     case let map as LiveMap:
       let child = get(key)
       child.write("mapCreate", ["semantics": 0])
-      for (k, v) in map.entries { try child.set(k, v) }
+      for (key, value) in map.entries { try child.set(key, value) }
       return
     case let bytes as Data: data = ["bytes": bytes.base64EncodedString()]
     case let text as String: data = ["string": text]
@@ -107,8 +107,7 @@ private func pathString(_ keys: [String]) -> String {
   public func size() -> Int? { entries(resolve(owner.root))?.count }
 
   public func subscribe(_ callback: @escaping @SockudoActor (PathObject) -> Void)
-    -> @SockudoActor () -> Void
-  {
+    -> @SockudoActor () -> Void {
     let id = UUID()
     owner.listeners[id] = { [self] previous in
       let before = resolve(previous) as NSDictionary?
@@ -134,6 +133,7 @@ private func pathString(_ keys: [String]) -> String {
   public func decrement(_ amount: Double = 1) async throws { try await increment(-amount) }
 }
 
+// swiftlint:disable:next cyclomatic_complexity
 func applyObjectPatch(_ root: [String: Any], _ edits: [[String: Any]]) -> [String: Any]? {
   var next = root
   for edit in edits {
@@ -180,22 +180,20 @@ public enum ObjectSyncState: Sendable { case initialized, syncing, synced, disco
   private var serial: UInt64?
   private var syncing: Task<Void, Error>?
   public private(set) var state: ObjectSyncState = .initialized {
-    didSet { if oldValue != state { for fn in states.values { fn(state) } } }
+    didSet { if oldValue != state { for callback in states.values { callback(state) } } }
   }
   private var states: [UUID: (ObjectSyncState) -> Void] = [:]
   private var deletions: [UUID: (String) -> Void] = [:]
 
   public func onStateChange(_ callback: @escaping @SockudoActor (ObjectSyncState) -> Void)
-    -> @SockudoActor () -> Void
-  {
+    -> @SockudoActor () -> Void {
     let id = UUID()
     states[id] = callback
     return { [weak self] in self?.states[id] = nil }
   }
 
   public func onDeleted(_ callback: @escaping @SockudoActor (String) -> Void)
-    -> @SockudoActor () -> Void
-  {
+    -> @SockudoActor () -> Void {
     let id = UUID()
     deletions[id] = callback
     return { [weak self] in self?.deletions[id] = nil }
@@ -265,10 +263,10 @@ public enum ObjectSyncState: Sendable { case initialized, syncing, synced, disco
     serial = next
     state = .synced
     for id in frame?["deleted"] as? [String] ?? [] where id != "root" {
-      for fn in deletions.values { fn(id) }
+      for callback in deletions.values { callback(id) }
     }
-    for (id, n) in waiting where n <= next { finish(id) }
-    for fn in listeners.values { fn(before) }
+    for (id, serial) in waiting where serial <= next { finish(id) }
+    for callback in listeners.values { callback(before) }
   }
 
   private func receive(_ frame: Fields?) {

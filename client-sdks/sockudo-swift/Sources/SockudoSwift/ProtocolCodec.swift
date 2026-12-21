@@ -1,5 +1,8 @@
 import Foundation
 
+// swiftlint:disable function_body_length cyclomatic_complexity
+// Wire-format tag dispatch is table-like; splitting it would obscure codec behavior.
+
 enum EncodedPayload: Sendable {
   case string(String)
   case data(Data)
@@ -12,8 +15,7 @@ struct DecodedEnvelope: @unchecked Sendable {
 
 enum ProtocolCodec: Sendable {
   static func encodeEnvelope(_ envelope: [String: Any], format: SockudoWireFormat) throws
-    -> EncodedPayload
-  {
+    -> EncodedPayload {
     switch format {
     case .json:
       return .string(try JSON.encodeString(envelope))
@@ -26,8 +28,7 @@ enum ProtocolCodec: Sendable {
 
   static func decodeEnvelope(_ message: URLSessionWebSocketTask.Message, format: SockudoWireFormat)
     throws
-    -> DecodedEnvelope
-  {
+    -> DecodedEnvelope {
     switch format {
     case .json:
       let text =
@@ -52,8 +53,7 @@ enum ProtocolCodec: Sendable {
   }
 
   static func decodeEvent(_ message: URLSessionWebSocketTask.Message, format: SockudoWireFormat)
-    throws -> SockudoEvent
-  {
+    throws -> SockudoEvent {
     let decoded = try decodeEnvelope(message, format: format)
     let envelope = decoded.envelope
     guard let event = envelope["event"] as? String else {
@@ -215,7 +215,7 @@ private enum MessagePackCodec: Sendable {
     "idempotency_key",
     "extras",
     "__delta_seq",
-    "__conflation_key",
+    "__conflation_key"
   ]
 
   static func encode(_ value: Any) throws -> Data {
@@ -291,7 +291,7 @@ private enum MessagePackCodec: Sendable {
       envelope["idempotency_key"] ?? NSNull(),
       extrasValue,
       envelope["__delta_seq"] ?? NSNull(),
-      envelope["__conflation_key"] ?? NSNull(),
+      envelope["__conflation_key"] ?? NSNull()
     ]
   }
 
@@ -323,7 +323,8 @@ private enum MessagePackCodec: Sendable {
 }
 
 private struct MessagePackEncoder: @unchecked Sendable {
-  // @unchecked Sendable: value type with mutable field, created and consumed within a single synchronous call stack, never shared across threads
+  // @unchecked Sendable: mutable value used only within one synchronous call stack,
+  // never shared across threads.
   private(set) var data = Data()
 
   mutating func encode(_ value: Any) throws {
@@ -370,8 +371,7 @@ private struct MessagePackEncoder: @unchecked Sendable {
       if let number = value as? NSNumber {
         if CFGetTypeID(number) == CFBooleanGetTypeID() {
           data.append(number.boolValue ? 0xc3 : 0xc2)
-        } else if String(cString: number.objCType) == "d" || String(cString: number.objCType) == "f"
-        {
+        } else if String(cString: number.objCType) == "d" || String(cString: number.objCType) == "f" {
           data.append(0xcb)
           append(bigEndian: number.doubleValue.bitPattern)
         } else {
@@ -494,7 +494,8 @@ private struct MessagePackEncoder: @unchecked Sendable {
 }
 
 private struct MessagePackDecoder: @unchecked Sendable {
-  // @unchecked Sendable: value type with mutable field, created and consumed within a single synchronous call stack, never shared across threads
+  // @unchecked Sendable: mutable value used only within one synchronous call stack,
+  // never shared across threads.
   let data: Data
   var offset: Data.Index
 
@@ -660,8 +661,7 @@ private enum ProtobufCodec: Sendable {
           if let bool = encodedValue as? Bool {
             valueWriter.writeBool(field: 3, value: bool)
           } else if let number = encodedValue as? NSNumber,
-            CFGetTypeID(number) != CFBooleanGetTypeID()
-          {
+            CFGetTypeID(number) != CFBooleanGetTypeID() {
             valueWriter.writeDouble(field: 2, value: number.doubleValue)
           } else {
             valueWriter.writeString(field: 1, value: String(describing: encodedValue))
@@ -927,7 +927,8 @@ private enum ProtobufCodec: Sendable {
 }
 
 private struct ProtoWriter: @unchecked Sendable {
-  // @unchecked Sendable: value type with mutable field, created and consumed within a single synchronous call stack, never shared across threads
+  // @unchecked Sendable: mutable value used only within one synchronous call stack,
+  // never shared across threads.
   private(set) var data = Data()
 
   mutating func writeString(field: UInt64, value: String) {
@@ -983,7 +984,8 @@ private enum ProtoWireType: UInt64, Sendable {
 }
 
 private struct ProtoReader: @unchecked Sendable {
-  // @unchecked Sendable: value type with mutable fields, created and consumed within a single synchronous call stack, never shared across threads
+  // @unchecked Sendable: mutable value used only within one synchronous call stack,
+  // never shared across threads.
   let data: Data
   var offset: Data.Index
   private var currentTag: UInt64 = 0
@@ -1064,3 +1066,5 @@ private struct ProtoReader: @unchecked Sendable {
     }
   }
 }
+
+// swiftlint:enable function_body_length cyclomatic_complexity

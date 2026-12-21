@@ -12,8 +12,7 @@ final class MessagePipeline: Sendable {
   }
 
   func reconstructDelta(base: String, deltaPayload: Data, algorithm: DeltaAlgorithm) throws
-    -> String
-  {
+    -> String {
     switch algorithm {
     case .fossil:
       return try String(

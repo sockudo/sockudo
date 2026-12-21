@@ -92,8 +92,7 @@ final class DeltaCompressionManager {
   func handleEnabled(_ data: Any?) {
     guard let dictionary = data as? [String: Any] else { return }
     if let algorithmName = dictionary["algorithm"] as? String,
-      let algorithm = DeltaAlgorithm(rawValue: algorithmName)
-    {
+      let algorithm = DeltaAlgorithm(rawValue: algorithmName) {
       defaultAlgorithm = algorithm
     }
   }
@@ -105,6 +104,7 @@ final class DeltaCompressionManager {
     channelStates[channel] = state
   }
 
+  // swiftlint:disable:next function_body_length
   func handleDeltaMessage(channel: String, data: Any?) -> SockudoEvent? {
     guard
       let payload = data as? [String: Any],
@@ -157,8 +157,7 @@ final class DeltaCompressionManager {
 
       let parsed: Any
       if let reconstructedData = reconstructed.data(using: .utf8),
-        let json = try? JSON.decode(reconstructedData)
-      {
+        let json = try? JSON.decode(reconstructedData) {
         parsed = json
       } else {
         parsed = reconstructed

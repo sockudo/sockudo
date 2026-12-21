@@ -9,7 +9,7 @@ let package = Package(
     .macOS(.v10_15),
     .tvOS(.v13),
     .watchOS(.v6),
-    .visionOS(.v1),
+    .visionOS(.v1)
   ],
   products: [
     .library(
@@ -18,7 +18,7 @@ let package = Package(
     )
   ],
   dependencies: [
-    .package(url: "https://github.com/jedisct1/swift-sodium.git", from: "0.9.1"),
+    .package(url: "https://github.com/jedisct1/swift-sodium.git", from: "0.9.1")
   ],
   targets: [
     .target(
@@ -31,14 +31,14 @@ let package = Package(
         .define("SIZEOF_SIZE_T", to: "8"),
         .define("SIZEOF_UNSIGNED_INT", to: "4"),
         .define("SIZEOF_UNSIGNED_LONG", to: "8"),
-        .define("SIZEOF_UNSIGNED_LONG_LONG", to: "8"),
+        .define("SIZEOF_UNSIGNED_LONG_LONG", to: "8")
       ]
     ),
     .target(
       name: "SockudoSwift",
       dependencies: [
         .product(name: "Sodium", package: "swift-sodium"),
-        "CXDelta3",
+        "CXDelta3"
       ]
     ),
     .testTarget(
@@ -49,6 +49,6 @@ let package = Package(
       swiftSettings: [
         .unsafeFlags(["-suppress-warnings"])
       ]
-    ),
+    )
   ]
 )

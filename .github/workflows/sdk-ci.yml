@@ -504,8 +504,7 @@ jobs:
           swift build
           swift test
           swift package dump-package > /tmp/package-client.json
-          swiftlint lint --lenient Sources
-          swiftlint lint --lenient Tests
+          swiftlint lint --strict
 
       - name: Verify Sockudo HTTP Swift
         working-directory: server-sdks/sockudo-http-swift

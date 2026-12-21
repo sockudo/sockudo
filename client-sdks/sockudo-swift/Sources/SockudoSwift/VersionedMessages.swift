@@ -67,7 +67,7 @@ public struct VersionedMessageCreateRequest: @unchecked Sendable {
   var payload: [String: Any] {
     var payload: [String: Any] = [
       "name": name,
-      "data": data,
+      "data": data
     ]
     if let extras { payload["extras"] = extras.payloadValue }
     if let messageID { payload["message_id"] = messageID }
@@ -434,7 +434,7 @@ public func reduceMutableMessageEvent(
 public func reduceMutableMessageEvents(
   _ events: [SockudoEvent]
 ) throws -> MutableMessageState? {
-  var state: MutableMessageState? = nil
+  var state: MutableMessageState?
   for event in events {
     state = try reduceMutableMessageEvent(current: state, event: event)
   }

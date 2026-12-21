@@ -130,7 +130,7 @@ import Network
   }
 
   public let key: String
-  let p: ProtocolPrefix
+  let protocolPrefix: ProtocolPrefix
   nonisolated let pipeline: MessagePipeline
   private nonisolated let messageProcessor: MessageProcessor
   var config: ResolvedConfiguration
@@ -171,6 +171,7 @@ import Network
     try self.init(key, options: options, urlSession: urlSession, webSocketFactory: nil)
   }
 
+  // swiftlint:disable:next function_body_length
   init(
     _ key: String,
     options: Options,
@@ -192,14 +193,14 @@ import Network
       )
     }
 
-    let p = ProtocolPrefix(version: options.protocolVersion)
+    let protocolPrefix = ProtocolPrefix(version: options.protocolVersion)
     let pipeline = MessagePipeline(wireFormat: options.wireFormat)
     self.key = key
-    self.p = p
+    self.protocolPrefix = protocolPrefix
     self.pipeline = pipeline
     self.messageProcessor = MessageProcessor(
       pipeline: pipeline,
-      prefix: p,
+      prefix: protocolPrefix,
       deduplicationCapacity: options.messageDeduplication
         ? options.messageDeduplicationCapacity : nil,
       deltaOptions: options.deltaCompression
@@ -302,8 +303,7 @@ import Network
   public func on(
     _ eventName: String, callback: @escaping @SockudoActor (Any?, EventMetadata?) -> Void
   )
-    -> EventBindingToken
-  {
+    -> EventBindingToken {
     dispatcher.bind(eventName, callback: callback)
   }
 
@@ -311,22 +311,19 @@ import Network
   public func bind(
     _ eventName: String, callback: @escaping @SockudoActor (Any?, EventMetadata?) -> Void
   )
-    -> EventBindingToken
-  {
+    -> EventBindingToken {
     on(eventName, callback: callback)
   }
 
   @discardableResult
   public func onGlobal(_ callback: @escaping @SockudoActor (String, Any?) -> Void)
-    -> EventBindingToken
-  {
+    -> EventBindingToken {
     dispatcher.bindGlobal(callback)
   }
 
   @discardableResult
   public func bindGlobal(_ callback: @escaping @SockudoActor (String, Any?) -> Void)
-    -> EventBindingToken
-  {
+    -> EventBindingToken {
     onGlobal(callback)
   }
 
@@ -404,8 +401,7 @@ import Network
         connect()
       } else if connectionState == .connecting
         || connectionState == .reconnecting
-        || connectionState == .unavailable
-      {
+        || connectionState == .unavailable {
         reconnectAttempts = 0
         scheduleRetry(after: 0)
       }
@@ -470,8 +466,7 @@ import Network
       return
     }
     if initialCapabilityTokenUsed == false, let token = config.capabilityToken,
-      token.isEmpty == false
-    {
+      token.isEmpty == false {
       initialCapabilityTokenUsed = true
       scheduleCapabilityTokenRefreshIfNeeded(for: token)
       openWebSocket(using: preferredTransport)
@@ -546,7 +541,7 @@ import Network
     guard let task = transport.session?.task else { return false }
     var envelope: [String: Any] = [
       "event": name,
-      "data": data,
+      "data": data
     ]
     if let channel {
       envelope["channel"] = channel
@@ -695,13 +690,14 @@ import Network
     }
   }
 
+  // swiftlint:disable:next function_body_length cyclomatic_complexity
   func deliverMessage(_ message: ProcessedMessage) {
     if config.connectionRecovery, let update = message.recoveryUpdate {
       channelPositions[update.channel] = update.position
     }
     if let resyncChannel = message.resyncChannel {
       _ = try? sendEvent(
-        name: p.event("delta_sync_error"), data: ["channel": resyncChannel], channel: nil)
+        name: protocolPrefix.event("delta_sync_error"), data: ["channel": resyncChannel], channel: nil)
     }
     if let stats = message.updatedDeltaStats {
       cachedDeltaStats = stats
@@ -711,7 +707,7 @@ import Network
     do {
       let event = message.event
       let eventName = event.event
-      if eventName == p.event("connection_established") {
+      if eventName == protocolPrefix.event("connection_established") {
         guard let payload = event.data as? [String: Any],
           let socketID = payload["socket_id"] as? String
         else {
@@ -740,13 +736,13 @@ import Network
                   [
                     "serial": position.serial,
                     "stream_id": position.streamID as Any,
-                    "last_message_id": position.lastMessageID as Any,
+                    "last_message_id": position.lastMessageID as Any
                   ].compactMapValues { $0 }
                 )
               })
           ]
           if let jsonData = try? JSON.encodeString(positionsPayload) {
-            _ = try? sendEvent(name: p.event("resume"), data: jsonData, channel: nil)
+            _ = try? sendEvent(name: protocolPrefix.event("resume"), data: jsonData, channel: nil)
           }
         }
         if config.enableStats {
@@ -754,11 +750,12 @@ import Network
         }
         if let deltaOptions = config.deltaOptions {
           let payload: [String: Any] = ["algorithms": deltaOptions.algorithms.map(\.rawValue)]
-          _ = try? sendEvent(name: p.event("enable_delta_compression"), data: payload, channel: nil)
+          _ = try? sendEvent(
+            name: protocolPrefix.event("enable_delta_compression"), data: payload, channel: nil)
         }
         user.handleConnected()
       } else {
-        if eventName == p.event("error") {
+        if eventName == protocolPrefix.event("error") {
           let resolution = resolveChannelProtocolError(channelName: event.channel, data: event.data)
           let session = transport.session
           dispatcher.emit("error", data: event.data)
@@ -768,8 +765,7 @@ import Network
             let payload = event.data as? [String: Any],
             let code = wireInt64(payload["code"]).flatMap(Int.init(exactly:)),
             code >= 4000,
-            let action = closeAction(forCode: code)
-          {
+            let action = closeAction(forCode: code) {
             teardownTransport()
             applyCloseAction(action)
             return
@@ -785,27 +781,27 @@ import Network
               scheduleRetry(after: 0)
             }
           }
-        } else if eventName == p.event("ping") {
-          _ = try? sendEvent(name: p.event("pong"), data: [:], channel: nil)
-        } else if eventName == p.event("pong") {
-        } else if eventName == p.event("signin_success") {
+        } else if eventName == protocolPrefix.event("ping") {
+          _ = try? sendEvent(name: protocolPrefix.event("pong"), data: [:], channel: nil)
+        } else if eventName == protocolPrefix.event("pong") {
+        } else if eventName == protocolPrefix.event("signin_success") {
           user.handleSignInSuccess(event.data)
-        } else if eventName == p.event("auth_success") {
+        } else if eventName == protocolPrefix.event("auth_success") {
           capabilityTokenAuth = Self.decodeCapabilityTokenAuthData(event.data)
           dispatcher.emit(eventName, data: event.data)
-        } else if eventName == p.event("token_expired") {
+        } else if eventName == protocolPrefix.event("token_expired") {
           let expired = Self.decodeCapabilityTokenExpiredData(event.data)
           lastCapabilityTokenExpired = expired
           dispatcher.emit(eventName, data: event.data)
           if expired.code == 40142 {
             refreshCapabilityToken()
           }
-        } else if eventName == p.internal("watchlist_events") {
+        } else if eventName == protocolPrefix.internal("watchlist_events") {
           watchlist.handle(event.data)
-        } else if eventName == p.event("delta_compression_enabled") {
+        } else if eventName == protocolPrefix.event("delta_compression_enabled") {
           dispatcher.emit(eventName, data: event.data)
-        } else if eventName == p.event("delta_cache_sync") {
-        } else if eventName == p.event("resume_success") {
+        } else if eventName == protocolPrefix.event("delta_cache_sync") {
+        } else if eventName == protocolPrefix.event("resume_success") {
           let data = Self.decodeResumeSuccessData(event.data)
           for recovered in data.recovered {
             if let position = recovered.position, recovered.channel.isEmpty == false {
@@ -814,7 +810,7 @@ import Network
           }
           Logger.debug("Connection recovery succeeded", data)
           dispatcher.emit(eventName, data: data)
-        } else if eventName == p.event("resume_failed") {
+        } else if eventName == protocolPrefix.event("resume_failed") {
           let failData = Self.decodeResumeFailedData(event.data)
           if failData.channel.isEmpty == false {
             channelPositions.removeValue(forKey: failData.channel)
@@ -824,7 +820,7 @@ import Network
           dispatcher.emit(eventName, data: failData)
         } else {
           let normalizedEvent =
-            eventName == p.event("rewind_complete")
+            eventName == protocolPrefix.event("rewind_complete")
             ? SockudoEvent(
               event: event.event,
               channel: event.channel,
@@ -839,9 +835,8 @@ import Network
               extras: event.extras
             ) : event
           if let channelName = normalizedEvent.channel {
-            if eventName == p.internal("subscription_succeeded"),
-              let cancelled = cancelledPendingChannels.removeValue(forKey: channelName)
-            {
+            if eventName == protocolPrefix.internal("subscription_succeeded"),
+              let cancelled = cancelledPendingChannels.removeValue(forKey: channelName) {
               cancelled.completeCancelledSubscription()
               channels[channelName]?.subscribeIfPossible()
             } else {
@@ -885,7 +880,7 @@ import Network
           self.commitCapabilityToken(token)
           do {
             let sent = try self.sendEvent(
-              name: self.p.event("auth"),
+              name: self.protocolPrefix.event("auth"),
               data: ["token": token],
               channel: nil
             )
@@ -912,7 +907,7 @@ import Network
     "channel requires authentication",
     "authentication signature required",
     "invalid signature",
-    "invalid key",
+    "invalid key"
   ]
 
   private static func isChannelAuthErrorMessage(_ message: String) -> Bool {
@@ -951,8 +946,7 @@ import Network
       if cancelledMatches.isEmpty {
         targets = activeMatches
       } else if cancelledMatches.count == 1, activeMatches.isEmpty,
-        let (name, channel) = cancelledMatches.first
-      {
+        let (name, channel) = cancelledMatches.first {
         cancelledPendingChannels.removeValue(forKey: name)
         resumedChannelNames.append(name)
         targets = [channel]
@@ -980,21 +974,21 @@ import Network
   }
 
   private func shouldEmitClientEvent(_ eventName: String) -> Bool {
-    if p.isInternalEvent(eventName) == false {
+    if protocolPrefix.isInternalEvent(eventName) == false {
       return true
     }
     return isKnownInternalEvent(eventName) == false
   }
 
   private func isKnownInternalEvent(_ eventName: String) -> Bool {
-    eventName == p.internal("subscription_succeeded")
-      || eventName == p.internal("subscription_count")
-      || eventName == p.internal("member_added")
-      || eventName == p.internal("member_removed")
-      || eventName == p.internal("message")
-      || eventName == p.internal("annotation")
-      || eventName == p.internal("watchlist_events")
-      || eventName == p.internal("presence_update")
+    eventName == protocolPrefix.internal("subscription_succeeded")
+      || eventName == protocolPrefix.internal("subscription_count")
+      || eventName == protocolPrefix.internal("member_added")
+      || eventName == protocolPrefix.internal("member_removed")
+      || eventName == protocolPrefix.internal("message")
+      || eventName == protocolPrefix.internal("annotation")
+      || eventName == protocolPrefix.internal("watchlist_events")
+      || eventName == protocolPrefix.internal("presence_update")
   }
 
   private func handleSocketClosed(code: URLSessionWebSocketTask.CloseCode, reason: String?) {
@@ -1068,10 +1062,10 @@ import Network
     components.port = port
     components.path = path
     var queryItems: [URLQueryItem] = [
-      .init(name: "protocol", value: "\(p.version)"),
+      .init(name: "protocol", value: "\(protocolPrefix.version)"),
       .init(name: "client", value: "swift"),
       .init(name: "version", value: "3.0.1"),
-      .init(name: "flash", value: "false"),
+      .init(name: "flash", value: "false")
     ]
     if config.protocolVersion == 2 {
       queryItems.append(.init(name: "format", value: config.wireFormat.queryValue))
@@ -1121,7 +1115,7 @@ import Network
       return
     }
 
-    _ = try? sendEvent(name: p.event("ping"), data: [:], channel: nil)
+    _ = try? sendEvent(name: protocolPrefix.event("ping"), data: [:], channel: nil)
   }
 
   private func resetActivityTimer() {
@@ -1165,8 +1159,7 @@ import Network
       let transports = self.transportSequence()
       self.setUnavailableTimer()
       if self.currentTransport == .ws, self.attemptedFallback == false,
-        transports.contains(.wss)
-      {
+        transports.contains(.wss) {
         self.attemptedFallback = true
         self.openWebSocketAfterInitialAuth(using: .wss, isReconnect: true)
       } else {
@@ -1261,8 +1254,7 @@ import Network
   public func on(
     _ eventName: String, callback: @escaping @SockudoActor (Any?, EventMetadata?) -> Void
   )
-    -> EventBindingToken
-  {
+    -> EventBindingToken {
     dispatcher.bind(eventName, callback: callback)
   }
 
@@ -1296,8 +1288,7 @@ import Network
     guard isSignInRequested, let client, client.connectionState == .connected,
       let socketID = client.socketID
     else { return }
-    client.config.userAuthenticator(UserAuthenticationRequest(socketID: socketID)) {
-      [weak self] result in
+    client.config.userAuthenticator(UserAuthenticationRequest(socketID: socketID)) { [weak self] result in
       Task { @SockudoActor in
         guard let self, let client = self.client,
           client.connectionState == .connected,
@@ -1308,10 +1299,10 @@ import Network
           self.cleanup()
         case .success(let authData):
           _ = try? client.sendEvent(
-            name: client.p.event("signin"),
+            name: client.protocolPrefix.event("signin"),
             data: [
               "auth": authData.auth,
-              "user_data": authData.userData,
+              "user_data": authData.userData
             ], channel: nil)
         }
       }
@@ -1323,8 +1314,8 @@ import Network
     let channel = Channel(name: "#server-to-user-\(userID)", client: client)
     channel.onGlobal { @SockudoActor [weak self] eventName, data in
       guard let self, let client = self.client else { return }
-      guard client.p.isInternalEvent(eventName) == false,
-        client.p.isPlatformEvent(eventName) == false
+      guard client.protocolPrefix.isInternalEvent(eventName) == false,
+        client.protocolPrefix.isPlatformEvent(eventName) == false
       else { return }
       self.dispatcher.emit(eventName, data: data)
     }
@@ -1356,8 +1347,7 @@ import Network
   public func on(
     _ eventName: String, callback: @escaping @SockudoActor (Any?, EventMetadata?) -> Void
   )
-    -> EventBindingToken
-  {
+    -> EventBindingToken {
     dispatcher.bind(eventName, callback: callback)
   }
 
@@ -1389,8 +1379,7 @@ extension SockudoClient {
   }
 
   fileprivate static func decodeCapabilityTokenExpiredData(_ raw: Any?)
-    -> CapabilityTokenExpiredData
-  {
+    -> CapabilityTokenExpiredData {
     let payload = raw as? [String: Any] ?? [:]
     return CapabilityTokenExpiredData(
       code: wireInt64(payload["code"]).flatMap { Int(exactly: $0) },
@@ -1537,9 +1526,10 @@ extension SockudoClient {
       versionedMessages = options.versionedMessages
     }
 
-    private static func makeChannelAuthorizer(_ options: ChannelAuthorizationOptions)
-      -> ChannelAuthorizationHandler
-    {
+    static func makeChannelAuthorizer(
+      _ options: ChannelAuthorizationOptions,
+      urlSession: URLSession = .shared
+    ) -> ChannelAuthorizationHandler {
       { request, completion in
         Self.performAuthRequest(
           endpoint: options.endpoint,
@@ -1550,16 +1540,19 @@ extension SockudoClient {
           ).merging(
             [
               "socket_id": .string(request.socketID),
-              "channel_name": .string(request.channelName),
+              "channel_name": .string(request.channelName)
             ], uniquingKeysWith: { _, new in new }),
+          decode: Self.decodeChannelAuthorization,
+          urlSession: urlSession,
           completion: completion
         )
       }
     }
 
-    private static func makeUserAuthenticator(_ options: UserAuthenticationOptions)
-      -> UserAuthenticationHandler
-    {
+    static func makeUserAuthenticator(
+      _ options: UserAuthenticationOptions,
+      urlSession: URLSession = .shared
+    ) -> UserAuthenticationHandler {
       { request, completion in
         Self.performAuthRequest(
           endpoint: options.endpoint,
@@ -1570,17 +1563,45 @@ extension SockudoClient {
           ).merging(
             [
               "socket_id": .string(request.socketID)
-            ], uniquingKeysWith: { _, new in new })
-        ) { (result: Result<UserAuthenticationData, Error>) in
-          completion(result)
-        }
+            ], uniquingKeysWith: { _, new in new }),
+          decode: Self.decodeUserAuthentication,
+          urlSession: urlSession,
+          completion: completion
+        )
       }
+    }
+
+    static func decodeChannelAuthorization(_ object: Any) -> ChannelAuthorizationData? {
+      guard
+        let dictionary = object as? [String: Any],
+        let auth = dictionary["auth"] as? String
+      else {
+        return nil
+      }
+      return ChannelAuthorizationData(
+        auth: auth,
+        channelData: dictionary["channel_data"] as? String,
+        sharedSecret: dictionary["shared_secret"] as? String
+      )
+    }
+
+    static func decodeUserAuthentication(_ object: Any) -> UserAuthenticationData? {
+      guard
+        let dictionary = object as? [String: Any],
+        let auth = dictionary["auth"] as? String,
+        let userData = dictionary["user_data"] as? String
+      else {
+        return nil
+      }
+      return UserAuthenticationData(auth: auth, userData: userData)
     }
 
     private static func performAuthRequest<T>(
       endpoint: String,
       headers: [String: String],
       params: [String: AuthValue],
+      decode: @escaping @Sendable (Any) -> T?,
+      urlSession: URLSession = .shared,
       completion: @escaping @Sendable (Result<T, Error>) -> Void
     ) where T: Sendable {
       guard let url = URL(string: endpoint, relativeTo: nil) ?? URL(string: endpoint) else {
@@ -1595,7 +1616,7 @@ extension SockudoClient {
       for (name, value) in headers {
         request.setValue(value, forHTTPHeaderField: name)
       }
-      URLSession.shared.dataTask(with: request) { data, response, error in
+      urlSession.dataTask(with: request) { data, response, error in
         Task { @SockudoActor in
           if let error {
             completion(.failure(error))
@@ -1614,21 +1635,8 @@ extension SockudoClient {
           }
           do {
             let object = try JSON.decode(data)
-            if T.self == ChannelAuthorizationData.self,
-              let dict = object as? [String: Any], let auth = dict["auth"] as? String
-            {
-              completion(
-                .success(
-                  ChannelAuthorizationData(
-                    auth: auth, channelData: dict["channel_data"] as? String,
-                    sharedSecret: dict["shared_secret"] as? String) as! T))
-            } else if T.self == UserAuthenticationData.self,
-              let dict = object as? [String: Any], let auth = dict["auth"] as? String,
-              let userData = dict["user_data"] as? String
-            {
-              completion(
-                .success(
-                  UserAuthenticationData(auth: auth, userData: userData) as! T))
+            if let decoded = decode(object) {
+              completion(.success(decoded))
             } else {
               completion(
                 .failure(
@@ -1655,7 +1663,8 @@ extension SockudoClient {
       completion(
         .failure(
           SockudoError.unsupportedFeature(
-            "presenceHistory.endpoint must be configured to use presence.history(). This endpoint should proxy requests to the Sockudo server REST API."
+            "presenceHistory.endpoint must be configured to use presence.history(). " +
+              "This endpoint should proxy requests to the Sockudo server REST API."
           )))
       return
     }
@@ -1689,7 +1698,8 @@ extension SockudoClient {
       completion(
         .failure(
           SockudoError.unsupportedFeature(
-            "presenceHistory.endpoint must be configured to use presence.snapshot(). This endpoint should proxy requests to the Sockudo server REST API."
+            "presenceHistory.endpoint must be configured to use presence.snapshot(). " +
+              "This endpoint should proxy requests to the Sockudo server REST API."
           )))
       return
     }
@@ -1717,7 +1727,8 @@ extension SockudoClient {
       completion(
         .failure(
           SockudoError.unsupportedFeature(
-            "versionedMessages.endpoint must be configured to use channelHistory(). This endpoint should proxy requests to the Sockudo server REST API."
+            "versionedMessages.endpoint must be configured to use channelHistory(). " +
+              "This endpoint should proxy requests to the Sockudo server REST API."
           )))
       return
     }
@@ -1751,7 +1762,8 @@ extension SockudoClient {
       completion(
         .failure(
           SockudoError.unsupportedFeature(
-            "versionedMessages.endpoint must be configured to use getMessage(). This endpoint should proxy requests to the Sockudo server REST API."
+            "versionedMessages.endpoint must be configured to use getMessage(). " +
+              "This endpoint should proxy requests to the Sockudo server REST API."
           )))
       return
     }
@@ -1782,7 +1794,8 @@ extension SockudoClient {
       completion(
         .failure(
           SockudoError.unsupportedFeature(
-            "versionedMessages.endpoint must be configured to use getMessageVersions(). This endpoint should proxy requests to the Sockudo server REST API."
+            "versionedMessages.endpoint must be configured to use getMessageVersions(). " +
+              "This endpoint should proxy requests to the Sockudo server REST API."
           )))
       return
     }
@@ -1872,6 +1885,7 @@ extension SockudoClient {
     )
   }
 
+  // swiftlint:disable:next function_parameter_count
   private func performVersionedMessageMutation(
     channelName: String,
     messageSerial: String?,
@@ -1884,7 +1898,8 @@ extension SockudoClient {
       completion(
         .failure(
           SockudoError.unsupportedFeature(
-            "versionedMessages.endpoint must be configured to use \(action). This endpoint should proxy requests to the Sockudo server REST API."
+            "versionedMessages.endpoint must be configured to use \(action). " +
+              "This endpoint should proxy requests to the Sockudo server REST API."
           )))
       return
     }
@@ -1922,7 +1937,8 @@ extension SockudoClient {
       completion(
         .failure(
           SockudoError.unsupportedFeature(
-            "versionedMessages.endpoint must be configured to use publishAnnotation(). This endpoint should proxy requests to the Sockudo server REST API."
+            "versionedMessages.endpoint must be configured to use publishAnnotation(). " +
+              "This endpoint should proxy requests to the Sockudo server REST API."
           )))
       return
     }
@@ -1959,7 +1975,8 @@ extension SockudoClient {
       completion(
         .failure(
           SockudoError.unsupportedFeature(
-            "versionedMessages.endpoint must be configured to use deleteAnnotation(). This endpoint should proxy requests to the Sockudo server REST API."
+            "versionedMessages.endpoint must be configured to use deleteAnnotation(). " +
+              "This endpoint should proxy requests to the Sockudo server REST API."
           )))
       return
     }
@@ -1997,7 +2014,8 @@ extension SockudoClient {
       completion(
         .failure(
           SockudoError.unsupportedFeature(
-            "versionedMessages.endpoint must be configured to use listAnnotations(). This endpoint should proxy requests to the Sockudo server REST API."
+            "versionedMessages.endpoint must be configured to use listAnnotations(). " +
+              "This endpoint should proxy requests to the Sockudo server REST API."
           )))
       return
     }
@@ -2024,6 +2042,7 @@ extension SockudoClient {
     }
   }
 
+  // swiftlint:disable:next function_body_length cyclomatic_complexity function_parameter_count
   private func performPresenceHistoryRequest(
     endpoint: String,
     headers: [String: String],
@@ -2052,7 +2071,7 @@ extension SockudoClient {
       var payload: [String: Any] = [
         "channel": channelName,
         "params": params,
-        "action": action,
+        "action": action
       ]
       if let messageSerial {
         payload["messageSerial"] = messageSerial
@@ -2164,8 +2183,7 @@ extension SockudoClient {
   }
 
   private nonisolated func decodePresenceSnapshot(payload: [String: Any]) -> PresenceSnapshot {
-    let members = ((payload["members"] as? [Any]) ?? []).compactMap {
-      raw -> PresenceSnapshotMember? in
+    let members = ((payload["members"] as? [Any]) ?? []).compactMap { raw -> PresenceSnapshotMember? in
       guard let member = raw as? [String: Any] else { return nil }
       return PresenceSnapshotMember(
         userID: member["user_id"] as? String ?? "",
@@ -2299,8 +2317,7 @@ extension SockudoClient {
       return ack
     }
     if let channels = payload["channels"] as? [String: Any],
-      let channelAck = channels[channelName] as? [String: Any]
-    {
+      let channelAck = channels[channelName] as? [String: Any] {
       return channelAck
     }
     return payload
@@ -2340,8 +2357,7 @@ extension SockudoClient {
   }
 
   private nonisolated func decodePresenceHistoryBounds(_ payload: [String: Any]?)
-    -> PresenceHistoryBounds
-  {
+    -> PresenceHistoryBounds {
     PresenceHistoryBounds(
       startSerial: (payload?["start_serial"] as? NSNumber)?.int64Value,
       endSerial: (payload?["end_serial"] as? NSNumber)?.int64Value,
@@ -2351,8 +2367,7 @@ extension SockudoClient {
   }
 
   private nonisolated func decodePresenceHistoryContinuity(_ payload: [String: Any]?)
-    -> PresenceHistoryContinuity
-  {
+    -> PresenceHistoryContinuity {
     PresenceHistoryContinuity(
       streamID: payload?["stream_id"] as? String,
       oldestAvailableSerial: (payload?["oldest_available_serial"] as? NSNumber)?.int64Value,
@@ -2451,8 +2466,7 @@ private final class WebSocketDelegate: NSObject, URLSessionWebSocketDelegate, @u
     (@Sendable (URLSessionWebSocketTask, URLSessionWebSocketTask.CloseCode, String?) -> Void)?
 
   var didClose:
-    (@Sendable (URLSessionWebSocketTask, URLSessionWebSocketTask.CloseCode, String?) -> Void)?
-  {
+    (@Sendable (URLSessionWebSocketTask, URLSessionWebSocketTask.CloseCode, String?) -> Void)? {
     get {
       lock.lock()
       defer { lock.unlock() }
@@ -2544,7 +2558,7 @@ private struct Timeline {
       "lib": "swift",
       "version": "1.1.0",
       "cluster": cluster,
-      "timeline": (try? JSON.encodeString(events)) ?? "[]",
+      "timeline": (try? JSON.encodeString(events)) ?? "[]"
     ]
   }
 }

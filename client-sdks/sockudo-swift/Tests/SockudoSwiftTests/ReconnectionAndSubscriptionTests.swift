@@ -1,6 +1,9 @@
 import Foundation
 import Testing
 
+// swiftlint:disable function_body_length
+// Reconnection scenarios intentionally keep their timing and assertions together.
+
 @testable import SockudoSwift
 
 private final class FakeWebSocketTask: WebSocketTaskProtocol, @unchecked Sendable {
@@ -221,8 +224,7 @@ private final class FakeSocketHarness {
       channelAuthorization: .init(customHandler: authorizer),
       maxReconnectAttempts: maxReconnectAttempts
     )
-    return try SockudoClient("app-key", options: options, urlSession: nil) {
-      [weak self] _, didClose in
+    return try SockudoClient("app-key", options: options, urlSession: nil) { [weak self] _, didClose in
       let task = FakeWebSocketTask(onClose: didClose)
       if let self {
         let index = self.tasks.count
@@ -354,8 +356,7 @@ struct ReconnectionAndSubscriptionTests {
     #expect(socket2.sentSubscribePayloads().first?["auth"] as? String == "app-key:fresh-sig")
   }
 
-  @Test func staleAuthorizationCompletingDuringReconnectGapDoesNotSendOnOpeningSocket() async throws
-  {
+  @Test func staleAuthorizationCompletingDuringReconnectGapDoesNotSendOnOpeningSocket() async throws {
     let harness = FakeSocketHarness()
     let authStore = PendingAuthStore()
     let client = try harness.makeClient { request, completion in
@@ -532,8 +533,7 @@ struct ReconnectionAndSubscriptionTests {
   }
 
   @Test func protocolError4009ClearsPendingBeforeListenersAndAllowsImmediateResubscribe()
-    async throws
-  {
+    async throws {
     let harness = FakeSocketHarness()
     let authAttempt = AtomicCounter()
     let client = try harness.makeClient { request, completion in
@@ -594,9 +594,9 @@ struct ReconnectionAndSubscriptionTests {
     let publicChannel = client.subscribe("public-updates")
 
     var failedChannels: [String] = []
-    for ch in [subscribingPrivate, authorizingPrivate, subscribedPrivate, publicChannel] {
-      ch.bind("sockudo:subscription_error") { _, _ in
-        failedChannels.append(ch.name)
+    for channel in [subscribingPrivate, authorizingPrivate, subscribedPrivate, publicChannel] {
+      channel.bind("sockudo:subscription_error") { _, _ in
+        failedChannels.append(channel.name)
       }
     }
 
@@ -813,8 +813,7 @@ struct ReconnectionAndSubscriptionTests {
     #expect(client.socketID == nil)
   }
 
-  @Test func unsubscribeAndResubscribeFromConnectionErrorListenerSucceedsImmediately() async throws
-  {
+  @Test func unsubscribeAndResubscribeFromConnectionErrorListenerSucceedsImmediately() async throws {
     let harness = FakeSocketHarness()
     let authCount = AtomicCounter()
     let client = try harness.makeClient { _, completion in
@@ -913,8 +912,7 @@ struct ReconnectionAndSubscriptionTests {
         tokenCallback.set(completion)
       })
     )
-    let client = try SockudoClient("app-key", options: options, urlSession: nil) {
-      [weak harness] _, didClose in
+    let client = try SockudoClient("app-key", options: options, urlSession: nil) { [weak harness] _, didClose in
       let task = FakeWebSocketTask(onClose: didClose)
       harness?.tasks.append(task)
       return task
@@ -1032,17 +1030,17 @@ struct ReconnectionAndSubscriptionTests {
         return callbacks.count
       }
 
-      func append(_ cb: @escaping @Sendable (Result<String, Error>) -> Void) {
+      func append(_ callback: @escaping @Sendable (Result<String, Error>) -> Void) {
         lock.lock()
-        callbacks.append(cb)
+        callbacks.append(callback)
         lock.unlock()
       }
 
       func complete(at index: Int, with result: Result<String, Error>) {
         lock.lock()
-        let cb = callbacks[index]
+        let callback = callbacks[index]
         lock.unlock()
-        cb(result)
+        callback(result)
       }
     }
 
@@ -1074,8 +1072,7 @@ struct ReconnectionAndSubscriptionTests {
       }),
       maxReconnectAttempts: 3
     )
-    let client = try SockudoClient("app-key", options: options, urlSession: nil) {
-      [weak harness] _, didClose in
+    let client = try SockudoClient("app-key", options: options, urlSession: nil) { [weak harness] _, didClose in
       let task = FakeWebSocketTask(onClose: didClose)
       harness?.tasks.append(task)
       return task
@@ -1117,17 +1114,17 @@ struct ReconnectionAndSubscriptionTests {
         return callbacks.count
       }
 
-      func append(_ cb: @escaping @Sendable (Result<String, Error>) -> Void) {
+      func append(_ callback: @escaping @Sendable (Result<String, Error>) -> Void) {
         lock.lock()
-        callbacks.append(cb)
+        callbacks.append(callback)
         lock.unlock()
       }
 
       func complete(at index: Int, with result: Result<String, Error>) {
         lock.lock()
-        let cb = callbacks[index]
+        let callback = callbacks[index]
         lock.unlock()
-        cb(result)
+        callback(result)
       }
     }
 
@@ -1159,8 +1156,7 @@ struct ReconnectionAndSubscriptionTests {
       }),
       maxReconnectAttempts: 3
     )
-    let client = try SockudoClient("app-key", options: options, urlSession: nil) {
-      [weak harness] _, didClose in
+    let client = try SockudoClient("app-key", options: options, urlSession: nil) { [weak harness] _, didClose in
       let task = FakeWebSocketTask(onClose: didClose)
       harness?.tasks.append(task)
       return task
@@ -1235,8 +1231,8 @@ struct ReconnectionAndSubscriptionTests {
       cluster: "local",
       enabledTransports: []
     )
-    let failedClient = try SockudoClient("app-key", options: badOptions, urlSession: nil) {
-      _, didClose in FakeWebSocketTask(onClose: didClose)
+    let failedClient = try SockudoClient("app-key", options: badOptions, urlSession: nil) { _, didClose in
+      FakeWebSocketTask(onClose: didClose)
     }
     failedClient.connect()
     #expect(failedClient.connectionState == .failed)
@@ -1301,8 +1297,7 @@ struct ReconnectionAndSubscriptionTests {
       wsPath: "invalid-no-leading-slash",
       unavailableTimeout: 0.03
     )
-    let client = try SockudoClient("app-key", options: options, urlSession: nil) {
-      [weak harness] _, didClose in
+    let client = try SockudoClient("app-key", options: options, urlSession: nil) { [weak harness] _, didClose in
       let task = FakeWebSocketTask(onClose: didClose)
       harness?.tasks.append(task)
       return task
@@ -1341,8 +1336,7 @@ struct ReconnectionAndSubscriptionTests {
       }),
       maxReconnectAttempts: 5
     )
-    let client = try SockudoClient("app-key", options: options, urlSession: nil) {
-      [weak harness] _, didClose in
+    let client = try SockudoClient("app-key", options: options, urlSession: nil) { [weak harness] _, didClose in
       let task = FakeWebSocketTask(onClose: didClose)
       harness?.tasks.append(task)
       return task
@@ -1420,8 +1414,7 @@ struct ReconnectionAndSubscriptionTests {
       wsPort: 6001,
       wssPort: 6001
     )
-    let client3 = try SockudoClient("app-key", options: options3, urlSession: nil) {
-      [weak harness3] _, didClose in
+    let client3 = try SockudoClient("app-key", options: options3, urlSession: nil) { [weak harness3] _, didClose in
       let task = FakeWebSocketTask(onClose: didClose)
       harness3?.tasks.append(task)
       return task
@@ -1455,8 +1448,7 @@ struct ReconnectionAndSubscriptionTests {
         }
       })
     )
-    let client = try SockudoClient("app-key", options: options, urlSession: nil) {
-      [weak harness] _, didClose in
+    let client = try SockudoClient("app-key", options: options, urlSession: nil) { [weak harness] _, didClose in
       let task = FakeWebSocketTask(onClose: didClose)
       harness?.tasks.append(task)
       return task
@@ -1479,3 +1471,5 @@ struct ReconnectionAndSubscriptionTests {
     #expect(client.config.capabilityToken == "token-2")
   }
 }
+
+// swiftlint:enable function_body_length

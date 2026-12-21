@@ -66,19 +66,20 @@ public enum Filter {
   public static func not(_ node: FilterNode) -> FilterNode { .init(op: "not", nodes: [node]) }
 }
 
+// swiftlint:disable:next cyclomatic_complexity
 public func validateFilter(_ filter: FilterNode) -> String? {
-  if let op = filter.op {
-    guard ["and", "or", "not"].contains(op) else {
-      return "Invalid logical operator: \(op)"
+  if let operation = filter.op {
+    guard ["and", "or", "not"].contains(operation) else {
+      return "Invalid logical operator: \(operation)"
     }
     guard let nodes = filter.nodes else {
-      return "Logical operation '\(op)' requires nodes array"
+      return "Logical operation '\(operation)' requires nodes array"
     }
-    if op == "not", nodes.count != 1 {
+    if operation == "not", nodes.count != 1 {
       return "NOT operation requires exactly one child node, got \(nodes.count)"
     }
-    if ["and", "or"].contains(op), nodes.isEmpty {
-      return "\(op.uppercased()) operation requires at least one child node"
+    if ["and", "or"].contains(operation), nodes.isEmpty {
+      return "\(operation.uppercased()) operation requires at least one child node"
     }
     for (index, child) in nodes.enumerated() {
       if let error = validateFilter(child) {
@@ -96,7 +97,7 @@ public func validateFilter(_ filter: FilterNode) -> String? {
     return "Leaf node requires a comparison operator"
   }
   let validOps = [
-    "eq", "neq", "in", "nin", "ex", "nex", "sw", "ew", "ct", "gt", "gte", "lt", "lte",
+    "eq", "neq", "in", "nin", "ex", "nex", "sw", "ew", "ct", "gt", "gte", "lt", "lte"
   ]
   guard validOps.contains(cmp) else {
     return "Invalid comparison operator: \(cmp)"
