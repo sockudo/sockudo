@@ -64,7 +64,7 @@ impl ConnectionHandler {
         // Extract channel name from message
         let channel_name = self.extract_channel_from_unsubscribe_message(message)?;
 
-        #[cfg(feature = "v2")]
+        #[cfg(feature = "live-objects")]
         if let Some(mut subscriptions) = self.object_subscriptions.get_mut(socket_id) {
             subscriptions.remove(&channel_name);
         }

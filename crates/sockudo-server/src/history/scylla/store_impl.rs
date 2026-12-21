@@ -2,6 +2,7 @@ use super::*;
 
 #[async_trait::async_trait]
 impl HistoryStore for ScyllaHistoryStore {
+    #[cfg(feature = "live-objects")]
     fn live_object_store(
         self: std::sync::Arc<Self>,
     ) -> Option<std::sync::Arc<dyn sockudo_core::live_object_store::LiveObjectStore>> {

@@ -3,6 +3,7 @@ mod annotation_store;
 mod history_record;
 mod history_store;
 mod history_store_impl;
+#[cfg(feature = "live-objects")]
 mod live_objects;
 mod schema;
 mod stream_state;

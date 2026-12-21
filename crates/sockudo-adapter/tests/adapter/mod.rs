@@ -7,7 +7,7 @@ mod auth_test;
 #[cfg(test)]
 mod horizontal_adapter_helpers;
 
-#[cfg(all(test, feature = "v2"))]
+#[cfg(all(test, feature = "live-objects"))]
 mod live_objects_tests;
 
 #[cfg(test)]

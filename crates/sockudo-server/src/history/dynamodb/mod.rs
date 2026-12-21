@@ -15,6 +15,7 @@ use std::sync::atomic::AtomicUsize;
 mod annotation_store;
 mod degraded;
 mod items;
+#[cfg(feature = "live-objects")]
 mod live_objects;
 mod provisioning;
 mod queries;
@@ -140,7 +141,9 @@ struct StoredEntryRecord {
 
 pub struct DynamoDbHistoryStore {
     client: Client,
+    #[cfg(feature = "live-objects")]
     live_objects_table: String,
+    #[cfg(feature = "live-objects")]
     live_objects_ready: tokio::sync::OnceCell<()>,
     tables: HistoryTables,
     metrics: Option<Arc<dyn MetricsInterface + Send + Sync>>,

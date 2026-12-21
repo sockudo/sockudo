@@ -393,7 +393,7 @@ impl SockudoServer {
                 )),
             );
 
-        #[cfg(feature = "v2")]
+        #[cfg(feature = "live-objects")]
         {
             api_router = api_router.merge(crate::http_handler::live_objects::routes(
                 self.handler.clone(),

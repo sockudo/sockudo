@@ -48,11 +48,11 @@ pub(super) async fn conformance(storage: Arc<dyn LiveObjectStore>) {
         storage.read(&key).await.unwrap().as_deref(),
         Some("renewed")
     );
-    #[cfg(feature = "v2")]
+    #[cfg(feature = "live-objects")]
     exercise_nodes(storage).await;
 }
 
-#[cfg(feature = "v2")]
+#[cfg(feature = "live-objects")]
 async fn exercise_nodes(store: Arc<dyn LiveObjectStore>) {
     use serde_json::json;
     use sockudo_live_objects::LiveObjects;

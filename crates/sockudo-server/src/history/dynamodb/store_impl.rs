@@ -17,6 +17,7 @@ use super::{DynamoDbHistoryStore, StoredEntryRecord, StoredStreamRecord};
 
 #[async_trait::async_trait]
 impl HistoryStore for DynamoDbHistoryStore {
+    #[cfg(feature = "live-objects")]
     fn live_object_store(
         self: std::sync::Arc<Self>,
     ) -> Option<std::sync::Arc<dyn sockudo_core::live_object_store::LiveObjectStore>> {
@@ -537,6 +538,7 @@ mod tests {
         let config = HistoryConfig {
             enabled: true,
             backend: sockudo_core::options::HistoryBackend::DynamoDb,
+            #[cfg(feature = "live-objects")]
             dynamodb: sockudo_core::options::DynamoDbHistoryConfig {
                 table_prefix: settings.table_name.clone(),
                 ..Default::default()
@@ -549,6 +551,7 @@ mod tests {
             .unwrap()
     }
 
+    #[cfg(feature = "live-objects")]
     #[tokio::test]
     async fn dynamodb_live_objects_compare_exchange_and_expiry() {
         if !is_dynamodb_available().await {

@@ -534,7 +534,7 @@ This document provides a detailed comparison of features available in **Ably**, 
 |---------|------|------------|---------|----------|------------|
 | **Chat SDK** | ✅ Ably Chat | ❌ | ❌ | 🟢 Low | 🔴 Hard |
 | **Spaces (Collaboration)** | ✅ Ably Spaces | ❌ | ❌ | 🟢 Low | 🔴 Hard |
-| **LiveObjects** | ✅ | ❌ | [Maps and counters on V2 and Ably](docs/content/docs/server/live-objects.mdx) | - | - |
+| **LiveObjects** | ✅ | ❌ | [Maps and counters with `live-objects` or Ably](docs/content/docs/server/live-objects.mdx) | - | - |
 | **LiveSync (DB Fan-out)** | ✅ | ❌ | ❌ | 🟢 Low | 🔴 Hard |
 | **Asset Tracking** | ✅ | ❌ | ❌ | 🟢 Low | 🔴 Hard |
 | **Watchlist Events** | ❌ | ❌ | ✅ | - | - |

@@ -43,7 +43,9 @@ impl DynamoDbHistoryStore {
         let client = Client::new(&aws_config_builder.load().await);
         let store = Self {
             client,
+            #[cfg(feature = "live-objects")]
             live_objects_table: format!("{}_live_objects", config.dynamodb.table_prefix),
+            #[cfg(feature = "live-objects")]
             live_objects_ready: tokio::sync::OnceCell::new(),
             tables: HistoryTables {
                 streams: format!("{}_streams", db_config.table_name),

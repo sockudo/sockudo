@@ -1,5 +1,6 @@
 #![allow(dead_code)]
 
+#[cfg(feature = "live-objects")]
 mod live_objects;
 mod operations;
 mod utils;
@@ -252,6 +253,7 @@ pub struct HorizontalAdapter {
 
     pub metrics: OnceLock<Arc<dyn MetricsInterface + Send + Sync>>,
 
+    #[cfg(feature = "live-objects")]
     live_objects: OnceLock<std::sync::Weak<sockudo_live_objects::LiveObjects>>,
 
     /// Complete cluster-wide presence registry (node-first structure for efficient cleanup)

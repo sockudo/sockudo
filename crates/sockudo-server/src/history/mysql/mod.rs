@@ -43,6 +43,7 @@ struct HistoryDegradedState {
 }
 
 pub struct MySqlHistoryStore {
+    #[cfg(feature = "live-objects")]
     objects: live_objects::ObjectQueries,
     pool: MySqlPool,
     tables: HistoryTables,
@@ -70,6 +71,7 @@ impl MySqlHistoryStore {
         metrics: Option<Arc<dyn MetricsInterface + Send + Sync>>,
         cache_manager: Option<Arc<dyn CacheManager + Send + Sync>>,
     ) -> Result<Self> {
+        #[cfg(feature = "live-objects")]
         let objects = live_objects::ObjectQueries::new(&config.mysql.table_prefix);
         let password = urlencoding::encode(&db_config.password);
         let connection_string = format!(
@@ -107,6 +109,7 @@ impl MySqlHistoryStore {
         };
 
         let store = Self {
+            #[cfg(feature = "live-objects")]
             objects,
             pool,
             tables,
@@ -253,6 +256,7 @@ impl MySqlHistoryStore {
     }
 }
 
+#[cfg(feature = "live-objects")]
 mod live_objects;
 mod schema;
 mod state;

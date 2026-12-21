@@ -4,9 +4,16 @@ use super::SurrealHistoryStore;
 
 impl SurrealHistoryStore {
     pub(super) async fn ensure_schema(&self) -> Result<()> {
-        let query = format!(
+        #[cfg(feature = "live-objects")]
+        let object_schema = format!(
             "DEFINE TABLE IF NOT EXISTS {objects} SCHEMALESS;\
-             DEFINE INDEX IF NOT EXISTS {objects}_expiry_idx ON TABLE {objects} FIELDS expires_at;\
+             DEFINE INDEX IF NOT EXISTS {objects}_expiry_idx ON TABLE {objects} FIELDS expires_at;",
+            objects = self.tables.live_objects
+        );
+        #[cfg(not(feature = "live-objects"))]
+        let object_schema = "";
+        let query = format!(
+            "{object_schema}\
              DEFINE TABLE IF NOT EXISTS {} SCHEMALESS;\
              DEFINE TABLE IF NOT EXISTS {} SCHEMALESS;\
              DEFINE TABLE IF NOT EXISTS {} SCHEMALESS;\
@@ -41,7 +48,6 @@ impl SurrealHistoryStore {
             self.tables.version_entries,
             self.tables.version_entries_delivery_idx,
             self.tables.version_entries,
-            objects = self.tables.live_objects,
         );
         self.db
             .query(query)

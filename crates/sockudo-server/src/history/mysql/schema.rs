@@ -43,6 +43,7 @@ impl MySqlHistoryStore {
     }
 
     pub(super) async fn ensure_tables(&self) -> Result<()> {
+        #[cfg(feature = "live-objects")]
         let create_objects = format!(
             "CREATE TABLE IF NOT EXISTS {} (
                 channel_key BINARY(64) PRIMARY KEY,
@@ -258,6 +259,7 @@ impl MySqlHistoryStore {
             self.tables.annotation_events
         );
         for sql in [
+            #[cfg(feature = "live-objects")]
             create_objects,
             create_streams,
             create_entries,

@@ -414,7 +414,8 @@ References: [configuration](https://sockudo.io/docs/reference/configuration),
 | Feature | Purpose |
 | --- | --- |
 | `local` | In-memory development defaults |
-| `v2` | Protocol V2 with deltas, tag filtering, recovery and LiveObjects |
+| `v2` | Protocol V2 with deltas, tag filtering and recovery |
+| `live-objects` | Native LiveObjects WebSocket and signed HTTP APIs; also enabled by `ably-compat` and `full` |
 | `delta` | Delta compression |
 | `tag-filtering` | Server-side tag filtering |
 | `recovery` | Serial and message-id recovery |

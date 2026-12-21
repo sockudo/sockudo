@@ -11,7 +11,7 @@ pub mod authentication;
 pub mod connection_management;
 mod core;
 mod history_frames;
-#[cfg(feature = "v2")]
+#[cfg(feature = "live-objects")]
 mod live_objects;
 pub mod message_handlers;
 pub mod origin_validation;
@@ -188,8 +188,9 @@ fn fast_dashmap<K: Eq + std::hash::Hash, V>() -> FastDashMap<K, V> {
 #[derive(Clone)]
 pub struct ConnectionHandler {
     /// One object graph per app and channel shared by HTTP, V2, and the Ably facade.
+    #[cfg(feature = "live-objects")]
     pub live_objects: Arc<sockudo_live_objects::LiveObjects>,
-    #[cfg(feature = "v2")]
+    #[cfg(feature = "live-objects")]
     object_subscriptions: Arc<FastDashMap<SocketId, live_objects::Subscriptions>>,
     pub(crate) app_manager: Arc<dyn AppManager + Send + Sync>,
     pub(crate) connection_manager: Arc<dyn ConnectionManager + Send + Sync>,
@@ -425,21 +426,25 @@ impl ConnectionHandlerBuilder {
             memory_pressure_observer,
         );
 
-        let objects = if uses_history_object_store(&self.server_options) {
-            self.history_store
-                .as_ref()
-                .and_then(|store| store.clone().live_object_store())
-                .map(sockudo_live_objects::LiveObjects::with_store)
-                .unwrap_or_default()
-        } else if uses_shared_object_store(&self.server_options) {
-            sockudo_live_objects::LiveObjects::shared(self.cache_manager.clone())
-        } else {
-            sockudo_live_objects::LiveObjects::default()
+        #[cfg(feature = "live-objects")]
+        let live_objects = {
+            let objects = if uses_history_object_store(&self.server_options) {
+                self.history_store
+                    .as_ref()
+                    .and_then(|store| store.clone().live_object_store())
+                    .map(sockudo_live_objects::LiveObjects::with_store)
+                    .unwrap_or_default()
+            } else if uses_shared_object_store(&self.server_options) {
+                sockudo_live_objects::LiveObjects::shared(self.cache_manager.clone())
+            } else {
+                sockudo_live_objects::LiveObjects::default()
+            };
+            Arc::new(objects.configured(self.server_options.live_objects))
         };
-        let live_objects = Arc::new(objects.configured(self.server_options.live_objects));
         let handler = ConnectionHandler {
+            #[cfg(feature = "live-objects")]
             live_objects,
-            #[cfg(feature = "v2")]
+            #[cfg(feature = "live-objects")]
             object_subscriptions: Arc::new(fast_dashmap()),
             app_manager: self.app_manager,
             connection_manager: self.connection_manager,
@@ -501,6 +506,7 @@ impl ConnectionHandlerBuilder {
             memory_pressure_monitor,
         };
 
+        #[cfg(feature = "live-objects")]
         if handler.live_objects.is_shared() {
             handler
                 .connection_manager
@@ -572,11 +578,13 @@ fn start_ai_stream_orphan_worker(
     });
 }
 
+#[cfg(feature = "live-objects")]
 fn uses_history_object_store(options: &ServerOptions) -> bool {
     options.history.enabled
         && options.history.backend != sockudo_core::options::HistoryBackend::Memory
 }
 
+#[cfg(feature = "live-objects")]
 fn uses_shared_object_store(options: &ServerOptions) -> bool {
     use sockudo_core::options::CacheDriver;
     matches!(
@@ -586,6 +594,7 @@ fn uses_shared_object_store(options: &ServerOptions) -> bool {
 }
 
 impl ConnectionHandler {
+    #[cfg(feature = "live-objects")]
     /// A process-local authority cannot safely serve a distributed channel.
     pub fn supports_live_objects(&self) -> bool {
         self.live_objects.is_shared()
@@ -609,7 +618,7 @@ impl ConnectionHandler {
         self.message_limiters.remove(socket_id);
         self.presence_update_limiters.remove(socket_id);
         self.history_request_limits.remove(socket_id);
-        #[cfg(feature = "v2")]
+        #[cfg(feature = "live-objects")]
         self.object_subscriptions.remove(socket_id);
         #[cfg(feature = "recovery")]
         self.pending_resumes.remove(socket_id);
@@ -1449,7 +1458,7 @@ impl ConnectionHandler {
                 self.handle_presence_update(socket_id, &app_config, &parsed)
                     .await?;
             }
-            #[cfg(feature = "v2")]
+            #[cfg(feature = "live-objects")]
             _ if matches!(
                 event_name,
                 sockudo_protocol::constants::EVENT_OBJECT_SYNC

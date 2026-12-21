@@ -15,6 +15,7 @@ use sqlx::{PgPool, Row, postgres::PgPoolOptions};
 
 use super::HistoryTables;
 use super::history_record::HistoryStreamRecord;
+#[cfg(feature = "live-objects")]
 use super::live_objects;
 use super::stream_state::{
     HistoryDegradedState, degraded_channel_key, get_cached_channel_degraded, resolve_runtime_state,
@@ -22,6 +23,7 @@ use super::stream_state::{
 use super::writers::WriterHandle;
 
 pub struct PostgresHistoryStore {
+    #[cfg(feature = "live-objects")]
     pub(super) objects: live_objects::ObjectQueries,
     pub(super) pool: PgPool,
     pub(super) config: HistoryConfig,
@@ -43,6 +45,7 @@ impl PostgresHistoryStore {
         metrics: Option<Arc<dyn MetricsInterface + Send + Sync>>,
         cache_manager: Option<Arc<dyn CacheManager + Send + Sync>>,
     ) -> Result<Self> {
+        #[cfg(feature = "live-objects")]
         let objects = live_objects::ObjectQueries::new(&config.postgres.table_prefix);
         let password = urlencoding::encode(&db_config.password);
         let connection_string = format!(
@@ -85,6 +88,7 @@ impl PostgresHistoryStore {
         };
 
         let store = Self {
+            #[cfg(feature = "live-objects")]
             objects,
             pool,
             config,

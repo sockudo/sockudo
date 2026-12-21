@@ -2,6 +2,7 @@ use super::*;
 
 #[async_trait::async_trait]
 impl HistoryStore for SurrealHistoryStore {
+    #[cfg(feature = "live-objects")]
     fn live_object_store(
         self: Arc<Self>,
     ) -> Option<Arc<dyn sockudo_core::live_object_store::LiveObjectStore>> {
@@ -458,10 +459,13 @@ impl HistoryStore for SurrealHistoryStore {
         if batch_size == 0 {
             return Ok((0, false));
         }
-        // The maintenance pass is shared, but object expiry never follows
-        // message history's cutoff or contributes to its deletion counts.
-        if let Err(error) = self.purge_expired_objects(batch_size).await {
-            tracing::warn!(%error, "surrealdb live object cleanup failed");
+        #[cfg(feature = "live-objects")]
+        {
+            // The maintenance pass is shared, but object expiry never follows
+            // message history's cutoff or contributes to its deletion counts.
+            if let Err(error) = self.purge_expired_objects(batch_size).await {
+                tracing::warn!(%error, "surrealdb live object cleanup failed");
+            }
         }
         let limit = batch_size as i64;
         let table = self.tables.entries.clone();

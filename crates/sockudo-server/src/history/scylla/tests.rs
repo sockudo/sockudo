@@ -99,6 +99,7 @@ async fn scylla_history_store_conformance_pagination_and_reset_semantics() {
         .unwrap();
 }
 
+#[cfg(feature = "live-objects")]
 #[tokio::test]
 async fn scylla_live_objects_compare_exchange_and_expiry() {
     if !is_scylla_available().await {

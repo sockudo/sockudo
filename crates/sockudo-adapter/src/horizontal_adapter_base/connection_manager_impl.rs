@@ -293,6 +293,7 @@ where
         Ok(records)
     }
 
+    #[cfg(feature = "live-objects")]
     fn wire_live_objects(&self, objects: &Arc<sockudo_live_objects::LiveObjects>) {
         self.horizontal
             .wire_live_objects(objects, self.transport.clone());
