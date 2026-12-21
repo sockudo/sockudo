@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.3.4 - 2026-12-20
+
+- Hardened reconnect transport with an attempt-scoped watchdog covering token acquisition, WebSocket upgrade, and `connection_established`; stale completions and socket callbacks can no longer tear down replacement connections, and synchronous socket-open failures now enter `FAILED` or bounded reconnect backoff instead of leaving the client stuck.
+- Completed server-initiated WebSocket close handshakes immediately while preserving the peer's close code and reason for recovery handling.
+- Added a 15-second default HTTP call timeout and cancellable OkHttp requests for channel auth, presence history, and versioned messages; long-lived WebSocket reads remain unbounded, and explicit versioned-message timeout semantics are preserved.
+- Moved versioned-message JSON encoding and decoding off the caller thread and capability-token providers off `sockudo-event`, with bounded provider concurrency and attempt-identity checks.
+- Made Protocol V1 negotiated activity timeouts per socket instead of mutating `SockudoOptions`; Protocol V2 continues to use the configured native WebSocket ping interval, and `pongTimeout` is documented as V1-only.
+
 ## 2.3.3 - 2026-12-16
 
 - Replaced scattered mutable lifecycle flags in `SockudoChannel` and `SockudoClient` with internal `sealed interface` state machines (`SubscriptionState`, `TransportState`, `ProtocolErrorResolution`), eliminating torn cross-thread state reads and closing races where legacy channel-less `4009`/`4300` errors aborted channels still awaiting HTTP authorization, stale initial `authTokenProvider` fetches opened duplicate sockets after `disconnect()` + `connect()`, or stale in-place token refreshes / user sign-in completions acted on a replacement session.

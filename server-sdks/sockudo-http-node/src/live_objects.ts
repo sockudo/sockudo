@@ -29,7 +29,11 @@ function encodeOperation(op: Sockudo.ObjectOperation) {
   return op;
 }
 
-function decodeFull(node: Record<string, any>): Sockudo.FullObject {
+function decodeFull(value: unknown): Sockudo.FullObject {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    throw new TypeError("Invalid LiveObjects response");
+  }
+  const node = value as Record<string, any>;
   if (node.map) {
     node.map.semantics = node.map.semantics === "LWW" ? "lww" : "unknown";
     for (const key of Object.keys(node.map.entries ?? {})) {
@@ -60,7 +64,8 @@ export class HttpObject implements Sockudo.HttpObject {
     operation: Sockudo.ObjectOperation | Sockudo.ObjectOperation[],
   ): Promise<Sockudo.ObjectPublishResult> {
     const body = (Array.isArray(operation) ? operation : [operation]).map(encodeOperation);
-    return (await this.client.post({ path: this.basePath, body })).json();
+    const response = await this.client.post({ path: this.basePath, body });
+    return response.json() as Promise<Sockudo.ObjectPublishResult>;
   }
 
   async generateObjectId(create: Sockudo.ObjectCreate) {

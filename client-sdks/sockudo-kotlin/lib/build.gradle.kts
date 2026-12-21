@@ -10,7 +10,7 @@ plugins {
 }
 
 group = "io.sockudo"
-version = "2.3.3"
+version = "2.3.4"
 
 repositories {
     // Prefer GCS mirror over repo.maven.apache.org to avoid CI 429 rate limits.

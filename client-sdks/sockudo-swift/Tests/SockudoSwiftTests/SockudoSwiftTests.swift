@@ -214,7 +214,7 @@ private func liveSockudoURL(protocolVersion: Int) -> URL {
   var queryItems = [
     URLQueryItem(name: "protocol", value: "\(protocolVersion)"),
     URLQueryItem(name: "client", value: "swift-e2e"),
-    URLQueryItem(name: "version", value: "3.0.0"),
+    URLQueryItem(name: "version", value: "3.0.1"),
   ]
   if protocolVersion == 2 {
     queryItems.append(URLQueryItem(name: "format", value: liveWireFormat().queryValue))
@@ -900,6 +900,8 @@ func websocketURLUsesV1ByDefaultAndOmitsFormatQuery() throws {
     uniqueKeysWithValues: (components?.queryItems ?? []).map { ($0.name, $0.value ?? "") })
 
   #expect(query["protocol"] == "7")
+  #expect(query["client"] == "swift")
+  #expect(query["version"] == "3.0.1")
   #expect(query["format"] == nil)
   #expect(query["append_mode"] == nil)
   #expect(query["append_rollup_window"] == nil)

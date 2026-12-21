@@ -3,6 +3,21 @@ const nock = require("nock").default;
 const Sockudo = require("../../../dist/sockudo");
 
 describe("channel.object", () => {
+  it("allows primitive compact reads and rejects malformed full objects", async () => {
+    const object = new Sockudo({ appId: 999, key: "key", secret: "secret" }).channel("room").object;
+    const base = "/apps/999/channels/room/object";
+    const scope = nock("http://localhost")
+      .get(base)
+      .query((q) => q.path === "score")
+      .reply(200, "3")
+      .get(base)
+      .query((q) => q.compact === "false")
+      .reply(200, "3");
+    assert.equal(await object.get({ path: "score" }), 3);
+    await assert.rejects(object.get({ compact: false }), /Invalid LiveObjects response/);
+    scope.done();
+  });
+
   it("encodes batches, signs the request and decodes typed data", async () => {
     const object = new Sockudo({ appId: 999, key: "key", secret: "secret" }).channel("room").object;
     const base = "/apps/999/channels/room/object";

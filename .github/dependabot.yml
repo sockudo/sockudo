@@ -57,6 +57,12 @@ updates:
       time: "06:45"
       timezone: Etc/UTC
     open-pull-requests-limit: 5
+    # @types/node majors track Node runtime majors, not API breaks. Keep them
+    # pinned to the minimum supported Node line and bump deliberately.
+    ignore:
+      - dependency-name: "@types/node"
+        update-types:
+          - version-update:semver-major
     groups:
       npm-minor-and-patch:
         patterns:
@@ -75,6 +81,10 @@ updates:
       time: "07:00"
       timezone: Etc/UTC
     open-pull-requests-limit: 5
+    ignore:
+      - dependency-name: "@types/node"
+        update-types:
+          - version-update:semver-major
     groups:
       npm-minor-and-patch:
         patterns:

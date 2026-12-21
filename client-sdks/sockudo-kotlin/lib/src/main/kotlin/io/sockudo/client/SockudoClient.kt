@@ -11,11 +11,17 @@ import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
@@ -24,18 +30,38 @@ import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import okhttp3.MediaType.Companion.toMediaType
 import okio.ByteString.Companion.toByteString
+import java.io.IOException
 import java.net.URI
+import java.util.Collections
+import java.util.WeakHashMap
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 import kotlin.random.Random
 import kotlin.time.Duration
+import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
 
 private const val INBOX_CAPACITY = 256
+private const val DEFAULT_HTTP_CALL_TIMEOUT_SECONDS = 15L
+private const val MAX_CONCURRENT_TOKEN_FETCHES = 2
+
+private val defaultHttpClients = Collections.newSetFromMap(WeakHashMap<OkHttpClient, Boolean>())
+
+private fun defaultHttpClient(): OkHttpClient =
+    OkHttpClient.Builder()
+        .callTimeout(DEFAULT_HTTP_CALL_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+        .build()
+        .also { client -> synchronized(defaultHttpClients) { defaultHttpClients.add(client) } }
+
+private fun isDefaultHttpClient(client: OkHttpClient): Boolean =
+    synchronized(defaultHttpClients) { defaultHttpClients.contains(client) }
 
 private val CHANNEL_AUTH_ERROR_MESSAGES =
     listOf(
@@ -50,11 +76,25 @@ class SockudoClient internal constructor(
     val options: SockudoOptions,
     internal val httpClient: OkHttpClient,
     private val webSocketFactory: (OkHttpClient, Request, WebSocketListener) -> WebSocket,
+    private val timerDelay: suspend (Duration) -> Unit,
 ) {
+    internal constructor(
+        key: String,
+        options: SockudoOptions,
+        httpClient: OkHttpClient,
+        webSocketFactory: (OkHttpClient, Request, WebSocketListener) -> WebSocket,
+    ) : this(
+        key = key,
+        options = options,
+        httpClient = httpClient,
+        webSocketFactory = webSocketFactory,
+        timerDelay = { delay(it) },
+    )
+
     constructor(
         key: String,
         options: SockudoOptions,
-        httpClient: OkHttpClient = OkHttpClient.Builder().readTimeout(0, TimeUnit.MILLISECONDS).build(),
+        httpClient: OkHttpClient = defaultHttpClient(),
     ) : this(
         key = key,
         options = options,
@@ -80,6 +120,9 @@ class SockudoClient internal constructor(
     )
 
     private sealed interface TransportState {
+        val attemptId: Long?
+            get() = null
+
         val session: SocketSession?
             get() = null
 
@@ -91,12 +134,13 @@ class SockudoClient internal constructor(
 
         data object Idle : TransportState
 
-        data class FetchingInitialToken(
-            val attemptId: Long,
+        data class FetchingToken(
+            override val attemptId: Long,
             val job: Job,
         ) : TransportState
 
         data class Connecting(
+            override val attemptId: Long,
             override val session: SocketSession,
         ) : TransportState
 
@@ -139,6 +183,11 @@ class SockudoClient internal constructor(
     private val scope = CoroutineScope(SupervisorJob() + eventDispatcher)
     private val closed = AtomicBoolean(false)
     private val overflowNotificationPending = AtomicBoolean(false)
+    private val lifecycleEpoch = AtomicLong(0L)
+    private val disconnectEpoch = AtomicLong(0L)
+    // Bounds concurrent authTokenProvider executions so a synchronously blocking provider
+    // cannot accumulate unbounded Dispatchers.IO workers across watchdog retries.
+    private val tokenProviderSemaphore = Semaphore(permits = MAX_CONCURRENT_TOKEN_FETCHES)
 
     // Decode and subscriber callbacks run on the event dispatcher, never on OkHttp's reader thread.
     private val inbox = Channel<Any>(capacity = INBOX_CAPACITY)
@@ -156,7 +205,11 @@ class SockudoClient internal constructor(
     @Volatile
     private var transport: TransportState = TransportState.Idle
     private var nextSocketGeneration: Long = 0L
-    private var nextTokenAttemptId: Long = 0L
+    private var nextConnectAttemptId: Long = 0L
+    private var activeConnectAttemptId: Long? = null
+    // Per-socket V1 effective activity timeout (negotiated via connection_established).
+    // Reset to immutable config.activityTimeout for each new attempt.
+    private var effectiveActivityTimeout: Duration = config.activityTimeout
     private var activityJob: Job? = null
     private var unavailableJob: Job? = null
     private var retryJob: Job? = null
@@ -236,7 +289,11 @@ class SockudoClient internal constructor(
                 when (val current = transport) {
                     is TransportState.Connected ->
                         TransportState.Connected(session = session, socketId = current.socketId)
-                    else -> TransportState.Connecting(session = session)
+                    else -> {
+                        val attemptId = activeConnectAttemptId ?: ++nextConnectAttemptId
+                        activeConnectAttemptId = attemptId
+                        TransportState.Connecting(attemptId = attemptId, session = session)
+                    }
                 }
         }
     }
@@ -360,13 +417,17 @@ class SockudoClient internal constructor(
     }
 
     fun connect() {
+        if (closed.get()) {
+            return
+        }
+        lifecycleEpoch.incrementAndGet()
         dispatchOnEventThread {
             performConnect()
         }
     }
 
     private fun performConnect() {
-        if (transport !is TransportState.Idle || connectionState == ConnectionState.CONNECTING) {
+        if (transport !is TransportState.Idle || activeConnectAttemptId != null) {
             return
         }
         retryJob?.cancel()
@@ -380,8 +441,15 @@ class SockudoClient internal constructor(
         manuallyDisconnected = false
         attemptedFallback = false
         reconnectAttempts = 0
+        val disconnectEpochBefore = disconnectEpoch.get()
         updateState(ConnectionState.CONNECTING)
-        if (manuallyDisconnected || closed.get() || transport !is TransportState.Idle) {
+        if (
+            manuallyDisconnected ||
+            closed.get() ||
+            transport !is TransportState.Idle ||
+            activeConnectAttemptId != null ||
+            disconnectEpoch.get() != disconnectEpochBefore
+        ) {
             return
         }
         connectWithTransport(transports.first(), ClientAuthTokenReason.INITIAL)
@@ -391,59 +459,97 @@ class SockudoClient internal constructor(
         preferredTransport: SockudoTransport,
         tokenReason: ClientAuthTokenReason,
     ) {
+        val attemptId = ++nextConnectAttemptId
+        activeConnectAttemptId = attemptId
+        currentTransport = preferredTransport
+        effectiveActivityTimeout = config.activityTimeout
+        armUnavailableWatchdog(attemptId)
+
         if (options.protocolVersion >= 2 && options.authTokenProvider != null) {
-            startTokenFetchAndOpen(preferredTransport, tokenReason)
+            startTokenFetchAndOpen(preferredTransport, tokenReason, attemptId)
         } else {
-            openWebSocket(preferredTransport)
-            setUnavailableTimer()
+            tryOpenWebSocket(
+                preferredTransport = preferredTransport,
+                attemptId = attemptId,
+                isReconnect = tokenReason == ClientAuthTokenReason.RECONNECT,
+            )
         }
     }
 
     private fun startTokenFetchAndOpen(
         preferredTransport: SockudoTransport,
         reason: ClientAuthTokenReason,
+        attemptId: Long,
     ) {
-        val attemptId = ++nextTokenAttemptId
         val job =
             scope.launch(start = CoroutineStart.LAZY) {
-                try {
-                    val committed =
+                val committed =
+                    try {
                         refreshAuthToken(
                             reason = reason,
                             sendRefreshFrame = false,
                             expectedTokenAttemptId = attemptId,
                         )
-                    if (!committed || !isCurrentTokenAttempt(attemptId) || manuallyDisconnected || closed.get()) {
-                        return@launch
-                    }
-                    openWebSocket(preferredTransport)
-                    setUnavailableTimer()
-                } catch (error: Throwable) {
-                    if (error is CancellationException && !isActive) {
-                        if (isCurrentTokenAttempt(attemptId)) {
-                            transport = TransportState.Idle
+                    } catch (error: Throwable) {
+                        if (error is CancellationException && !isActive) {
+                            if (isCurrentTokenAttempt(attemptId)) {
+                                transport = TransportState.Idle
+                                if (activeConnectAttemptId == attemptId) {
+                                    activeConnectAttemptId = null
+                                }
+                            }
+                            throw error
                         }
-                        throw error
-                    }
-                    if (!isCurrentTokenAttempt(attemptId)) {
+                        if (!isCurrentTokenAttempt(attemptId)) {
+                            return@launch
+                        }
+                        teardownTransport(SocketDisposition.NONE)
+                        val lifecycleEpochBefore = lifecycleEpoch.get()
+                        reportError(error)
+                        if (
+                            !manuallyDisconnected &&
+                            !closed.get() &&
+                            transport is TransportState.Idle &&
+                            activeConnectAttemptId == null &&
+                            lifecycleEpoch.get() == lifecycleEpochBefore
+                        ) {
+                            updateState(ConnectionState.FAILED)
+                        }
                         return@launch
                     }
-                    transport = TransportState.Idle
-                    clearUnavailableTimer()
-                    reportError(error)
-                    updateState(ConnectionState.FAILED)
+                if (!committed || !isCurrentTokenAttempt(attemptId) || manuallyDisconnected || closed.get()) {
+                    return@launch
                 }
+                // Keep the attempt-scoped unavailable watchdog running without re-arming.
+                tryOpenWebSocket(
+                    preferredTransport = preferredTransport,
+                    attemptId = attemptId,
+                    isReconnect = reason == ClientAuthTokenReason.RECONNECT,
+                )
             }
-        transport = TransportState.FetchingInitialToken(attemptId = attemptId, job = job)
+        transport = TransportState.FetchingToken(attemptId = attemptId, job = job)
         job.start()
     }
 
     private fun isCurrentTokenAttempt(attemptId: Long): Boolean {
-        val current = transport as? TransportState.FetchingInitialToken ?: return false
-        return current.attemptId == attemptId
+        val current = transport as? TransportState.FetchingToken ?: return false
+        return activeConnectAttemptId == attemptId && current.attemptId == attemptId
     }
 
+    private fun isCurrentPendingAttempt(attemptId: Long): Boolean =
+        activeConnectAttemptId == attemptId &&
+            when (val current = transport) {
+                is TransportState.FetchingToken -> current.attemptId == attemptId
+                is TransportState.Connecting -> current.attemptId == attemptId
+                TransportState.Idle, is TransportState.Connected -> false
+            }
+
     fun disconnect() {
+        if (closed.get()) {
+            return
+        }
+        disconnectEpoch.incrementAndGet()
+        lifecycleEpoch.incrementAndGet()
         dispatchOnEventThread {
             performDisconnect()
         }
@@ -463,11 +569,13 @@ class SockudoClient internal constructor(
         invalidateActivityTimer()
         clearUnavailableTimer()
         invalidateAuthRefreshTimer()
+        effectiveActivityTimeout = config.activityTimeout
+        activeConnectAttemptId = null
         val previous = transport
         transport = TransportState.Idle
         when (previous) {
             TransportState.Idle -> Unit
-            is TransportState.FetchingInitialToken -> previous.job.cancel()
+            is TransportState.FetchingToken -> previous.job.cancel()
             is TransportState.Connecting -> applySocketDisposition(previous.session.webSocket, disposition)
             is TransportState.Connected -> previous.session?.let { applySocketDisposition(it.webSocket, disposition) }
         }
@@ -525,6 +633,8 @@ class SockudoClient internal constructor(
         if (!closed.compareAndSet(false, true)) {
             return
         }
+        disconnectEpoch.incrementAndGet()
+        lifecycleEpoch.incrementAndGet()
         if (Thread.currentThread() === eventThread) {
             performDisconnect()
         } else {
@@ -545,7 +655,7 @@ class SockudoClient internal constructor(
                 transport = TransportState.Idle
                 when (dangling) {
                     TransportState.Idle -> Unit
-                    is TransportState.FetchingInitialToken -> dangling.job.cancel()
+                    is TransportState.FetchingToken -> dangling.job.cancel()
                     is TransportState.Connecting -> dangling.session.webSocket.cancel()
                     is TransportState.Connected -> dangling.session?.webSocket?.cancel()
                 }
@@ -906,7 +1016,15 @@ class SockudoClient internal constructor(
         expectedSocketId: String? = null,
     ): Boolean {
         val provider = options.authTokenProvider ?: return false
-        val token = provider.token(ClientAuthTokenRequest(socketId = socketId, reason = reason))
+        val request = ClientAuthTokenRequest(socketId = socketId, reason = reason)
+        // Run authTokenProvider off sockudo-event on Dispatchers.IO, bounded by
+        // tokenProviderSemaphore so blocking providers cannot starve the event thread or
+        // accumulate unbounded IO workers across retries. Resumes back on sockudo-event
+        // before verifying attempt identity and committing token state.
+        val token =
+            tokenProviderSemaphore.withPermit {
+                withContext(Dispatchers.IO) { provider.token(request) }
+            }
         if (manuallyDisconnected || closed.get()) {
             invalidateAuthRefreshTimer()
             return false
@@ -942,7 +1060,7 @@ class SockudoClient internal constructor(
                 if (manuallyDisconnected || closed.get()) {
                     return@launch
                 }
-                if (transport is TransportState.Idle || transport is TransportState.FetchingInitialToken) {
+                if (transport is TransportState.Idle || transport is TransportState.FetchingToken) {
                     return@launch
                 }
                 if (!isSameConnection(session, targetSocketId)) {
@@ -979,20 +1097,77 @@ class SockudoClient internal constructor(
             else -> SockudoChannel(name, this)
         }
 
-    private fun openWebSocket(preferredTransport: SockudoTransport) {
+    private fun tryOpenWebSocket(
+        preferredTransport: SockudoTransport,
+        attemptId: Long,
+        isReconnect: Boolean,
+    ) {
+        try {
+            openWebSocket(preferredTransport, attemptId)
+        } catch (error: Throwable) {
+            if (error is CancellationException) {
+                throw error
+            }
+            handleSocketOpenFailure(attemptId, error, isReconnect)
+        }
+    }
+
+    private fun handleSocketOpenFailure(
+        attemptId: Long,
+        error: Throwable,
+        isReconnect: Boolean,
+    ) {
+        if (activeConnectAttemptId != attemptId || manuallyDisconnected || closed.get()) {
+            return
+        }
+        teardownTransport(SocketDisposition.NONE)
+        val lifecycleEpochBefore = lifecycleEpoch.get()
+        reportError(error)
+        if (
+            manuallyDisconnected ||
+            closed.get() ||
+            transport !is TransportState.Idle ||
+            activeConnectAttemptId != null ||
+            lifecycleEpoch.get() != lifecycleEpochBefore
+        ) {
+            return
+        }
+        if (isReconnect) {
+            scheduleRetry(reconnectDelay(null))
+        } else {
+            updateState(ConnectionState.FAILED)
+        }
+    }
+
+    private fun buildWebSocketClient(): OkHttpClient =
+        // Explicitly disable per-read timeout on the derived WebSocket client so an injected
+        // HTTP client's readTimeout cannot terminate a long-lived upgraded socket or a
+        // slow/fragmented inbound frame. Setup remains bounded by OkHttp's callTimeout (15s on
+        // the default client; OkHttp ends callTimeout at 101 upgrade) and Sockudo's
+        // unavailableTimeout watchdog. Limitation: if a caller injects a custom OkHttpClient
+        // with callTimeout=0 and only readTimeout set, readTimeout will not apply during the
+        // HTTP 101 upgrade; configure callTimeout or unavailableTimeout to bound setup.
+        httpClient
+            .newBuilder()
+            .readTimeout(0, TimeUnit.MILLISECONDS)
+            .apply {
+                if (options.protocolVersion >= 2) {
+                    // V2 native pingInterval always uses the immutable configured activityTimeout;
+                    // server connection_established.activity_timeout is not V2 ping negotiation.
+                    pingInterval(config.activityTimeout.inWholeMilliseconds, TimeUnit.MILLISECONDS)
+                }
+            }
+            .build()
+
+    private fun openWebSocket(
+        preferredTransport: SockudoTransport,
+        attemptId: Long,
+    ) {
         currentTransport = preferredTransport
         val generation = ++nextSocketGeneration
         val url = socketUrl(preferredTransport)
         val request = Request.Builder().url(url).build()
-        val webSocketClient =
-            if (options.protocolVersion >= 2) {
-                httpClient
-                    .newBuilder()
-                    .pingInterval(config.activityTimeout.inWholeMilliseconds, TimeUnit.MILLISECONDS)
-                    .build()
-            } else {
-                httpClient
-            }
+        val webSocketClient = buildWebSocketClient()
         val created =
             webSocketFactory(
                 webSocketClient,
@@ -1012,28 +1187,49 @@ class SockudoClient internal constructor(
                         }
                     }
 
+                    override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                        // Complete the server-initiated RFC 6455 close handshake immediately on
+                        // OkHttp's callback thread. Always reply with 1000/null instead of echoing
+                        // the peer's code/reason: OkHttp rejects reserved codes (e.g. 1005) and
+                        // oversized reasons, and still delivers the peer's original code/reason
+                        // to onClosed.
+                        webSocket.close(1000, null)
+                    }
+
                     override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
                         scope.launch {
-                            if (transport.session?.generation != generation) return@launch
+                            if (transport.session?.generation != generation || closed.get()) return@launch
+                            val lifecycleEpochBefore = lifecycleEpoch.get()
                             reportError(t)
-                            if (transport.session?.generation != generation) return@launch
+                            if (transport.session?.generation != generation || closed.get()) return@launch
+                            if (lifecycleEpoch.get() != lifecycleEpochBefore) {
+                                teardownTransport(SocketDisposition.NONE)
+                                return@launch
+                            }
                             handleSocketClosed(1006, t.message)
                         }
                     }
 
                     override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
                         scope.launch {
-                            if (transport.session?.generation != generation) return@launch
+                            if (transport.session?.generation != generation || closed.get()) return@launch
                             handleSocketClosed(code, reason)
                         }
                     }
                 },
             )
+        if (activeConnectAttemptId != attemptId || manuallyDisconnected || closed.get()) {
+            created.cancel()
+            return
+        }
         val session = SocketSession(generation = generation, webSocket = created)
-        transport = TransportState.Connecting(session = session)
+        transport = TransportState.Connecting(attemptId = attemptId, session = session)
         if (closed.get()) {
             if (transport.session === session) {
                 transport = TransportState.Idle
+                if (activeConnectAttemptId == attemptId) {
+                    activeConnectAttemptId = null
+                }
             }
             created.cancel()
         }
@@ -1084,11 +1280,18 @@ class SockudoClient internal constructor(
                     val newSocketId = payload["socket_id"] as? String ?: throw SockudoException.InvalidHandshake
                     val session = transport.session
                     transport = TransportState.Connected(session = session, socketId = newSocketId)
-                    val negotiatedTimeout = ((payload["activity_timeout"] as? Number)?.toDouble()
-                        ?: config.activityTimeout.inWholeSeconds.toDouble()) * 1000.0
-                    config.activityTimeout =
-                        minOf(config.activityTimeout.inWholeMilliseconds.toDouble(), negotiatedTimeout).toLong()
-                            .milliseconds()
+                    activeConnectAttemptId = null
+                    if (options.protocolVersion < 2) {
+                        val negotiatedSeconds = (payload["activity_timeout"] as? Number)?.toDouble()
+                        effectiveActivityTimeout =
+                            if (negotiatedSeconds != null && negotiatedSeconds.isFinite() && negotiatedSeconds > 0.0) {
+                                val negotiatedMillis = (negotiatedSeconds * 1000.0).toLong().coerceAtLeast(1L)
+                                minOf(config.activityTimeout.inWholeMilliseconds, negotiatedMillis).milliseconds
+                            } else {
+                                config.activityTimeout
+                            }
+                        resetActivityTimer()
+                    }
                     clearUnavailableTimer()
                     reconnectAttempts = 0
                     updateState(ConnectionState.CONNECTED, mapOf("socket_id" to newSocketId))
@@ -1279,23 +1482,38 @@ class SockudoClient internal constructor(
         teardownTransport(SocketDisposition.NONE)
 
         val action = closeAction(code)
+        // Apply close-action side effects before notifying error listeners so a listener
+        // calling connect() on 4000 ("TLS required") observes config.useTls = true, and
+        // refused closes preserve DISCONNECTED-before-error ordering.
         when (action) {
-            CloseAction.TlsOnly -> {
-                config.useTls = true
-                scheduleRetry(reconnectDelay(action))
-            }
-
-            CloseAction.Backoff -> scheduleRetry(reconnectDelay(action))
-            CloseAction.Retry -> scheduleRetry(reconnectDelay(action))
+            CloseAction.TlsOnly -> config.useTls = true
             CloseAction.Refused -> updateState(ConnectionState.DISCONNECTED)
-            null -> if (!manuallyDisconnected) {
-                scheduleRetry(reconnectDelay(null))
+            CloseAction.Backoff, CloseAction.Retry, null -> Unit
+        }
+
+        val lifecycleEpochBefore = lifecycleEpoch.get()
+        if (!reason.isNullOrBlank()) {
+            SockudoLogger.warn("Socket closed", code, reason)
+            reportError(SockudoException.ConnectionUnavailable)
+            if (
+                manuallyDisconnected ||
+                closed.get() ||
+                transport !is TransportState.Idle ||
+                activeConnectAttemptId != null ||
+                lifecycleEpoch.get() != lifecycleEpochBefore
+            ) {
+                return
             }
         }
 
-        if (!reason.isNullOrBlank()) {
-            reportError(SockudoException.ConnectionUnavailable)
-            SockudoLogger.warn("Socket closed", code, reason)
+        when (action) {
+            CloseAction.TlsOnly,
+            CloseAction.Backoff,
+            CloseAction.Retry -> scheduleRetry(reconnectDelay(action))
+            CloseAction.Refused -> Unit
+            null -> if (!manuallyDisconnected) {
+                scheduleRetry(reconnectDelay(null))
+            }
         }
     }
 
@@ -1396,6 +1614,8 @@ class SockudoClient internal constructor(
         )
     }
 
+    // Protocol V1-only application-level heartbeat (pusher:ping / pusher:pong).
+    // Protocol V2 uses OkHttp native WebSocket pingInterval configured from config.activityTimeout.
     private fun sendPing() {
         if (options.protocolVersion >= 2) {
             return
@@ -1406,7 +1626,7 @@ class SockudoClient internal constructor(
         invalidateActivityTimer()
         activityJob =
             scope.launch {
-                delay(config.pongTimeout)
+                timerDelay(config.pongTimeout)
                 if (transport.session !== session || transport.socketId != currentSocketId) {
                     return@launch
                 }
@@ -1419,9 +1639,10 @@ class SockudoClient internal constructor(
         if (options.protocolVersion >= 2) {
             return
         }
+        val timeout = effectiveActivityTimeout
         activityJob =
             scope.launch {
-                delay(config.activityTimeout)
+                timerDelay(timeout)
                 sendPing()
             }
     }
@@ -1431,13 +1652,36 @@ class SockudoClient internal constructor(
         activityJob = null
     }
 
-    private fun setUnavailableTimer() {
+    private fun armUnavailableWatchdog(attemptId: Long) {
         clearUnavailableTimer()
+        val timeout = config.unavailableTimeout
         unavailableJob =
             scope.launch {
-                delay(config.unavailableTimeout)
-                updateState(ConnectionState.UNAVAILABLE)
+                timerDelay(timeout)
+                onUnavailableTimeout(attemptId)
             }
+    }
+
+    private fun onUnavailableTimeout(attemptId: Long) {
+        if (!isCurrentPendingAttempt(attemptId) || manuallyDisconnected || closed.get()) {
+            return
+        }
+        // Detach before teardownTransport so the watchdog does not cancel itself.
+        unavailableJob = null
+        teardownTransport(SocketDisposition.CANCEL)
+        val lifecycleEpochBefore = lifecycleEpoch.get()
+        updateState(ConnectionState.UNAVAILABLE)
+        if (
+            manuallyDisconnected ||
+            closed.get() ||
+            transport !is TransportState.Idle ||
+            activeConnectAttemptId != null ||
+            connectionState != ConnectionState.UNAVAILABLE ||
+            lifecycleEpoch.get() != lifecycleEpochBefore
+        ) {
+            return
+        }
+        scheduleRetry(reconnectDelay(null))
     }
 
     private fun clearUnavailableTimer() {
@@ -1472,7 +1716,7 @@ class SockudoClient internal constructor(
         retryJob?.cancel()
         retryJob =
             scope.launch {
-                delay(after)
+                timerDelay(after)
                 if (manuallyDisconnected || closed.get()) {
                     return@launch
                 }
@@ -1480,8 +1724,15 @@ class SockudoClient internal constructor(
                 // transitioning transport to Idle suppresses the cancelled socket's onFailure/onClosed
                 // callback, so direct callers like V1 pong timeouts must reset channels here.
                 teardownTransport(SocketDisposition.CANCEL)
+                val lifecycleEpochBefore = lifecycleEpoch.get()
                 updateState(ConnectionState.RECONNECTING)
-                if (manuallyDisconnected || closed.get() || transport !is TransportState.Idle) {
+                if (
+                    manuallyDisconnected ||
+                    closed.get() ||
+                    transport !is TransportState.Idle ||
+                    activeConnectAttemptId != null ||
+                    lifecycleEpoch.get() != lifecycleEpochBefore
+                ) {
                     return@launch
                 }
                 val transports = transportSequence()
@@ -1734,7 +1985,7 @@ class SockudoClient internal constructor(
         private val httpClient: OkHttpClient,
     ) {
         val cluster: String = options.cluster
-        var activityTimeout: Duration = options.activityTimeout
+        val activityTimeout: Duration = options.activityTimeout
         var useTls: Boolean = options.forceTls != false
         val wsHost: String = options.wsHost ?: "ws-${options.cluster}.sockudo.io"
         val wsPort: Int = options.wsPort
@@ -1744,6 +1995,7 @@ class SockudoClient internal constructor(
         val httpPort: Int = options.httpPort
         val httpsPort: Int = options.httpsPort
         val httpPath: String = options.httpPath
+        // Protocol V1-only timeout waiting for pusher:pong after pusher:ping.
         val pongTimeout: Duration = options.pongTimeout
         val unavailableTimeout: Duration = options.unavailableTimeout
         val enableStats: Boolean = options.enableStats
@@ -1804,7 +2056,7 @@ class SockudoClient internal constructor(
             headers: Map<String, String>,
             params: Map<String, AuthValue>,
             parse: (Map<String, Any?>) -> T,
-        ): T = withContext(Dispatchers.IO) {
+        ): T {
             val request =
                 Request.Builder()
                     .url(endpoint)
@@ -1814,20 +2066,19 @@ class SockudoClient internal constructor(
                     }
                     .build()
 
-            val response = httpClient.newCall(request).execute()
-            response.use {
-                if (!it.isSuccessful) {
-                    throw SockudoException.AuthFailure(
-                        it.code,
-                        "Could not get auth info from endpoint, status: ${it.code}",
-                    )
-                }
-                val body = it.body?.string()
-                    ?: throw SockudoException.AuthFailure(it.code, "Auth endpoint returned an empty body")
-                val parsed = JsonSupport.fromJsonElement(JsonSupport.decode(body)) as? Map<String, Any?>
-                    ?: throw SockudoException.AuthFailure(200, "JSON returned from auth endpoint was invalid")
-                parse(parsed)
+            val response = httpClient.executeCancellable(request)
+            if (!response.isSuccessful) {
+                throw SockudoException.AuthFailure(
+                    response.code,
+                    "Could not get auth info from endpoint, status: ${response.code}",
+                )
             }
+            if (response.body.isEmpty()) {
+                throw SockudoException.AuthFailure(response.code, "Auth endpoint returned an empty body")
+            }
+            val parsed = JsonSupport.fromJsonElement(JsonSupport.decode(response.body)) as? Map<String, Any?>
+                ?: throw SockudoException.AuthFailure(200, "JSON returned from auth endpoint was invalid")
+            return parse(parsed)
         }
     }
 
@@ -1836,6 +2087,52 @@ class SockudoClient internal constructor(
         Refused,
         Backoff,
         Retry,
+    }
+}
+
+private data class HttpResponsePayload(
+    val code: Int,
+    val isSuccessful: Boolean,
+    val body: String,
+)
+
+private suspend fun OkHttpClient.executeCancellable(
+    request: Request,
+): HttpResponsePayload {
+    val call = newCall(request)
+    return suspendCancellableCoroutine { continuation ->
+        continuation.invokeOnCancellation {
+            call.cancel()
+        }
+        call.enqueue(
+            object : Callback {
+                override fun onFailure(call: Call, e: IOException) {
+                    if (continuation.isActive) {
+                        continuation.resumeWithException(e)
+                    }
+                }
+
+                override fun onResponse(call: Call, response: Response) {
+                    try {
+                        val payload =
+                            response.use { res ->
+                                HttpResponsePayload(
+                                    code = res.code,
+                                    isSuccessful = res.isSuccessful,
+                                    body = res.body.string(),
+                                )
+                            }
+                        if (continuation.isActive) {
+                            continuation.resume(payload)
+                        }
+                    } catch (error: Throwable) {
+                        if (continuation.isActive) {
+                            continuation.resumeWithException(error)
+                        }
+                    }
+                }
+            },
+        )
     }
 }
 
@@ -1872,19 +2169,16 @@ private suspend fun SockudoClient.performPresenceHistoryRequest(
             }
             .build()
 
-    val response = httpClient.newCall(request).execute()
-    response.use {
-        val body = it.body?.string().orEmpty()
-        if (!it.isSuccessful) {
-            throw SockudoException.InvalidOptions(
-                "Presence $action request failed (${it.code}): $body",
-            )
-        }
-        return JsonSupport.fromJsonElement(JsonSupport.decode(body)) as? Map<String, Any?>
-            ?: throw SockudoException.InvalidOptions(
-                "Presence $action endpoint returned invalid JSON",
-            )
+    val response = httpClient.executeCancellable(request)
+    if (!response.isSuccessful) {
+        throw SockudoException.InvalidOptions(
+            "Presence $action request failed (${response.code}): ${response.body}",
+        )
     }
+    return JsonSupport.fromJsonElement(JsonSupport.decode(response.body)) as? Map<String, Any?>
+        ?: throw SockudoException.InvalidOptions(
+            "Presence $action endpoint returned invalid JSON",
+        )
 }
 
 private suspend fun SockudoClient.performVersionedMessagesRequest(
@@ -1896,8 +2190,8 @@ private suspend fun SockudoClient.performVersionedMessagesRequest(
     timeout: Duration,
 ): Map<String, Any?> =
     withTimeout(timeout) {
-        withContext(Dispatchers.IO) {
-            val request =
+        val request =
+            withContext(Dispatchers.IO) {
                 Request.Builder()
                     .url(endpoint)
                     .post(
@@ -1914,21 +2208,39 @@ private suspend fun SockudoClient.performVersionedMessagesRequest(
                         addHeader("Content-Type", "application/json")
                     }
                     .build()
+            }
 
-            val response = httpClient.newCall(request).execute()
-            response.use {
-                val body = it.body?.string().orEmpty()
-                if (!it.isSuccessful) {
-                    throw SockudoException.InvalidOptions(
-                        "Versioned message $action request failed (${it.code}): $body",
-                    )
-                }
-                JsonSupport.fromJsonElement(JsonSupport.decode(body)) as? Map<String, Any?>
+        // When using the SDK's default client, let the explicit withTimeout(timeout) govern
+        // the versioned-message deadline (preserving Duration.INFINITE, long timeouts, and
+        // TimeoutCancellationException semantics) while executeCancellable aborts OkHttp I/O
+        // immediately on coroutine cancellation. Custom injected clients keep their timeouts.
+        val callClient =
+            if (isDefaultHttpClient(httpClient)) {
+                httpClient
+                    .newBuilder()
+                    .callTimeout(0, TimeUnit.MILLISECONDS)
+                    .readTimeout(0, TimeUnit.MILLISECONDS)
+                    .build()
+            } else {
+                httpClient
+            }
+
+        val response = callClient.executeCancellable(request)
+        ensureActive()
+        if (!response.isSuccessful) {
+            throw SockudoException.InvalidOptions(
+                "Versioned message $action request failed (${response.code}): ${response.body}",
+            )
+        }
+        val decoded =
+            withContext(Dispatchers.IO) {
+                JsonSupport.fromJsonElement(JsonSupport.decode(response.body)) as? Map<String, Any?>
                     ?: throw SockudoException.InvalidOptions(
                         "Versioned message $action endpoint returned invalid JSON",
                     )
             }
-        }
+        ensureActive()
+        decoded
     }
 
 private fun decodeChannelHistoryPage(
@@ -2071,5 +2383,3 @@ private fun decodePresenceHistoryContinuity(payload: Map<String, Any?>?): Presen
         complete = payload?.get("complete") as? Boolean ?: false,
         truncatedByRetention = payload?.get("truncated_by_retention") as? Boolean ?: false,
     )
-
-private fun Long.milliseconds(): Duration = Duration.parse("${this}ms")

@@ -545,8 +545,8 @@ expected Sockudo node count used for request/response aggregation, not a broker 
 | `OMQ_REQUEST_TIMEOUT_MS` | OMQ request timeout. |
 | `OMQ_NODES_NUMBER` | Expected OMQ node count. Defaults to peer endpoint count plus this node. |
 | `OMQ_IO_THREADS` | OMQ data-plane IO threads. `0` (default) runs OMQ on the server runtime. |
-| `OMQ_SEND_HWM` | OMQ publisher high-water mark in messages. |
-| `OMQ_RECV_HWM` | OMQ subscriber high-water mark in messages. |
+| `OMQ_SEND_HWM` | OMQ publisher high-water mark in messages, not bytes. With `omq-tokio` 0.43+, `0` selects the internal maximum of 1,048,576 messages per queue. |
+| `OMQ_RECV_HWM` | OMQ subscriber high-water mark in messages, not bytes. With `omq-tokio` 0.43+, `0` selects the internal maximum of 1,048,576 messages per queue and values below 16 are honored exactly. |
 
 ## Cleanup and cluster health
 
