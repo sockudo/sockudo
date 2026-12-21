@@ -1,8 +1,8 @@
 'use strict';
 
 const { writeFileSync } = require('node:fs');
-const { channel } = require('node:diagnostics_channel');
-const { relative, resolve } = require('node:path');
+const { resolve } = require('node:path');
+const { identify, monitorComet } = require('./ably-js-comet.cjs');
 const UpstreamReporter = require(resolve('packages/core-impl/test/support/mocha_reporter.js'));
 
 // Keep upstream's console and JUnit output. Collect structured results directly
@@ -11,33 +11,15 @@ module.exports = class CompatibilityReporter extends UpstreamReporter {
   constructor(runner, options) {
     super(runner, options);
     const results = [];
-    // Attribute fallback failures to the actual local HTTP response, without
-    // recording headers, credentials, request URLs, or message contents.
-    const responses = channel('http.client.response.finish');
-    let cometStatus;
-    const record = ({ request, response }) => {
-      if (
-        request.host === '127.0.0.1' &&
-        request.path?.startsWith('/comet/connect?') &&
-        (cometStatus === undefined || cometStatus === 404)
-      ) {
-        // A later retry must never hide an unexpected response.
-        cometStatus = response.statusCode;
-      }
-    };
-    responses.subscribe(record);
-    runner.on('test', () => {
-      cometStatus = undefined;
-    });
+    const cometStatus = process.env.SOCKUDO_ABLY_JS_LANE === 'node' ? monitorComet(runner) : null;
     for (const state of ['pass', 'pending', 'fail']) {
       runner.on(state, (test, error) => {
         results.push({
           state,
-          type: test.type,
-          title: test.fullTitle(),
-          file: test.file && relative(process.cwd(), test.file),
+          ...identify(test),
           uncaught: Boolean(error?.uncaught),
-          cometStatus,
+          cometStatus: cometStatus?.(test),
+          durationMs: test.duration,
           timedOut: error?.code === 'ERR_MOCHA_TIMEOUT',
           cometDisconnected:
             error?.message === 'connection state for transports comet should be failed, not disconnected',
@@ -45,7 +27,6 @@ module.exports = class CompatibilityReporter extends UpstreamReporter {
       });
     }
     runner.once('end', () => {
-      responses.unsubscribe(record);
       writeFileSync(
         process.env.SOCKUDO_ABLY_JS_REPORT,
         JSON.stringify({

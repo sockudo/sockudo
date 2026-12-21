@@ -63,8 +63,8 @@ jobs:
         lane: [node, websocket, liveobjects, liveobjects-uts]
     needs: build-sockudo
     runs-on: ubuntu-24.04
-    # Upstream retries unsupported Comet connections until each test times out.
-    timeout-minutes: ${{ matrix.lane == 'node' && 240 || 60 }}
+    # A missing Comet endpoint no longer costs a full upstream timeout per test.
+    timeout-minutes: 60
 
     steps:
       - name: Checkout pull request
@@ -165,7 +165,7 @@ jobs:
           cd .upstream/ably-js
           export CI=true ABLY_LOCAL_SANDBOX_URL=http://127.0.0.1:9080
           # Keep Mocha discovery and all default transport variants. Report
-          # explicitly named Comet failures separately in the Node lane.
+          # confirmed unsupported Comet cases separately in the Node lane.
           case "$LANE" in
             node|websocket|liveobjects)
               if [[ "$LANE" == liveobjects ]]; then

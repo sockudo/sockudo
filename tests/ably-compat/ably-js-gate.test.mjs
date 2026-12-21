@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
+import { channel } from 'node:diagnostics_channel';
+import { EventEmitter } from 'node:events';
 import test from 'node:test';
+import { monitorComet } from './ably-js-comet.cjs';
 import { evaluate } from './run-ably-js.mjs';
 
 const file = 'packages/core-impl/test/realtime/liveobjects.test.js';
@@ -13,6 +16,7 @@ const comet = {
   ...pass,
   title: 'realtime/liveobjects sync with comet text protocol',
   state: 'fail',
+  timedOut: true,
   cometStatus: 404,
 };
 
@@ -38,6 +42,7 @@ test('WebSocket, REST, mixed and unexpected failures always block', () => {
     { ...comet, file: 'packages/core-impl/test/rest/liveobjects.test.js' },
     { ...comet, cometStatus: undefined },
     { ...comet, cometStatus: 500 },
+    { ...comet, timedOut: false },
     { ...comet, uncaught: true },
   ]) {
     assert.equal(run([pass, comet, blocking]).blocking, 1);
@@ -80,4 +85,96 @@ test('missing files, empty runs, incomplete output and unexpected exits fail clo
   assert.throws(() => evaluate('websocket', { ...report, total: 2 }, 0, [file]));
   assert.throws(() => evaluate('websocket', report, 1, [file]));
   assert.throws(() => evaluate('websocket', { ...report, failures: 1 }, 1, [file]));
+});
+
+function probe(t) {
+  const runner = new EventEmitter();
+  const status = monitorComet(runner);
+  t.after(() => runner.emit('end'));
+  return {
+    start({ file, title }, limit = 60_000) {
+      const deadlines = [];
+      const current = {
+        file,
+        type: 'test',
+        fullTitle: () => title,
+        timeout(ms) {
+          if (ms === undefined) return limit;
+          deadlines.push(ms);
+        },
+      };
+      runner.emit('test', current);
+      return { deadlines, status: () => status(current), end: () => runner.emit('test end', current) };
+    },
+    request(path = '/comet/connect?test', host = '127.0.0.1') {
+      const request = { host, path };
+      channel('http.client.request.start').publish({ request });
+      return (statusCode) =>
+        channel('http.client.response.finish').publish({ request, response: { statusCode } });
+    },
+  };
+}
+
+test('only the first local Comet 404 shortens a known wait, without hiding later errors', (t) => {
+  const { start, request } = probe(t);
+  const current = start(comet);
+  request('/time')(404);
+  request('/comet/connect?test', 'example.org')(404);
+  assert.equal(current.status(), undefined);
+  assert.deepEqual(current.deadlines, []);
+  request()(404);
+  request()(404);
+  assert.equal(current.status(), 404);
+  assert.deepEqual(current.deadlines, [1000]);
+  request()(500);
+  request()(404);
+  assert.equal(current.status(), 500);
+  assert.deepEqual(current.deadlines, [1000]);
+});
+
+test('late responses cannot change the next test or mask a server error', (t) => {
+  const { start, request } = probe(t);
+  const first = start(comet);
+  const late = request();
+  first.end();
+  const next = start(comet);
+  late(404);
+  assert.equal(next.status(), undefined);
+  request()(503);
+  request()(404);
+  assert.equal(next.status(), 503);
+  assert.deepEqual(next.deadlines, []);
+});
+
+test('keep normal deadlines outside confirmed Comet timeout cases', (t) => {
+  const { start, request } = probe(t);
+  for (const [test, limit] of [
+    [pass],
+    [{ ...comet, file: 'packages/core-impl/test/rest/liveobjects.test.js' }],
+    [
+      {
+        file: 'packages/core-impl/test/realtime/failure.test.js',
+        title: 'realtime/failure invalid_cred_failure',
+      },
+    ],
+    [
+      {
+        file: 'packages/core-impl/test/realtime/transports.test.js',
+        title: 'realtime/transports no_ws_connectivity_new',
+      },
+    ],
+    [comet, 200],
+    [comet, 0],
+  ]) {
+    const current = start(test, limit);
+    request()(404);
+    assert.deepEqual(current.deadlines, []);
+    current.end();
+  }
+  const fallback = start({
+    file: 'packages/core-impl/test/realtime/transports.test.js',
+    title: 'realtime/transports no_ws_connectivity',
+  });
+  request()(404);
+  assert.deepEqual(fallback.deadlines, [1000]);
 });

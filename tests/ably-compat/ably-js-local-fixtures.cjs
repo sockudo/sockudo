@@ -1,7 +1,8 @@
 'use strict';
 
 // Mocha --file, loaded after the SDK's test/support/modules_helper.js.
-// All SDK code, assertions, discovery and test timeouts stay upstream.
+// SDK code, assertions and test discovery stay upstream. The Node reporter
+// bounds waits only after a confirmed missing Comet endpoint.
 const { createRequire } = require('node:module');
 const { createServer, connect } = require('node:net');
 const { once } = require('node:events');

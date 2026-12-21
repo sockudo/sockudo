@@ -77,10 +77,11 @@ LiveObjects TypeScript unit, integration and proxy suites. The local harness pre
 SDK defaults for initialization tests, redirects HTTP fallback requests to the local
 server at dispatch, and delays the handshake in slow-connection tests.
 
-The Node report lists unsupported Comet failures separately. That classification
-requires an HTTP 404 from the local Comet endpoint and either an explicit Comet case
-or a documented fallback failure. Other failures block the job. The WebSocket and
-focused LiveObjects jobs accept no failed tests. For exact conditions and local commands
+The Node job gives known Comet and fallback tests one second to finish after
+Sockudo first returns HTTP 404 for their local Comet connection. The report lists
+these timeouts and one documented Comet disconnect error separately. Each requires
+a confirmed 404. Other failures block the job. The WebSocket and focused LiveObjects
+jobs keep their original deadlines and accept no failed tests. For exact conditions and local commands
 see the [compatibility harness](https://github.com/sockudo/sockudo/tree/master/tests/ably-compat).
 
 CI also runs official ably-go

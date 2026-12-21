@@ -3,37 +3,10 @@ import { appendFileSync, mkdtempSync, readFileSync, readdirSync, statSync } from
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { explicitComet, unsupportedComet } from './ably-js-comet.cjs';
 
 const root = 'packages/core-impl/test';
 const local = (file) => fileURLToPath(new URL(file, import.meta.url));
-
-function explicitComet(test) {
-  return (
-    test.type === 'test' &&
-    !test.uncaught &&
-    test.file?.startsWith(root + '/realtime/') &&
-    (/ with comet (binary|text) protocol$/.test(test.title) ||
-      /^realtime\/failure (disconnected|channel)_backoff_comet$/.test(test.title))
-  );
-}
-
-// Four upstream tests also require a working Comet connection without
-// naming it in their title. Require the exact failure mode and a real 404
-// from Sockudo's missing Comet endpoint. Assertions still fail the lane.
-function missingFallback(test) {
-  if (test.uncaught || test.cometStatus !== 404) return false;
-  if (test.file === root + '/realtime/failure.test.js') {
-    if (test.title === 'realtime/failure invalid_cred_failure') return test.cometDisconnected;
-    return test.title === 'realtime/failure break_transport' && test.timedOut;
-  }
-  return (
-    test.file === root + '/realtime/transports.test.js' &&
-    test.timedOut &&
-    ['realtime/transports no_ws_connectivity', 'realtime/transports ws_rejected_immediately'].includes(
-      test.title,
-    )
-  );
-}
 
 export function evaluate(lane, report, status, files) {
   const { total, failures, results } = report;
@@ -63,10 +36,7 @@ export function evaluate(lane, report, status, files) {
   if (lane === 'node' && !comet.some((test) => test.state !== 'pending')) {
     throw new Error('No explicit Comet tests executed in the default transport suite');
   }
-  const diagnostic = failed.filter(
-    (test) =>
-      lane === 'node' && ((comet.includes(test) && test.cometStatus === 404) || missingFallback(test)),
-  );
+  const diagnostic = lane === 'node' ? failed.filter(unsupportedComet) : [];
   const blocking = failed.length - diagnostic.length;
   const pending = results.filter((test) => test.state === 'pending').length;
   return { total, pending, failures, blocking, diagnostic, comet: comet.length };
@@ -101,9 +71,10 @@ function run(lane) {
       });
   const dir = process.env.RUNNER_TEMP || mkdtempSync(join(tmpdir(), 'ably-js-'));
   const report = join(dir, 'ably-js-report.json');
-  const env = { ...process.env, SOCKUDO_ABLY_JS_REPORT: report };
+  const env = { ...process.env, SOCKUDO_ABLY_JS_REPORT: report, SOCKUDO_ABLY_JS_LANE: lane };
   if (lane === 'node') delete env.ABLY_TEST_TRANSPORTS;
   else env.ABLY_TEST_TRANSPORTS = 'web_socket';
+  const started = performance.now();
   const child = spawnSync(
     process.execPath,
     [
@@ -119,15 +90,17 @@ function run(lane) {
   );
   if (child.error) throw child.error;
   if (child.signal) throw new Error('Mocha terminated by ' + child.signal);
+  const elapsedSeconds = Math.round((performance.now() - started) / 1000);
   const summary = evaluate(lane, JSON.parse(readFileSync(report, 'utf8')), child.status, files);
   const { total, pending, failures, blocking, diagnostic, comet } = summary;
   const lines = [
-    `### Ably JS ${lane}`,
+    `### Ably JS ${lane} (${elapsedSeconds}s)`,
     `${total - pending - failures} passed, ${pending} pending, ${failures} failed, ${blocking} blocking.`,
   ];
   if (lane === 'node') {
+    const diagnosticMs = diagnostic.reduce((sum, test) => sum + test.durationMs, 0);
     lines.push(
-      `Discovered ${comet} explicit Comet tests. Recorded ${diagnostic.length} unsupported Comet or fallback failures.`,
+      `Discovered ${comet} explicit Comet tests. Recorded ${diagnostic.length} unsupported Comet or fallback failures (${Math.round(diagnosticMs / 1000)}s).`,
     );
     for (const test of diagnostic) lines.push('- ' + test.title);
   }

@@ -167,15 +167,22 @@ parses each original probe URL and sends its query parameters to loopback.
 The sandbox serves the availability check and the echo service's HTTP 200,
 500 and missing-page responses. The plain `/time` probe goes to Sockudo.
 
-The Node lane records every test in `ably-js-report.json`. Its status
-includes all failures except these unsupported Comet cases, which are
-reported separately and require an observed HTTP 404 from Sockudo's
-`/comet/connect` endpoint.
+The Node lane runs every upstream test and records outcomes and durations in
+`ably-js-report.json`. Sockudo does not implement Comet. Waiting for the SDK
+to retry a missing endpoint can otherwise take 60–120 seconds per case.
+
+Only in this lane, the first HTTP 404 from a loopback `/comet/connect` request
+started by the current test gives Mocha one second to finish these cases.
 
 - Explicit Comet binary, text and backoff variants.
-- A timeout in `realtime/transports no_ws_connectivity`,
-  `realtime/transports ws_rejected_immediately` or `realtime/failure break_transport`.
-- The explicit Comet disconnect error in `realtime/failure invalid_cred_failure`.
+- `realtime/transports no_ws_connectivity`,
+  `realtime/transports ws_rejected_immediately` and `realtime/failure break_transport`.
+
+Retries cannot restart the timer. Shorter and disabled timeouts stay unchanged.
+Only timeouts backed by that 404 count as unsupported. One other case,
+`realtime/failure invalid_cred_failure`, keeps its normal deadline and requires
+both a 404 and the exact upstream Comet disconnect error. Other assertion
+failures, unexpected HTTP responses and uncaught errors still block CI.
 
 The WebSocket and focused LiveObjects lanes fail for every failed test.
 All lanes reject incomplete runs, missing required files, hook failures and
