@@ -34,6 +34,7 @@ use tracing::{error, info};
 
 #[derive(Clone)]
 struct HistoryTables {
+    #[cfg(feature = "live-objects")]
     live_objects: String,
     streams: String,
     entries: String,
@@ -87,12 +88,14 @@ impl SurrealHistoryStore {
         metrics: Option<Arc<dyn MetricsInterface + Send + Sync>>,
         cache_manager: Option<Arc<dyn CacheManager + Send + Sync>>,
     ) -> Result<Self> {
+        #[cfg(feature = "live-objects")]
         let live_objects = format!("{}_live_objects", config.surrealdb.table_prefix);
         let streams = format!("{}_streams", config.surrealdb.table_prefix);
         let entries = format!("{}_entries", config.surrealdb.table_prefix);
         let version_streams = format!("{}_version_streams", config.surrealdb.table_prefix);
         let version_messages = format!("{}_version_messages", config.surrealdb.table_prefix);
         let version_entries = format!("{}_version_entries", config.surrealdb.table_prefix);
+        #[cfg(feature = "live-objects")]
         validate_identifier(&live_objects, "live objects table")?;
         validate_identifier(&streams, "streams table")?;
         validate_identifier(&entries, "entries table")?;
@@ -121,6 +124,7 @@ impl SurrealHistoryStore {
         let store = Self {
             db,
             tables: HistoryTables {
+                #[cfg(feature = "live-objects")]
                 live_objects,
                 streams_app_idx: format!("{}_app_idx", streams),
                 entries_stream_serial_idx: format!("{}_stream_serial_idx", entries),
@@ -188,6 +192,7 @@ impl SurrealHistoryStore {
 }
 
 mod entries;
+#[cfg(feature = "live-objects")]
 mod live_objects;
 mod records;
 use records::*;

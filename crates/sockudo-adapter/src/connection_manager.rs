@@ -153,6 +153,7 @@ pub trait ConnectionManager: Send + Sync {
 
     /// Connect shared LiveObjects to the cluster request bus when available.
     /// Local adapters retain the engine's standalone reconciliation interval.
+    #[cfg(feature = "live-objects")]
     fn wire_live_objects(&self, _objects: &Arc<sockudo_live_objects::LiveObjects>) {}
 
     #[cfg(feature = "delta")]

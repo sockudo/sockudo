@@ -12,6 +12,7 @@ default = ["local", "v2", "opentelemetry"]
 versioned-messages = []
 ai-transport = ["sockudo-core/ai-transport", "sockudo-protocol/ai-transport", "sockudo-adapter/ai-transport", "versioned-messages"]
 ably-compat = [
+  "live-objects",
   "ai-transport",
   "push",
   "dep:sockudo-ably-compat",
@@ -21,7 +22,8 @@ ably-compat = [
   "sockudo-ably-compat/push",
 ]
 local = []
-v2 = ["delta", "tag-filtering", "recovery", "sockudo-adapter/v2", "dep:sockudo-live-objects"]
+v2 = ["delta", "tag-filtering", "recovery", "sockudo-adapter/v2"]
+live-objects = ["v2", "sockudo-adapter/live-objects", "dep:sockudo-live-objects"]
 delta = ["sockudo-adapter/delta", "sockudo-delta"]
 tag-filtering = ["sockudo-adapter/tag-filtering", "sockudo-filter"]
 recovery = ["sockudo-adapter/recovery"]
@@ -36,6 +38,7 @@ mcp = ["dep:sockudo-mcp"]
 full = [
   "opentelemetry",
   "v2",
+  "live-objects",
   "versioned-messages",
   "ai-transport",
   "ably-compat",

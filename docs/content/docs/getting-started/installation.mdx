@@ -207,6 +207,7 @@ cargo build --release -p sockudo --features full
 | --- | --- |
 | `local` | Default marker for the single-node development profile. The in-memory app manager, cache, queue, adapter, and rate limiter are always compiled in. |
 | `v2` | Sockudo-native protocol features: `recovery`, `delta`, and `tag-filtering`. Enabled by default. |
+| `live-objects` | Native LiveObjects WebSocket and signed HTTP APIs. Implies `v2`; also enabled by `ably-compat` and `full`. |
 | `recovery` | Serial continuity, `message_id`, replay buffers, resume events, and rewind. |
 | `delta` | Fossil and Xdelta3/VCDIFF delta compression for V2 clients. |
 | `tag-filtering` | Server-side tag filter expressions for V2 subscriptions. |

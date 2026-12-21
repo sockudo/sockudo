@@ -1,6 +1,7 @@
 # Sockudo LiveObjects
 
-Sockudo V2 and the optional Ably interface use this channel-scoped engine.
+Sockudo V2 and the optional Ably interface use this channel-scoped engine when the server's
+`live-objects` feature is enabled. `ably-compat` and `full` enable it automatically.
 The [server guide](../../docs/content/docs/server/live-objects.mdx) covers API examples,
 authentication, backend selection, expiry and bounds.
 
@@ -26,7 +27,7 @@ cargo bench --locked -p sockudo-live-objects --bench live_objects -- \
 
 # Use an isolated disposable instance. This writes a fresh prefixed record.
 SOCKUDO_BENCH_REDIS_URL=redis://127.0.0.1:19397/ \
-cargo bench --locked -p sockudo-adapter --bench live_objects_redis -- \
+cargo bench --locked -p sockudo-adapter --features live-objects --bench live_objects_redis -- \
   --noplot --warm-up-time 1 --measurement-time 4 --sample-size 30
 ```
 

@@ -7,7 +7,7 @@ mod errors;
 mod events;
 mod history;
 mod json_response;
-#[cfg(feature = "v2")]
+#[cfg(feature = "live-objects")]
 pub(crate) mod live_objects;
 mod presence_history;
 mod system;

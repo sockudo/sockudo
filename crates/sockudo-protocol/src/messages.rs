@@ -2780,6 +2780,7 @@ mod tests {
             Some("sockudo:message.append"),
             Some("sockudo_internal:annotation"),
             Some("sockudo_internal:message"),
+            Some("sockudo:object"),
             Some("order-created"),
             Some("client-typing"),
             None,

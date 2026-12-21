@@ -76,6 +76,7 @@ struct HistoryDegradedState {
 
 pub struct ScyllaHistoryStore {
     session: Arc<Session>,
+    #[cfg(feature = "live-objects")]
     live_objects: tokio::sync::OnceCell<live_objects::Statements>,
     config: HistoryConfig,
     tables: HistoryTables,
@@ -175,6 +176,7 @@ impl ScyllaHistoryStore {
 
         let store = Self {
             session,
+            #[cfg(feature = "live-objects")]
             live_objects: tokio::sync::OnceCell::new(),
             config,
             tables,
@@ -272,6 +274,7 @@ mod schema;
 mod state;
 use state::*;
 
+#[cfg(feature = "live-objects")]
 mod live_objects;
 mod store_impl;
 

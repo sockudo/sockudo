@@ -10,11 +10,16 @@ use std::time::Duration;
 
 #[cfg(feature = "dynamodb")]
 mod dynamodb;
-#[cfg(all(test, any(feature = "redis", feature = "redis-cluster")))]
+#[cfg(all(
+    feature = "live-objects",
+    test,
+    any(feature = "redis", feature = "redis-cluster")
+))]
 mod live_object_cache_tests;
-#[cfg(any(feature = "mysql", feature = "postgres"))]
+#[cfg(all(feature = "live-objects", any(feature = "mysql", feature = "postgres")))]
 mod live_object_sql;
 #[cfg(all(
+    feature = "live-objects",
     test,
     any(
         feature = "postgres",

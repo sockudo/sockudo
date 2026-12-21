@@ -18,6 +18,7 @@ impl HorizontalAdapter {
             pending_requests: Arc::new(fast_dashmap()),
             requests_timeout: AtomicU64::new(5000),
             metrics: OnceLock::new(),
+            #[cfg(feature = "live-objects")]
             live_objects: OnceLock::new(),
             cluster_presence_registry: Arc::new(RwLock::new(AHashMap::new())),
             node_heartbeats: Arc::new(RwLock::new(AHashMap::new())),
@@ -395,7 +396,10 @@ impl HorizontalAdapter {
                     }
                 }
             }
-            RequestType::LiveObjectChanged => self.receive_object_hints(&request),
+            RequestType::LiveObjectChanged => {
+                #[cfg(feature = "live-objects")]
+                self.receive_object_hints(&request);
+            }
             RequestType::ChannelCountUpdate | RequestType::ChannelCountSync => {
                 // Tier 1A: peer reported absolute local counts (Update = changed
                 // channels, Sync = full snapshot on join). Apply to the registry;

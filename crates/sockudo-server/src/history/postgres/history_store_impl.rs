@@ -5,6 +5,7 @@ use sockudo_core::history::{
     HistoryReadRequest, HistoryResetResult, HistoryRetentionStats, HistoryRuntimeStatus,
     HistoryStore, HistoryStreamInspection, HistoryStreamRuntimeState, HistoryWriteReservation,
 };
+#[cfg(feature = "live-objects")]
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
@@ -19,6 +20,7 @@ use super::stream_state::{
 
 #[async_trait::async_trait]
 impl HistoryStore for PostgresHistoryStore {
+    #[cfg(feature = "live-objects")]
     fn live_object_store(
         self: Arc<Self>,
     ) -> Option<Arc<dyn sockudo_core::live_object_store::LiveObjectStore>> {
@@ -526,6 +528,7 @@ impl HistoryStore for PostgresHistoryStore {
         if batch_size == 0 {
             return Ok((0, false));
         }
+        #[cfg(feature = "live-objects")]
         self.purge_expired_objects(batch_size).await?;
         let sql = format!(
             r#"

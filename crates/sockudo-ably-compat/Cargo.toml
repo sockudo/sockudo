@@ -22,7 +22,7 @@ push = ["dep:sockudo-push"]
 sockudo-core = { workspace = true }
 sockudo-live-objects = { workspace = true }
 sockudo-protocol = { workspace = true }
-sockudo-adapter = { workspace = true, default-features = false }
+sockudo-adapter = { workspace = true, default-features = false, features = ["live-objects"] }
 sockudo-delta = { workspace = true, optional = true }
 sockudo-push = { workspace = true, optional = true }
 

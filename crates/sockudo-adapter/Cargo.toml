@@ -11,12 +11,13 @@ license-file.workspace = true
 default = ["local", "v2"]
 local = []
 ai-transport = ["sockudo-core/ai-transport", "sockudo-protocol/ai-transport", "dep:sockudo-ai-transport"]
-v2 = ["delta", "tag-filtering", "recovery", "dep:serde_json"]
+v2 = ["delta", "tag-filtering", "recovery"]
+live-objects = ["v2", "dep:sockudo-live-objects", "dep:serde_json"]
 delta = ["dep:sockudo-delta", "dep:futures"]
 tag-filtering = ["dep:sockudo-filter"]
 recovery = []
 opentelemetry = ["dep:opentelemetry", "dep:tracing-opentelemetry"]
-full = ["redis", "redis-cluster", "nats", "pulsar", "rabbitmq", "google-pubsub", "kafka", "iggy", "omq", "v2", "opentelemetry"]
+full = ["redis", "redis-cluster", "nats", "pulsar", "rabbitmq", "google-pubsub", "kafka", "iggy", "omq", "v2", "live-objects", "opentelemetry"]
 redis = ["sockudo-core/redis", "dep:redis", "dep:futures"]
 redis-cluster = ["redis", "sockudo-core/redis-cluster"]
 nats = ["sockudo-core/nats", "dep:async-nats", "dep:futures"]
@@ -29,7 +30,7 @@ omq = ["sockudo-core/omq", "dep:omq-tokio"]
 
 [dependencies]
 sockudo-core = { workspace = true }
-sockudo-live-objects = { workspace = true, features = ["shared"] }
+sockudo-live-objects = { workspace = true, optional = true, features = ["shared"] }
 sockudo-protocol = { workspace = true }
 sockudo-filter = { workspace = true, optional = true }
 sockudo-delta = { workspace = true, optional = true }
@@ -90,5 +91,5 @@ harness = false
 
 [[bench]]
 name = "live_objects_redis"
-required-features = ["v2"]
+required-features = ["live-objects"]
 harness = false

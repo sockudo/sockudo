@@ -187,6 +187,7 @@ async fn surreal_history_store_time_bounded_pagination_uses_time_ordering() {
     assert!(!second.has_more);
 }
 
+#[cfg(feature = "live-objects")]
 #[tokio::test]
 async fn surreal_live_objects_compare_exchange_and_expiry() {
     if !is_surreal_available().await {

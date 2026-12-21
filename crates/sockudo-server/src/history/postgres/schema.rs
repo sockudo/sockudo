@@ -5,6 +5,7 @@ use super::{lock_postgres_schema, unlock_postgres_schema};
 
 impl PostgresHistoryStore {
     pub(super) async fn ensure_tables(&self) -> Result<()> {
+        #[cfg(feature = "live-objects")]
         let create_objects = format!(
             r#"CREATE TABLE IF NOT EXISTS {} (
                 channel_key TEXT COLLATE "C" PRIMARY KEY,
@@ -13,6 +14,7 @@ impl PostgresHistoryStore {
             )"#,
             self.objects.table
         );
+        #[cfg(feature = "live-objects")]
         let index_objects = format!(
             "CREATE INDEX IF NOT EXISTS {0}_expiry ON {0} (expires_at)",
             self.objects.table
@@ -255,7 +257,9 @@ impl PostgresHistoryStore {
         );
 
         let ddl = [
+            #[cfg(feature = "live-objects")]
             create_objects,
+            #[cfg(feature = "live-objects")]
             index_objects,
             create_streams,
             create_entries,

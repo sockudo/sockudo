@@ -23,18 +23,22 @@ fn app_api_limit(app: &App, method: &str, path: &str, body: &[u8]) -> Option<App
     if path.ends_with("/events") {
         return AppApiLimit::events(app, || 1);
     }
-    if !path.ends_with("/batch_events") && !path.ends_with("/object") {
+    #[cfg(feature = "live-objects")]
+    if method.eq_ignore_ascii_case("POST") && path.ends_with("/object") {
+        return AppApiLimit::events(app, || {
+            sonic_rs::from_slice::<Vec<serde::de::IgnoredAny>>(body).map_or(1, |batch| batch.len())
+        });
+    }
+    if !path.ends_with("/batch_events") {
         return None;
     }
     AppApiLimit::events(app, || {
-        let batch = if path.ends_with("/object") {
-            sonic_rs::from_slice::<Vec<serde::de::IgnoredAny>>(body).ok()
-        } else {
-            sonic_rs::get(body, &["batch"]).ok().and_then(|batch| {
+        sonic_rs::get(body, &["batch"])
+            .ok()
+            .and_then(|batch| {
                 sonic_rs::from_str::<Vec<serde::de::IgnoredAny>>(batch.as_raw_str()).ok()
             })
-        };
-        batch.map_or(1, |batch| batch.len())
+            .map_or(1, |batch| batch.len())
     })
 }
 
@@ -52,7 +56,8 @@ async fn enforce_app_api_limit(
     // Reject before the limiter is charged: an oversized batch will be
     // rejected by the handler anyway, and here it would consume the app's
     // event budget or one Redis zset member per event.
-    if (path.ends_with("/batch_events") || path.ends_with("/object"))
+    if (path.ends_with("/batch_events")
+        || (cfg!(feature = "live-objects") && path.ends_with("/object")))
         && let Some(max_batch) = app.event_batch_size_limit()
         && limit.cost > max_batch
     {
@@ -278,6 +283,7 @@ mod tests {
                 cost: 3
             })
         );
+        #[cfg(feature = "live-objects")]
         assert_eq!(
             app_api_limit(
                 &app,

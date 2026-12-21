@@ -701,7 +701,7 @@ jobs:
 
       - name: Build Sockudo server
         working-directory: .
-        run: cargo build -p sockudo
+        run: cargo build -p sockudo --features live-objects
 
       - name: Live tests against the server
         working-directory: .

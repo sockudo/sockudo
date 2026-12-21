@@ -9,7 +9,7 @@ Sockudo is a self-hosted Rust server and a **drop-in replacement for supported P
 Keep your SDK and [configure it for Sockudo](/docs/getting-started/migration).
 Ably REST and WebSocket support is opt-in. Realtime requires WebSocket because Comet, SSE and HTTP polling are unavailable.
 
-[LiveObjects](/docs/server/live-objects) lets Ably and native Sockudo V2 clients share maps and counters on a channel.
+[LiveObjects](/docs/server/live-objects) lets Ably and native Sockudo V2 clients share maps and counters on a channel when the server is built with `live-objects` (also enabled by `ably-compat` and `full`).
 Use V2 for recovery, rewind, mutable messages and annotations.
 
 <DocsHub />

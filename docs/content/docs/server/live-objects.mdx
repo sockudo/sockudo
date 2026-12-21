@@ -13,10 +13,12 @@ In-memory objects and retry records disappear on restart. Use [shared storage](#
 for multiple servers. Object state is independent of message history, rewind and recovery.
 </Callout>
 
-Build the server with `v2` for the native WebSocket and signed HTTP interfaces. Add
-`ably-compat` to serve the [Ably interface](#ably-clients) on the same process. Both address
-the same objects when the app ID and channel name match. Protocol V1 clients receive no
-LiveObjects frames. The examples below use the SDK sources in this monorepo.
+Build the server with `live-objects` for the native WebSocket and signed HTTP interfaces. This
+feature implies `v2`; plain `v2` builds do not include LiveObjects. `ably-compat` and `full`
+enable `live-objects` automatically. Add `ably-compat` to serve the
+[Ably interface](#ably-clients) on the same process. Both address the same objects when the app
+ID and channel name match. Protocol V1 clients receive no LiveObjects frames. The examples below
+use the SDK sources in this monorepo.
 
 ## Start a scoreboard
 
