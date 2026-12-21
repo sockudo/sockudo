@@ -3109,6 +3109,88 @@ fn append_base_tracking_is_bounded_and_forgets_filtered_mutations() {
 }
 
 #[tokio::test]
+async fn filtered_patches_match_the_updated_data_and_reestablish_a_skipped_base() {
+    for format in [AblyFormat::Json, AblyFormat::MsgPack] {
+        let hub = AblyCompatHub::default();
+        let expression = general_purpose::STANDARD.encode(r#"data.status == `"open"`"#);
+        let channel = AblyChannelName::parse(format!("[filter={expression}]tickets")).unwrap();
+        let (sender, mut receiver) =
+            AblyOutbound::channel(format, OutboundLimits::default(), Arc::clone(&hub.metrics));
+        hub.attach_clean(
+            "app",
+            &channel,
+            AblyAttachment {
+                connection_id: "reader",
+                session_id: "reader",
+                sender,
+                filter: AblyMessageFilter::from_channel(&channel)
+                    .unwrap()
+                    .map(Arc::new),
+                params: HashMap::new(),
+                mode_flags: ABLY_DEFAULT_MODE_FLAGS,
+                echo: true,
+                presence: Vec::new(),
+            },
+            None,
+            Vec::new(),
+            false,
+        );
+        receiver.recv().await.expect("ATTACHED");
+        let frame = |action, status: &str| AblyProtocolMessage {
+            channel: Some(channel.base().into()),
+            messages: Some(vec![AblyMessage {
+                serial: Some("ticket-1".into()),
+                action: Some(action),
+                data: (action != MESSAGE_PATCH).then(|| json!({"status":status})),
+                patches: (action == MESSAGE_PATCH).then(|| {
+                    serde_json::from_value(serde_json::json!({
+                        "data":[{"op":"set","path":"/status","data":status}]
+                    }))
+                    .unwrap()
+                }),
+                ..Default::default()
+            }]),
+            ..empty_protocol_message(ACTION_MESSAGE)
+        };
+        let mut next = || {
+            receiver.try_recv().map(|delivery| {
+                let frame = decode_protocol_bytes(delivery.bytes.as_ref(), format).unwrap();
+                assert_eq!(frame.channel.as_deref(), Some(channel.requested()));
+                frame.messages.unwrap().remove(0)
+            })
+        };
+        hub.broadcast(
+            "app",
+            channel.base(),
+            frame(MESSAGE_CREATE, "open"),
+            None,
+            None,
+        );
+        assert_eq!(next().unwrap().action, Some(MESSAGE_CREATE));
+        let patch = |status| {
+            hub.broadcast_with_append_projection(
+                "app",
+                channel.base(),
+                frame(MESSAGE_PATCH, status),
+                Some(frame(MESSAGE_UPDATE, status)),
+                None,
+                None,
+            )
+        };
+        patch("open");
+        assert!(next().expect("patch still matches").patches.is_some());
+        patch("closed");
+        assert!(next().is_none());
+        patch("open");
+        let update = next().expect("full update on re-entry");
+        assert_eq!(update.action, Some(MESSAGE_UPDATE));
+        assert_eq!(update.data, Some(json!({"status":"open"})));
+        patch("open");
+        assert!(next().unwrap().patches.is_some());
+    }
+}
+
+#[tokio::test]
 async fn shared_append_bases_respect_late_join_replay_echo_and_mode_changes() {
     for format in [AblyFormat::Json, AblyFormat::MsgPack] {
         let hub = AblyCompatHub::default();

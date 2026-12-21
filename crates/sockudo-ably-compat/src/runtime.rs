@@ -604,19 +604,11 @@ impl AblyKnownMessages {
             let Some(serial) = message.serial.as_deref() else {
                 continue;
             };
-            if let Some(filter) = filter {
-                match filter.matches(message) {
-                    Ok(true) => {}
-                    Ok(false) => {
-                        self.serials.remove(serial);
-                        continue;
-                    }
-                    Err(error) => {
-                        warn!(protocol = "ably", error = %error, "derived-channel filter evaluation failed");
-                        self.serials.remove(serial);
-                        continue;
-                    }
-                }
+            if let Some(filter) = filter
+                && !matches_delivery_filter(filter, message)
+            {
+                self.serials.remove(serial);
+                continue;
             }
             if message.action == Some(MESSAGE_SUMMARY) {
                 continue;
@@ -762,11 +754,16 @@ struct AblyDeliverySubscriber {
 }
 
 impl AblySubscriber {
-    fn delivery_snapshot(&self, shared_recovery: bool) -> AblyDeliverySubscriber {
+    fn delivery_snapshot(
+        &self,
+        shared_recovery: bool,
+        append_aggregate: bool,
+        filter: Option<&Arc<AblyMessageFilter>>,
+    ) -> AblyDeliverySubscriber {
         AblyDeliverySubscriber {
-            append_aggregate: false,
+            append_aggregate,
             sender: Arc::clone(&self.sender),
-            filter: self.filter.clone(),
+            filter: filter.cloned(),
             #[cfg(feature = "delta")]
             delta: self.delta.clone(),
             recoverable: self.recoverable,
@@ -3546,6 +3543,17 @@ impl AblyCompatHub {
                     subscriber.known_messages.forget(&message, known_messages);
                     continue;
                 }
+                // A mutation carries one full message and one wire fragment.
+                // Test the full value once, before choosing the wire form.
+                let mut filter = subscriber.filter.as_ref();
+                if let (Some(full), Some(predicate)) = (&aggregate, filter) {
+                    if !matches!(full.messages.as_deref(), Some([value]) if matches_delivery_filter(predicate, value))
+                    {
+                        subscriber.known_messages.forget(&message, known_messages);
+                        continue;
+                    }
+                    filter = None;
+                }
                 let append_aggregate = aggregate.is_some()
                     && (subscriber.attach_gate.is_some()
                         || !subscriber.known_messages.knows(&message, shared_sequence));
@@ -3556,7 +3564,7 @@ impl AblyCompatHub {
                 };
                 subscriber
                     .known_messages
-                    .observe(selected, subscriber.filter.as_deref());
+                    .observe(selected, filter.map(Arc::as_ref));
                 if let Some(gate) = subscriber.attach_gate.as_mut() {
                     let message_bytes = *gate_bytes.get_or_insert_with(|| {
                         [&message]
@@ -3584,9 +3592,11 @@ impl AblyCompatHub {
                 } else {
                     let base = !append_aggregate
                         && subscriber_uses_shared_recovery(key, subscriber, channel);
-                    let mut snapshot = subscriber
-                        .delivery_snapshot(base && subscriber.direct_recovery_gate.is_none());
-                    snapshot.append_aggregate = append_aggregate;
+                    let snapshot = subscriber.delivery_snapshot(
+                        base && subscriber.direct_recovery_gate.is_none(),
+                        append_aggregate,
+                        filter,
+                    );
                     // Group ordinary deliveries during the registry scan. Only derived,
                     // delta and aggregate projections need a keyed lookup afterwards.
                     let recipients = if multiple && base {
@@ -4621,6 +4631,13 @@ fn send_presence_sync(sender: &AblySender, channel: &str, presence: Vec<AblyPres
     }
 }
 
+fn matches_delivery_filter(filter: &AblyMessageFilter, message: &AblyMessage) -> bool {
+    filter.matches(message).unwrap_or_else(|error| {
+        warn!(protocol = "ably", error = %error, "derived-channel filter evaluation failed");
+        false
+    })
+}
+
 fn ably_filter_protocol_message(
     message: &mut AblyProtocolMessage,
     filter: Option<&AblyMessageFilter>,
@@ -4631,13 +4648,7 @@ fn ably_filter_protocol_message(
     let Some(messages) = message.messages.as_mut() else {
         return true;
     };
-    messages.retain(|message| match filter.matches(message) {
-        Ok(matches) => matches,
-        Err(error) => {
-            warn!(protocol = "ably", error = %error, "derived-channel filter evaluation failed");
-            false
-        }
-    });
+    messages.retain(|message| matches_delivery_filter(filter, message));
     !messages.is_empty()
 }
 

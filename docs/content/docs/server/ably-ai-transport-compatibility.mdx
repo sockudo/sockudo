@@ -192,7 +192,11 @@ binary data or header changes.
 
 Ably subscribers with the previous version receive the patch. Subscribers
 without a base receive the full update, as do native V2 clients and REST
-history readers. When a producer supplies `version.sequence`, Sockudo
+history readers. Derived channels evaluate filters against the full updated
+message. If an update stops matching, the next match delivers the full
+message so the subscriber can resume applying patches.
+
+When a producer supplies `version.sequence`, Sockudo
 acknowledges already applied sequences without repeating the write. A gap
 returns code `40901` with the last sequence as a decimal string in
 `detail.sequence` so the producer can repair the stream.
