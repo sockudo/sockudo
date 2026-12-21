@@ -2,9 +2,9 @@
 
 use base64::Engine as _;
 use serde::{Deserialize, Deserializer, Serialize};
+use sockudo_core::version_store::MessagePatches;
 use sonic_rs::Value;
 use std::collections::HashMap;
-#[cfg(feature = "delta")]
 use std::sync::Arc;
 
 use crate::codec::WireValue;
@@ -52,6 +52,7 @@ pub(crate) const MESSAGE_UPDATE: u8 = 1;
 pub(crate) const MESSAGE_DELETE: u8 = 2;
 pub(crate) const MESSAGE_SUMMARY: u8 = 4;
 pub(crate) const MESSAGE_APPEND: u8 = 5;
+pub(crate) const MESSAGE_PATCH: u8 = 6;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum AblyMessageProjection {
@@ -171,6 +172,8 @@ pub(crate) struct AblyTokenRequest {
 #[derive(Debug, Serialize, Deserialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct AblyErrorInfo {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) detail: Option<Value>,
     pub(crate) message: String,
     pub(crate) code: u32,
     pub(crate) status_code: u16,
@@ -310,6 +313,8 @@ pub(crate) struct AblyMessage {
     pub(crate) name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) data: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) patches: Option<Arc<MessagePatches>>,
     /// Exact encoded JSON bytes retained for delta chaining. This is projection
     /// metadata only and is never exposed on the Ably wire.
     #[cfg(feature = "delta")]
@@ -351,6 +356,7 @@ struct RawAblyMessage {
     timestamp: Option<i64>,
     extras: Option<WireValue>,
     serial: Option<String>,
+    patches: Option<Arc<MessagePatches>>,
     action: Option<MessageActionWire>,
     #[serde(alias = "operation")]
     version: Option<AblyMessageVersion>,
@@ -373,6 +379,7 @@ impl MessageActionWire {
                 "message.delete" => Some(MESSAGE_DELETE),
                 "message.summary" => Some(MESSAGE_SUMMARY),
                 "message.append" => Some(MESSAGE_APPEND),
+                "message.patch" => Some(MESSAGE_PATCH),
                 _ => None,
             },
         }
@@ -414,6 +421,7 @@ impl<'de> Deserialize<'de> for AblyMessage {
                 .transpose()?,
             annotations: None,
             serial: raw.serial,
+            patches: raw.patches,
             action: raw.action.and_then(MessageActionWire::value),
             version,
         })
@@ -459,6 +467,8 @@ where
 #[derive(Debug, Serialize, Deserialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct AblyMessageVersion {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) sequence: Option<u64>,
     #[serde(default)]
     pub(crate) serial: String,
     #[serde(skip_serializing_if = "Option::is_none")]

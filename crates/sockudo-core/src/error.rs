@@ -73,6 +73,9 @@ pub enum Error {
     #[error("Message not found: {0}")]
     MessageNotFound(String),
 
+    #[error("message stream sequence gap after {0}")]
+    MessageSequenceGap(u64),
+
     // Authentication errors
     #[error("Authentication error: {0}")]
     Auth(String),
@@ -234,6 +237,7 @@ impl Error {
             | Error::InvalidChannelName(_)
             | Error::ChannelExists
             | Error::ChannelNotFound
+            | Error::MessageSequenceGap(_)
             | Error::MessageNotFound(_) => 4300,
 
             Error::ClientEvent(_) => 4301,

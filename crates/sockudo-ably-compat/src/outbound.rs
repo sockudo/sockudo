@@ -296,6 +296,7 @@ impl AblyOutbound {
             let error = AblyProtocolMessage {
                 action: ACTION_ERROR,
                 error: Some(crate::protocol::AblyErrorInfo {
+                    detail: None,
                     message: "outbound queue overflow; recover the channel from canonical history"
                         .to_string(),
                     code: 90003,

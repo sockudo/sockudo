@@ -109,7 +109,7 @@ that tag is promoted as verified.
 | Ably REST time/token/history/message reads and publish | Node, Chromium, and Go source evidence green | `/time`, `/keys/{keyName}/requestToken`, `/keys/{keyName}/revokeTokens`, `/messages` batch publish, `/channels/{channel}/messages`, the Go SDK's `/channels/{channel}/history` alias, message lookup, version lookup, and presence reads/history exist for the selected SDK path. Full Ably REST API parity is not claimed. |
 | Run lifecycle vocabulary | Supported | Native AI Transport docs and fixtures use `ai-run-start`, `ai-run-suspend`, `ai-run-resume`, `ai-run-end`, and `ai-cancel`. |
 | Legacy turn vocabulary | Legacy alias | `ai-turn-start`, `ai-turn-end`, `turn-id`, and `turn-reason` remain accepted for migration, but new docs and demos use run vocabulary. |
-| Mutable messages and output streaming | Pinned Node and Chromium evidence green | Ably `publish`, `appendMessage`, `updateMessage`, `deleteMessage`, `getMessage`, `getMessageVersions`, and history map to Sockudo versioned messages. |
+| Mutable messages and output streaming | Pinned Node and Chromium suites plus upstream AI Transport JS | Ably `publish`, `appendMessage`, `patchMessage`, `updateMessage`, `deleteMessage`, `getMessage`, `getMessageVersions`, and history map to Sockudo versioned messages. |
 | Message annotations | Supported for the pinned annotation suite | Realtime action `21`, REST create/delete/list, summaries, pagination, JSON, and MsgPack translate onto Sockudo's native annotation store and projection pipeline. Protocol V1 remains unchanged. |
 
 Compatibility projections read a shared commit-time message envelope. This
@@ -183,6 +183,19 @@ known message base receive the append fragment; new subscribers receive a full
 `message.update` before subsequent appends. Base tracking is bounded; after a
 base is evicted or a mutation is filtered out, the next append supplies a full
 update again. Matching subscribers share the same encoded projection.
+
+AI Transport streams can use `message.patch` (action 6) with the same permissions
+as message updates. A batch applies up to 256 operations atomically to text or
+JSON data. Use JSON Pointer paths up to 64 levels deep to set a value, append
+text to a string, or remove a field or array element. Use a full update for
+binary data or header changes.
+
+Ably subscribers with the previous version receive the patch. Subscribers
+without a base receive the full update, as do native V2 clients and REST
+history readers. When a producer supplies `version.sequence`, Sockudo
+acknowledges already applied sequences without repeating the write. A gap
+returns code `40901` with the last sequence as a decimal string in
+`detail.sequence` so the producer can repair the stream.
 
 `X-Ably-ClientId` is decoded as strict standard-base64 UTF-8, matching the Ably
 SDK request format. A query/header identity mismatch, fixed-token mismatch,

@@ -82,6 +82,8 @@ pub struct VersionWriteReservationBlock {
 /// The exact predecessor that a mutation was derived from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VersionPrecondition {
+    /// Only sequenced writers require and advance this predecessor.
+    pub stream_sequence: Option<u64>,
     pub version_serial: VersionSerial,
     pub delivery_serial: u64,
 }
@@ -90,15 +92,41 @@ impl VersionPrecondition {
     #[must_use]
     pub fn from_record(record: &StoredVersionRecord) -> Self {
         Self {
+            stream_sequence: None,
             version_serial: record.version_serial().clone(),
             delivery_serial: record.delivery_serial(),
         }
+    }
+
+    /// A replay at or behind the current sequence needs only an ACK. A gap
+    /// must tell the writer which predecessor to use for its repair.
+    pub fn for_write(record: &StoredVersionRecord, sequence: Option<u64>) -> Result<Option<Self>> {
+        let mut expected = Self::from_record(record);
+        if let Some(next) = sequence {
+            let stored = record.stream_sequence();
+            if next == 0 {
+                return Err(Error::InvalidMessageFormat(
+                    "invalid message stream sequence".into(),
+                ));
+            }
+            if next <= stored {
+                return Ok(None);
+            }
+            if next - 1 != stored {
+                return Err(Error::MessageSequenceGap(stored));
+            }
+            expected.stream_sequence = Some(stored);
+        }
+        Ok(Some(expected))
     }
 
     #[must_use]
     pub fn matches(&self, record: &StoredVersionRecord) -> bool {
         self.version_serial == *record.version_serial()
             && self.delivery_serial == record.delivery_serial()
+            && self
+                .stream_sequence
+                .is_none_or(|seq| seq == record.stream_sequence())
     }
 }
 
@@ -107,6 +135,7 @@ impl VersionPrecondition {
 #[serde(tag = "action", content = "payload", rename_all = "snake_case")]
 pub enum VersionMutation {
     Update(MessageFieldDelta),
+    Patch(std::sync::Arc<super::MessagePatches>),
     Delete(MessageFieldDelta),
     Append(MessageAppend),
 }
@@ -115,7 +144,7 @@ impl VersionMutation {
     #[must_use]
     pub fn action(&self) -> MessageAction {
         match self {
-            Self::Update(_) => MessageAction::Update,
+            Self::Update(_) | Self::Patch(_) => MessageAction::Update,
             Self::Delete(_) => MessageAction::Delete,
             Self::Append(_) => MessageAction::Append,
         }
@@ -307,6 +336,13 @@ pub struct StoredVersionRecord {
 }
 
 impl StoredVersionRecord {
+    pub fn stream_sequence(&self) -> u64 {
+        self.envelope
+            .as_ref()
+            .and_then(|env| env.stream_sequence)
+            .unwrap_or(0)
+    }
+
     pub fn message_serial(&self) -> &MessageSerial {
         &self.message.identity.message_serial
     }
@@ -378,6 +414,12 @@ impl StoredVersionRecord {
                 delivery_serial,
                 delta.clone(),
             )?,
+            VersionMutation::Patch(patches) => self.message.apply_mutation(
+                MessageAction::Update,
+                request.version.clone(),
+                delivery_serial,
+                patches.apply(self.message.data.as_ref())?,
+            )?,
             VersionMutation::Delete(delta) => self.message.apply_mutation(
                 MessageAction::Delete,
                 request.version.clone(),
@@ -423,6 +465,19 @@ impl StoredVersionRecord {
                 VersionProjection::Aggregate
             },
         });
+        if let Some(previous) = request.expected.stream_sequence {
+            envelope.stream_sequence = Some(previous.checked_add(1).ok_or_else(|| {
+                Error::InvalidMessageFormat("message stream sequence overflow".into())
+            })?);
+        }
+        envelope.patches = match &request.mutation {
+            VersionMutation::Patch(patches) => {
+                // The aggregate is already decoded.
+                envelope.encoding = None;
+                Some(patches.clone())
+            }
+            _ => None,
+        };
         envelope.idempotency.clone_from(&request.idempotency);
 
         Ok(Self {

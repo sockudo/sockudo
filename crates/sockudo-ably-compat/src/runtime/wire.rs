@@ -242,6 +242,7 @@ pub(super) fn pusher_to_ably_message(
         id: message.message_id.clone(),
         name: message.name.clone().or_else(|| message.event.clone()),
         data,
+        patches: None,
         #[cfg(feature = "delta")]
         encoded_json: None,
         encoding: None,
@@ -272,10 +273,16 @@ pub(super) fn envelope_to_ably_message(
         .action
         .map(core_action_to_protocol)
         .or_else(|| extract_runtime_action(fallback));
+    let patches = if projection == AblyMessageProjection::Mutation {
+        envelope.patches.as_ref()
+    } else {
+        None
+    };
     let data = match (
         projection,
         envelope.version.as_ref().map(|version| version.projection),
     ) {
+        _ if patches.is_some() => None,
         (AblyMessageProjection::Mutation, Some(VersionProjection::AppendFragment)) => {
             extract_runtime_append_fragment(fallback)
                 .map(|fragment| json!(fragment))
@@ -310,6 +317,7 @@ pub(super) fn envelope_to_ably_message(
         id: envelope.message_id.clone(),
         name: envelope.name.clone(),
         data,
+        patches: patches.cloned(),
         #[cfg(feature = "delta")]
         encoded_json,
         encoding: envelope
@@ -330,8 +338,13 @@ pub(super) fn envelope_to_ably_message(
             .as_ref()
             .map(|serial| serial.as_str().to_string())
             .or_else(|| fallback.serial.map(|serial| serial.to_string())),
-        action: exposed_action.map(protocol_action_to_ably),
+        action: if patches.is_some() {
+            Some(MESSAGE_PATCH)
+        } else {
+            exposed_action.map(protocol_action_to_ably)
+        },
         version: envelope.version.as_ref().map(|version| AblyMessageVersion {
+            sequence: envelope.stream_sequence,
             serial: version.serial.as_str().to_string(),
             timestamp: Some(version.timestamp_ms),
             client_id: version.client_id.clone(),
@@ -428,6 +441,7 @@ pub(super) fn message_version_from_runtime_headers(
         _ => None,
     };
     Some(AblyMessageVersion {
+        sequence: None,
         serial,
         timestamp,
         client_id: None,
@@ -487,6 +501,27 @@ pub(super) fn validate_ably_publish_message(
     allow_connection_key: bool,
     limits: AiHeaderLimits,
 ) -> Result<(), AppError> {
+    if let Some(sequence) = message.version.as_ref().and_then(|v| v.sequence)
+        && (!(1..=9_007_199_254_740_991).contains(&sequence)
+            || message
+                .extras
+                .as_ref()
+                .and_then(|e| e.get("ephemeral"))
+                .and_then(Value::as_bool)
+                == Some(true))
+    {
+        return Err(AppError::InvalidInput(
+            "invalid message stream sequence".into(),
+        ));
+    }
+    if (message.action == Some(MESSAGE_PATCH)) != message.patches.is_some()
+        || (message.patches.is_some()
+            && (message.data.is_some() || message.extras.is_some() || message.encoding.is_some()))
+    {
+        return Err(AppError::InvalidInput(
+            "message.patch requires patches without replacement data or extras".into(),
+        ));
+    }
     if message.connection_id.is_some() {
         return Err(AppError::InvalidInput(
             "message.connectionId is server-assigned".to_string(),
@@ -685,13 +720,21 @@ pub(super) fn send_publish_nack(
         50300 => StatusCode::SERVICE_UNAVAILABLE,
         _ => StatusCode::BAD_REQUEST,
     };
+    send_publish_nack_info(sender, inbound, error_info(status, code, message));
+}
+
+pub(super) fn send_publish_nack_info(
+    sender: &AblySender,
+    inbound: &AblyProtocolMessage,
+    error: AblyErrorInfo,
+) {
     send_protocol(
         sender,
         AblyProtocolMessage {
             action: ACTION_NACK,
             msg_serial: inbound.msg_serial,
             count: inbound.count.or(Some(1)),
-            error: Some(error_info(status, code, message)),
+            error: Some(error),
             ..empty_protocol_message(ACTION_NACK)
         },
     );
@@ -703,6 +746,7 @@ pub(super) fn error_info(
     message: impl Into<String>,
 ) -> AblyErrorInfo {
     AblyErrorInfo {
+        detail: None,
         message: message.into(),
         code,
         status_code: status.as_u16(),
@@ -711,6 +755,11 @@ pub(super) fn error_info(
 
 pub(super) fn ably_error_info_from_app_error(error: AppError) -> AblyErrorInfo {
     let (status, code, message) = match error {
+        AppError::SequenceGap(sequence) => {
+            let mut info = error_info(StatusCode::CONFLICT, 40901, "message stream sequence gap");
+            info.detail = Some(json!({"sequence":sequence.to_string()}));
+            return info;
+        }
         AppError::AppNotFound(message) | AppError::NotFound(message) => {
             (StatusCode::NOT_FOUND, 40400, message)
         }
@@ -761,7 +810,12 @@ pub(super) fn ably_error_response_format(
     message: impl Into<String>,
     _requested_format: AblyFormat,
 ) -> Response {
-    let error = error_info(status, code, message);
+    ably_error_response_info(error_info(status, code, message))
+}
+
+fn ably_error_response_info(error: AblyErrorInfo) -> Response {
+    let status =
+        StatusCode::from_u16(error.status_code).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
     let encoded = encode_ably_rest_response(
         status,
         AblyFormat::Json,
@@ -782,12 +836,6 @@ pub(super) fn ably_app_error_response(error: AppError) -> Response {
     ably_app_error_response_format(error, AblyFormat::Json)
 }
 
-pub(super) fn ably_app_error_response_format(error: AppError, format: AblyFormat) -> Response {
-    let error = ably_error_info_from_app_error(error);
-    ably_error_response_format(
-        StatusCode::from_u16(error.status_code).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
-        error.code,
-        error.message,
-        format,
-    )
+pub(super) fn ably_app_error_response_format(error: AppError, _format: AblyFormat) -> Response {
+    ably_error_response_info(ably_error_info_from_app_error(error))
 }

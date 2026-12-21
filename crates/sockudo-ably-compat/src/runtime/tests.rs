@@ -461,6 +461,7 @@ fn authenticated_identity_rejects_mutation_actor_spoofing() {
         action: Some(MESSAGE_UPDATE),
         serial: Some("message-serial".to_string()),
         version: Some(AblyMessageVersion {
+            sequence: None,
             serial: "version-serial".to_string(),
             timestamp: None,
             client_id: Some("impostor".to_string()),
@@ -5627,4 +5628,41 @@ fn message_grants_do_not_expose_live_objects() {
         intersect_ably_channel_modes(Some(&caps), &channel, modes),
         0
     );
+}
+
+#[test]
+fn patch_wire_actions_and_sequence_repair_round_trip() {
+    for (format, action) in [
+        (AblyFormat::Json, serde_json::json!("message.patch")),
+        (AblyFormat::MsgPack, serde_json::json!(6)),
+    ] {
+        let input = serde_json::json!({
+            "serial":"m:1","action":action,"version":{"sequence":2},
+            "patches":{"data":[{"op":"append","path":"/delta","data":" there"}]}
+        });
+        let bytes = match format {
+            AblyFormat::Json => serde_json::to_vec(&input).unwrap(),
+            AblyFormat::MsgPack => rmp_serde::to_vec_named(&input).unwrap(),
+        };
+        let mut message = decode_ably_publish_payload(&bytes, format)
+            .unwrap()
+            .pop()
+            .unwrap();
+        validate_ably_publish_message(&message, false, AiHeaderLimits::default()).unwrap();
+        assert_eq!(message.action, Some(MESSAGE_PATCH));
+        assert_eq!(message.version.as_ref().unwrap().sequence, Some(2));
+        assert_eq!(
+            serde_json::to_value(&message.patches).unwrap(),
+            input["patches"]
+        );
+        message.data = Some(json!("replacement"));
+        assert!(validate_ably_publish_message(&message, false, AiHeaderLimits::default()).is_err());
+        message.data = None;
+        message.version.as_mut().unwrap().sequence = Some(0);
+        assert!(validate_ably_publish_message(&message, false, AiHeaderLimits::default()).is_err());
+    }
+    let error = ably_error_info_from_app_error(AppError::SequenceGap(42));
+    assert_eq!(error.code, 40901);
+    assert_eq!(error.status_code, 409);
+    assert_eq!(error.detail.unwrap(), json!({"sequence":"42"}));
 }

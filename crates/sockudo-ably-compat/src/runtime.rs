@@ -2111,8 +2111,8 @@ impl RealtimeEgressTap for AblyCompatHub {
                     return Ok(());
                 }
             };
-        let aggregate = if envelope.action
-            == Some(sockudo_core::versioned_messages::MessageAction::Append)
+        let aggregate = if envelope.patches.is_some()
+            || envelope.action == Some(sockudo_core::versioned_messages::MessageAction::Append)
         {
             match envelope_to_ably_message(envelope, message, AblyMessageProjection::Aggregate) {
                 Ok(message) => Some(message),
