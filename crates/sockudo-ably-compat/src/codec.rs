@@ -175,9 +175,14 @@ pub(crate) fn encode_protocol_bytes(
         AblyFormat::Json => sonic_rs::to_vec(message)
             .map(Bytes::from)
             .map_err(|error| error.to_string()),
-        AblyFormat::MsgPack => rmp_serde::to_vec_named(message)
-            .map(Bytes::from)
-            .map_err(|error| error.to_string()),
+        AblyFormat::MsgPack => {
+            // Fit typical control and error frames without growing the buffer
+            // for each field. Larger frames can still grow as needed.
+            let mut bytes = Vec::with_capacity(128);
+            rmp_serde::encode::write_named(&mut bytes, message)
+                .map_err(|error| error.to_string())?;
+            Ok(Bytes::from(bytes))
+        }
     }
 }
 
@@ -228,6 +233,25 @@ mod tests {
                     .collect(),
             ),
             value => value,
+        }
+    }
+
+    #[test]
+    fn msgpack_error_frames_preserve_named_fields_across_buffer_growth() {
+        use crate::protocol::{ACTION_ERROR, AblyErrorInfo};
+
+        for size in [8, 128, 4096] {
+            let frame = AblyProtocolMessage {
+                error: Some(AblyErrorInfo {
+                    message: "x".repeat(size),
+                    code: 40901,
+                    status_code: 409,
+                    detail: Some(sonic_rs::json!({"sequence":"42"})),
+                }),
+                ..empty_protocol_message(ACTION_ERROR)
+            };
+            let encoded = encode_protocol_bytes(&frame, AblyFormat::MsgPack).unwrap();
+            assert_eq!(encoded, rmp_serde::to_vec_named(&frame).unwrap());
         }
     }
 
