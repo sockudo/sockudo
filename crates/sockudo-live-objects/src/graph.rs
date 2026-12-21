@@ -159,10 +159,27 @@ impl Graph {
                 return Err(LiveError::Missing);
             }
         }
-        self.render(id, compact, &mut Vec::new(), &mut { MAX_VIEW_BYTES })
+        self.render::<true>(id, compact, &mut Vec::new(), &mut { MAX_VIEW_BYTES })
     }
 
-    pub(super) fn render<'a>(
+    /// Walk the same paths and charge the same budgets as replica_view, without
+    /// cloning keys or materializing JSON. Aliases count once per expansion.
+    pub fn validate_views<'a>(&'a self, detached: impl Iterator<Item = &'a String>) -> Result<()> {
+        // A root-only graph can add at most one 128-byte cycle stub per
+        // entry, already bounded by the entry's own minimum charge.
+        if self.nodes.len() == 1 && self.bytes <= MAX_VIEW_BYTES / 2 {
+            return Ok(());
+        }
+        let mut stack = Vec::with_capacity(MAX_DEPTH);
+        self.render::<false>("root", false, &mut stack, &mut { MAX_VIEW_BYTES })?;
+        let mut remaining = MAX_VIEW_BYTES;
+        for id in detached {
+            self.render::<false>(id, false, &mut stack, &mut remaining)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn render<'a, const EMIT: bool>(
         &'a self,
         id: &'a str,
         compact: bool,
@@ -174,13 +191,14 @@ impl Graph {
         }
         *remaining = remaining.checked_sub(128).ok_or(LiveError::Limit)?;
         if stack.contains(&id) {
-            return Ok(if compact {
+            return Ok(if !EMIT || compact {
                 Value::Null
             } else {
                 json!({"objectId":id})
             });
         }
         match self.node(id)? {
+            Node::Counter(_) if !EMIT => Ok(Value::Null),
             Node::Counter(n) => Ok(if compact {
                 json!(n)
             } else {
@@ -195,9 +213,13 @@ impl Graph {
                         .ok_or(LiveError::Limit)?;
                     let value = match entry.data["objectId"].as_str() {
                         Some(child) if !self.nodes.contains_key(child) => continue,
-                        Some(child) => self.render(child, compact, stack, remaining)?,
+                        Some(child) => self.render::<EMIT>(child, compact, stack, remaining)?,
+                        None if !EMIT => continue,
                         None => leaf(&entry.data, compact),
                     };
+                    if !EMIT {
+                        continue;
+                    }
                     map.insert(
                         key.clone(),
                         if compact {
@@ -208,7 +230,9 @@ impl Graph {
                     );
                 }
                 stack.pop();
-                if compact {
+                if !EMIT {
+                    Ok(Value::Null)
+                } else if compact {
                     Ok(Value::Object(map))
                 } else {
                     let mut out = json!({"objectId":id,"map":{"semantics":"LWW"}});

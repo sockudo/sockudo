@@ -83,7 +83,7 @@ pub(super) async fn read(authority: &Authority, key: &str) -> Result<(Option<Str
             // Records written before reachability tracking had no updated timestamp.
             if doc.graph.updated == 0 && doc.graph.serial > 0 {
                 doc.graph.updated = doc.graph.serial / 1000;
-                doc.graph.mark_detached(doc.graph.updated);
+                doc.graph.mark_detached(doc.graph.updated, false)?;
             }
             return Ok((Some(raw), doc));
         }
@@ -257,6 +257,48 @@ mod tests {
             rows.insert(key.to_owned(), (next.to_owned(), ttl));
             Ok(true)
         }
+    }
+
+    #[tokio::test]
+    async fn unrenderable_batch_never_reaches_shared_storage() {
+        let db = Arc::new(Store::default());
+        let writer = LiveObjects::with_store(db.clone());
+        let reader = LiveObjects::with_store(db.clone());
+        let publish = |op| writer.publish_current("a", "c", op, None, None);
+        publish(json!({"path":"score","counterCreate":{"count":5}}))
+            .await
+            .unwrap();
+        let before = db.0.lock().clone();
+        let (snapshot, mut events) = writer.subscribe_incremental("a", "c").await.unwrap();
+        let inc = json!({"path":"score","id":"retry","counterInc":{"number":2}});
+        let mut batch = vec![inc.clone()];
+        batch.extend(
+            (1..=crate::MAX_DEPTH)
+                .map(|depth| json!({"path":vec!["x";depth].join("."),"mapCreate":{}})),
+        );
+        assert_eq!(publish(Value::Array(batch)).await, Err(LiveError::Limit));
+        assert_eq!(*db.0.lock(), before);
+        assert!(matches!(
+            events.try_recv(),
+            Err(tokio::sync::broadcast::error::TryRecvError::Empty)
+        ));
+        assert_eq!(
+            reader.snapshot_current("a", "c").await.unwrap()["serial"],
+            snapshot["serial"]
+        );
+        publish(inc).await.unwrap();
+        let event = events.try_recv().unwrap();
+        assert_eq!(
+            event.native.as_ref().unwrap()["baseSerial"],
+            snapshot["serial"]
+        );
+        assert_eq!(
+            reader
+                .read_current("a", "c", None, Some("score"), true)
+                .await
+                .unwrap(),
+            7.0
+        );
     }
 
     #[tokio::test]

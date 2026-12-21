@@ -101,7 +101,7 @@ impl Document {
         for op in ops {
             batch.apply(op.clone(), &self.retries)?;
         }
-        let (serial, ids, serials, state) = batch.commit(&mut self.retries);
+        let (serial, ids, serials, state) = batch.commit(&mut self.retries)?;
         self.record(before, &state)?;
         Ok(
             json!({"messageId":message,"channel":channel,"objectIds":ids,"serials":serials,"serial":serial}),

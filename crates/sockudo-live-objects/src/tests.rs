@@ -280,3 +280,43 @@ fn patches_update_every_alias_escape_keys_and_invalidate_old_paths() {
     assert_eq!(frame["patch"].as_array().unwrap().len(), 1);
     assert_eq!(frame["patch"][0]["value"], 5.0);
 }
+
+#[test]
+fn publish_without_readers_preserves_a_renderable_root_and_retry_receipts() {
+    let store = LiveObjects::default();
+    let ops: Vec<_> = (1..=MAX_DEPTH)
+        .map(
+            |depth| json!({"path":vec!["x";depth].join("."),"mapCreate":{},"id":depth.to_string()}),
+        )
+        .collect();
+    let before = store.snapshot("app", "board").unwrap();
+    assert_eq!(write(&store, json!(ops)), Err(LiveError::Limit));
+    assert_eq!(store.snapshot("app", "board").unwrap(), before);
+    write(&store, json!(&ops[..MAX_DEPTH - 1])).unwrap();
+    assert!(read(&store)["x"].is_object());
+    assert_eq!(
+        write(&store, ops[MAX_DEPTH - 1].clone()),
+        Err(LiveError::Limit)
+    );
+    assert!(store.subscribe("app", "board", true).is_ok());
+}
+
+#[test]
+fn aliases_cannot_overflow_the_root_or_detached_view() {
+    let store = LiveObjects::default();
+    let result = write(&store, json!({"path":"child","mapCreate":{}})).unwrap();
+    let id = &result["objectIds"][0];
+    let refs: Vec<_> = (0..20)
+        .map(|i| json!({"mapSet":{"key":i.to_string(),"value":{"objectId":id}}}))
+        .collect();
+    write(&store, json!(refs)).unwrap();
+    let big = json!({"objectId":id,"mapSet":{"key":"text","value":{"string":"x".repeat(700_000)}}});
+    let before = store.snapshot("app", "board").unwrap();
+    assert_eq!(write(&store, big.clone()), Err(LiveError::Limit));
+    assert_eq!(store.snapshot("app", "board").unwrap(), before);
+    write(&store, json!({"mapClear":{}})).unwrap();
+    write(&store, big).unwrap();
+    let detached = json!({"mapCreate":{"entries":(0..20).map(|i|(i.to_string(),json!({"data":{"objectId":id}}))).collect::<serde_json::Map<_,_>>()}});
+    assert_eq!(write(&store, detached), Err(LiveError::Limit));
+    assert_eq!(read(&store), json!({}));
+}

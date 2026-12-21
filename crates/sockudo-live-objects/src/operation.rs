@@ -16,6 +16,7 @@ const ACTIONS: [&str; 7] = [
     "objectDelete",
     "mapClear",
 ];
+type Committed = (u64, Vec<String>, Vec<String>, Vec<Value>);
 type Retry = (String, Vec<String>, Vec<String>);
 
 enum Undo {
@@ -39,6 +40,7 @@ pub(super) struct Batch<'a> {
     time: u64,
     encoded: usize,
     topology_changed: bool,
+    entry_grew: bool,
     policy: Policy,
 }
 
@@ -91,14 +93,9 @@ impl<'a> Batch<'a> {
             time,
             encoded: 0,
             topology_changed: false,
+            entry_grew: false,
             policy,
         }
-    }
-
-    pub fn only_counters(&self) -> bool {
-        self.state
-            .iter()
-            .all(|message| message["operation"]["action"] == 4)
     }
 
     pub fn snapshot(&self) -> Result<Value> {
@@ -115,16 +112,21 @@ impl<'a> Batch<'a> {
         }
     }
 
-    pub fn commit(
-        mut self,
-        retries: &mut VecDeque<Retry>,
-    ) -> (u64, Vec<String>, Vec<String>, Vec<Value>) {
+    pub fn commit(self, retries: &mut VecDeque<Retry>) -> Result<Committed> {
+        self.finish(retries, true)
+    }
+
+    fn finish(mut self, retries: &mut VecDeque<Retry>, validate: bool) -> Result<Committed> {
+        // Increments and non-growing scalar edits preserve the view budgets.
+        // Leave the undo journal intact until both native views are readable.
+        if self.topology_changed {
+            self.graph.mark_detached(self.time, validate)?;
+        } else if validate && self.entry_grew {
+            self.graph.validate_views(self.graph.detached.keys())?;
+        }
         self.graph.serial = self.serial();
         if let Some(last) = self.state.last() {
             self.graph.updated = self.time;
-            if self.topology_changed {
-                self.graph.mark_detached(self.time);
-            }
             self.graph.last = last["serial"].as_str().unwrap_or_default().to_owned();
         }
         self.undo.clear();
@@ -133,12 +135,12 @@ impl<'a> Batch<'a> {
         while retries.len() > MAX_RETRIES {
             retries.pop_front();
         }
-        (
+        Ok((
             self.graph.serial,
             std::mem::take(&mut self.ids),
             std::mem::take(&mut self.serials),
             std::mem::take(&mut self.state),
-        )
+        ))
     }
 
     pub fn apply(&mut self, mut op: Value, retries: &VecDeque<Retry>) -> Result<()> {
@@ -327,6 +329,7 @@ impl<'a> Batch<'a> {
                 self.topology_changed |= new
                     .as_ref()
                     .is_some_and(|entry| entry.data.get("objectId").is_some());
+                let before = self.graph.bytes;
                 let old = if let Some(entry) = new {
                     self.graph.bytes += key.len() + entry.size();
                     map.insert(key.to_owned(), entry)
@@ -337,6 +340,7 @@ impl<'a> Batch<'a> {
                     self.topology_changed |= entry.data.get("objectId").is_some();
                     self.graph.bytes -= key.len() + entry.size();
                 }
+                self.entry_grew |= self.graph.bytes > before;
                 self.undo
                     .push(Undo::Key(id.to_owned(), key.to_owned(), old));
             }
@@ -479,6 +483,7 @@ pub(super) fn replay(graph: &mut Graph, messages: Vec<Value>, after: u64) -> Res
     if batch.serial() != after {
         return Err(LiveError::Unavailable);
     }
-    batch.commit(&mut VecDeque::new());
+    // Journal records have already passed validation at commit.
+    batch.finish(&mut VecDeque::new(), false)?;
     Ok(())
 }

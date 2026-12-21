@@ -104,6 +104,7 @@ export function createAppDefinition(request) {
     channels: request.channels ?? [],
     configKeys,
     objectLimits: request.sockudoObjectLimits === true,
+    objectRateLimits: request.sockudoObjectRateLimits === true,
     namespaces: request.namespaces ?? [],
     primaryKey: responseKeys[0].keyStr,
     responseKeys,
@@ -135,6 +136,7 @@ enabled = true
 max_connections = 100000
 max_client_events_per_second = 1000
 ${definition.objectLimits ? 'max_event_payload_in_kb = 1' : ''}
+${definition.objectRateLimits ? 'max_read_requests_per_second = 1\nmax_backend_events_per_second = 2' : ''}
 
 [app_manager.array.apps.policy.features]
 enable_client_messages = true
@@ -189,6 +191,9 @@ function replaceSection(source, startMarker, endMarker, body) {
 export function renderConfig(template, port, definition) {
   // Match the address probed by allocatePort and keep test apps loopback-only.
   let config = template.replace(/^host\s*=\s*"[^"]*"\s*$/m, 'host = "127.0.0.1"').replace(/^port\s*=\s*\d+\s*$/m, `port = ${port}`);
+  if (definition.objectRateLimits) {
+    config = config.replace(/^(\[rate_limiter\]\s+enabled\s*=\s*)false/m, '$1true');
+  }
   if (definition.objectLimits) {
     config = config.replace(/^orphan_grace_seconds\s*=\s*\d+$/m, 'orphan_grace_seconds = 37');
   }

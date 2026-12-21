@@ -4,6 +4,7 @@ use super::*;
 use crate::codec::WireValue as Wire;
 use base64::engine::general_purpose::STANDARD;
 use serde_json::Value as Json;
+use sockudo_core::rate_limiter::{AppApiLimit, AppApiRateLimiter};
 use sockudo_live_objects::Subscription;
 
 pub(super) const FLAG_HAS_OBJECTS: u64 = 1 << 7;
@@ -140,6 +141,7 @@ pub(super) fn object_payload_too_large(
     false
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn ably_objects(
     Path(params): Path<HashMap<String, String>>,
     Query(query): Query<ObjectQuery>,
@@ -147,6 +149,7 @@ pub(super) async fn ably_objects(
     headers: HeaderMap,
     Extension(runtime): Extension<Arc<AblyCompatRuntime>>,
     State(handler): State<Arc<ConnectionHandler>>,
+    limiter: Option<Extension<AppApiRateLimiter>>,
     body: Bytes,
 ) -> Response {
     let request = ably_rest_request_format(&headers);
@@ -187,7 +190,7 @@ pub(super) async fn ably_objects(
     }
     let store = &handler.live_objects;
     let compact = query.compact.unwrap_or(true);
-    let result = if publish {
+    let operations = if publish {
         if object_payload_limit(&auth.app).is_some_and(|max| body.len() > max) {
             return ably_error_response_format(
                 StatusCode::PAYLOAD_TOO_LARGE,
@@ -218,6 +221,33 @@ pub(super) async fn ably_objects(
                 format,
             );
         }
+        Some(ops)
+    } else {
+        None
+    };
+    if let Some(Extension(limiter)) = limiter {
+        let limit = match &operations {
+            Some(ops) => AppApiLimit::events(&auth.app, || ops.as_array().map_or(1, Vec::len)),
+            None => AppApiLimit::read(&auth.app),
+        };
+        if let Some(limit) = limit
+            && let Some(seconds) = limiter
+                .retry_after(&auth.app.id, &limit, handler.metrics().as_deref())
+                .await
+        {
+            let mut response = ably_error_response_format(
+                StatusCode::TOO_MANY_REQUESTS,
+                42900,
+                limit.message(),
+                format,
+            );
+            response
+                .headers_mut()
+                .insert(http::header::RETRY_AFTER, seconds.into());
+            return response;
+        }
+    }
+    let result = if let Some(ops) = operations {
         store
             .publish_current(
                 &auth.app.id,

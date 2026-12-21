@@ -32,7 +32,7 @@ impl Default for Policy {
 }
 
 impl Graph {
-    pub fn mark_detached(&mut self, now: u64) {
+    pub fn mark_detached(&mut self, now: u64, validate: bool) -> Result<()> {
         let mut seen = HashSet::with_capacity(self.nodes.len());
         let mut pending = vec!["root"];
         while let Some(id) = pending.pop() {
@@ -45,6 +45,10 @@ impl Graph {
                 );
             }
         }
+        // Validate the proposed detached set before changing any GC timers.
+        if validate {
+            self.validate_views(self.nodes.keys().filter(|id| !seen.contains(id.as_str())))?;
+        }
         self.detached
             .retain(|id, _| self.nodes.contains_key(id) && !seen.contains(id.as_str()));
         for id in self.nodes.keys() {
@@ -53,6 +57,7 @@ impl Graph {
             }
         }
         self.next_gc = self.detached.values().min().copied();
+        Ok(())
     }
 
     pub fn expiry(&self, policy: Policy) -> u64 {
@@ -92,7 +97,7 @@ impl Graph {
         for id in expired {
             batch.delete(&id)?;
         }
-        let (_, _, _, state) = batch.commit(&mut Default::default());
+        let (_, _, _, state) = batch.commit(&mut Default::default())?;
         // Internal maintenance never extends a channel's retention window.
         self.updated = updated;
         Ok(state)

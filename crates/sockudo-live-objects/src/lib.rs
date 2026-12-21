@@ -285,7 +285,6 @@ impl LiveObjects {
         let Room {
             graph,
             native,
-            replica,
             retries,
             ..
         } = &mut *room;
@@ -295,13 +294,12 @@ impl LiveObjects {
         for op in ops {
             batch.apply(op, retries)?;
         }
-        let snapshot =
-            if native.receiver_count() > 0 || (replica.active() && !batch.only_counters()) {
-                Some(batch.snapshot()?)
-            } else {
-                None
-            };
-        let (serial, ids, serials, state) = batch.commit(retries);
+        let snapshot = if native.receiver_count() > 0 {
+            Some(batch.snapshot()?)
+        } else {
+            None
+        };
+        let (serial, ids, serials, state) = batch.commit(retries)?;
         if !state.is_empty() {
             room.deliver(state, connection_id, snapshot)?;
         }

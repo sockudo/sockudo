@@ -1,5 +1,6 @@
 // Run from the built ably-js checkout, using its WebSocket dependency.
 import assert from 'node:assert/strict';
+import { createHash, createHmac } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { on } from 'node:events';
@@ -111,4 +112,86 @@ test('object policy applies to both WebSocket codecs before committing a batch',
     assert.equal(response.status, 200);
     assert.deepEqual(await response.json(), { accepted: 'yes' });
   }
+});
+
+for (const format of ['json', 'msgpack']) {
+  test(`REST object quotas cover batches, aliases and object IDs (${format})`, { timeout: 15000 }, async t => {
+    const provision = await fetch(sandbox + '/apps', {
+      method: 'POST',
+      body: JSON.stringify({ sockudoObjectRateLimits: true }),
+    });
+    assert.equal(provision.status, 201);
+    const { port, keys, appId } = await provision.json();
+    t.after(() => fetch(sandbox + '/apps/' + appId, { method: 'DELETE' }));
+    const msgpack = createRequire(join(process.cwd(), 'package.json'))('@ably/msgpack-js');
+    const encode = format === 'json' ? JSON.stringify : msgpack.encode;
+    const endpoint = `http://127.0.0.1:${port}/channels/game/`;
+    const headers = {
+      authorization: 'Basic ' + Buffer.from(keys[0].keyStr).toString('base64'),
+      'content-type': 'application/' + format,
+      accept: 'application/json',
+    };
+    const post = (path, ops) => fetch(endpoint + path, { method: 'POST', headers, body: encode(ops) });
+    async function signedNative(method, operation) {
+      const body = JSON.stringify(operation);
+      const path = `/apps/${appId}/channels/game/object`;
+      const query = new URLSearchParams({
+        auth_key: keys[0].keyName,
+        auth_timestamp: String(Math.floor(Date.now() / 1000)),
+        auth_version: '1.0',
+      });
+      if (body) query.set('body_md5', createHash('md5').update(body).digest('hex'));
+      const signature = createHmac('sha256', keys[0].keySecret)
+        .update([method, path, query.toString()].join('\n')).digest('hex');
+      query.set('auth_signature', signature);
+      return fetch(`http://127.0.0.1:${port}${path}?${query}`, {
+        method, body, headers: { 'content-type': 'application/json' },
+      });
+    }
+    async function denied(response) {
+      assert.equal(response.status, 429);
+      assert.ok(Number(response.headers.get('retry-after')) >= 1);
+      assert.equal((await response.json()).error.code, 42900);
+    }
+    const create = { path: 'score', counterCreate: { count: 1 } };
+    const increment = { path: 'score', counterInc: { number: 2 } };
+    await denied(await post('objects', [create, increment, increment]));
+    assert.equal((await post('object', [create, increment])).status, 200);
+    await denied(await post('objects', increment));
+    assert.equal((await signedNative('POST', increment)).status, 429);
+    const read = await fetch(endpoint + 'object/root', { headers });
+    assert.equal(read.status, 200);
+    assert.deepEqual(await read.json(), { score: 3 });
+    await denied(await fetch(endpoint + 'objects', { headers }));
+    assert.equal((await signedNative('GET')).status, 429);
+    const head = await fetch(endpoint + 'object', { method: 'HEAD', headers });
+    assert.equal(head.status, 429);
+    assert.ok(Number(head.headers.get('retry-after')) >= 1);
+  });
+}
+
+test('REST rejects a graph too deep for a fresh sync without committing the batch', { timeout: 15000 }, async t => {
+  const provision = await fetch(sandbox + '/apps', { method: 'POST', body: '{}' });
+  assert.equal(provision.status, 201);
+  const { port, keys, appId } = await provision.json();
+  t.after(() => fetch(sandbox + '/apps/' + appId, { method: 'DELETE' }));
+  const endpoint = `http://127.0.0.1:${port}/channels/depth/object`;
+  const headers = {
+    authorization: 'Basic ' + Buffer.from(keys[0].keyStr).toString('base64'),
+    'content-type': 'application/json',
+  };
+  const publish = batch => fetch(endpoint, { method: 'POST', headers, body: JSON.stringify(batch) });
+  const maps = Array.from({ length: 32 }, (_, i) => ({
+    path: Array(i + 1).fill('child').join('.'),
+    mapCreate: {},
+    id: 'depth-' + i,
+  }));
+  assert.equal((await publish(maps)).status, 413);
+  assert.deepEqual(await (await fetch(endpoint, { headers })).json(), {});
+  assert.equal((await publish(maps.slice(0, -1))).status, 200);
+  const snapshot = await fetch(endpoint, { headers });
+  assert.equal(snapshot.status, 200);
+  let current = await snapshot.json();
+  for (let depth = 1; depth < 32; depth++) current = current.child;
+  assert.deepEqual(current, {});
 });

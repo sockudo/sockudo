@@ -369,12 +369,19 @@ private node state during a storage outage.
 | Objects per channel | Bounded by channel bytes by default. Optional count includes the root and detached objects. |
 | Input operations and expanded writes | Up to 256 each per batch |
 | Map key | 1–1,024 bytes |
-| Path segments and rendered object depth | Up to 32 each |
+| Path segments and rendered object depth | Up to 32 each. The root counts as the first object. |
 | Encoded operation bodies per batch | 1 MiB |
 | Estimated channel state and expanded view | 6,500,000 bytes by default and a separate 13,000,000-byte render budget |
 
-Native app payload, batch, rate, and transport limits can be lower. A batch charges one
-unit per submitted operation against the configured publish rate. Invalid operations and
+Sockudo checks the final graph before committing a batch, even with no subscribers.
+Each alias counts toward the expanded size at every path where it appears. The root
+view and the combined detached views each have a 13,000,000-byte budget. Exceeding
+either budget or the depth limit rejects the whole batch without advancing the serial.
+
+App payload, batch, rate, and transport limits can be lower. Native and Ably REST
+requests share the [per-app HTTP limits](/docs/server/configuration#per-app-http-api-limits).
+Each submitted operation costs one publish unit. Each `GET` or `HEAD` costs one read
+unit. Exhausting either budget returns `429` with `Retry-After`. Invalid operations and
 type mismatches return HTTP `400`. Missing targets return `404`, object storage limits
 return `413`, and unavailable shared storage returns `503`.
 

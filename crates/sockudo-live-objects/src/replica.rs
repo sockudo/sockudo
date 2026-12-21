@@ -22,7 +22,7 @@ impl Graph {
         let mut detached = serde_json::Map::new();
         let mut budget = crate::graph::MAX_VIEW_BYTES;
         for id in self.detached.keys() {
-            let value = self.render(id, false, &mut Vec::new(), &mut budget)?;
+            let value = self.render::<true>(id, false, &mut Vec::new(), &mut budget)?;
             detached.insert(id.clone(), value);
         }
         snapshot["detached"] = Value::Object(detached);
