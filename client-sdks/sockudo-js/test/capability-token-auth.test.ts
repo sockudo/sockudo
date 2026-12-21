@@ -3,6 +3,7 @@ import { validateOptions } from "../src/core/options";
 import type { AuthTokenCallback } from "../src/core/options";
 import type Strategy from "../src/core/strategies/strategy";
 import { createDeferred, flushMicrotasks } from "./reconnect-helpers";
+import EventsDispatcher from "../src/core/events/dispatcher";
 import {
   authTokenRefreshDelay,
   normalizeAuthToken,
@@ -249,6 +250,63 @@ describe("Protocol V2 capability-token auth", () => {
     expect(manualCase.callbacks).toHaveLength(0);
   });
 
+  it("invalidates an in-flight refresh on drop and fetches a fresh reconnect token", async () => {
+    vi.useFakeTimers();
+
+    const refresh = createDeferred<string>();
+    const reconnect = createDeferred<string>();
+    const reasons: string[] = [];
+    const signals: AbortSignal[] = [];
+    let call = 0;
+    const { callbacks, client } = createTokenClient({
+      token: "initial-token",
+      maxReconnectAttempts: 2,
+      authCallback: (request) => {
+        reasons.push(request.reason);
+        if (request.signal) signals.push(request.signal);
+        call += 1;
+        return call === 1 ? refresh.promise : reconnect.promise;
+      },
+    });
+    const send = vi.spyOn(client, "send_event").mockReturnValue(true);
+
+    client.connect();
+    await flushMicrotasks(8);
+    expect(callbacks).toHaveLength(1);
+    callbacks[0](null, {
+      action: "connected",
+      activityTimeout: 120_000,
+      connection: fakeConnection(),
+    });
+    expect(client.connection.state).toBe("connected");
+
+    client.connection.emit("message", {
+      event: "sockudo:token_expired",
+      data: { code: 40142, reason: "expired" },
+    });
+    expect(reasons).toEqual(["expired"]);
+    expect(signals).toHaveLength(1);
+
+    client.connection.errorCallbacks.backoff({ action: "backoff" });
+    expect(signals[0].aborted).toBe(true);
+    await vi.advanceTimersByTimeAsync(0);
+    await flushMicrotasks(8);
+
+    expect(reasons).toEqual(["expired", "reconnect"]);
+    expect(signals).toHaveLength(2);
+    expect(signals[1].aborted).toBe(false);
+
+    refresh.resolve("stale-token");
+    await flushMicrotasks(8);
+    expect(client.config.authToken).toBe("initial-token");
+    expect(send).not.toHaveBeenCalled();
+
+    reconnect.resolve("fresh-token");
+    await flushMicrotasks(8);
+    expect(client.config.authToken).toBe("fresh-token");
+    expect(callbacks).toHaveLength(2);
+  });
+
   it("preserves proactive single-flight refresh and keeps committed tokens across upgrade expiry", async () => {
     vi.useFakeTimers();
 
@@ -382,6 +440,20 @@ describe("Protocol V2 capability-token auth", () => {
     expect(client.config.authToken).toBeUndefined();
   });
 });
+
+function fakeConnection() {
+  const connection = new EventsDispatcher() as EventsDispatcher & {
+    id: string;
+    activityTimeout: number;
+    handlesActivityChecks: () => boolean;
+    close: () => void;
+  };
+  connection.id = "token-socket";
+  connection.activityTimeout = 120_000;
+  connection.handlesActivityChecks = () => true;
+  connection.close = vi.fn();
+  return connection;
+}
 
 function makeJwt(sub: string): string {
   const payload = Buffer.from(JSON.stringify({ sub, iat: 100, exp: 200 })).toString("base64url");

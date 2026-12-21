@@ -270,9 +270,9 @@ describe("connection manager reconnection", () => {
     expect(lastRetryDelay(backoffPath.timeline)).toBe(0);
   });
 
-  it("resumes from budget-exhausted disconnected on online", async () => {
+  it("keeps budget-exhausted disconnected on online", async () => {
     vi.useFakeTimers();
-    const { callbacks, manager, network } = createManager({ maxReconnectAttempts: 1 });
+    const { callbacks, manager, network, timeline } = createManager({ maxReconnectAttempts: 1 });
 
     manager.connect();
     callbacks[0](null, { action: "backoff" });
@@ -282,15 +282,13 @@ describe("connection manager reconnection", () => {
     expect(manager.state).toBe("disconnected");
     expect(callbacks).toHaveLength(2);
 
+    timeline.info.mockClear();
     network.emit("online");
     await vi.advanceTimersByTimeAsync(0);
 
-    expect(manager.state).toBe("reconnecting");
-    expect(callbacks).toHaveLength(3);
-
-    // Budget was reset on online, so one more backoff exhausts again.
-    callbacks[2](null, { action: "backoff" });
     expect(manager.state).toBe("disconnected");
+    expect(callbacks).toHaveLength(2);
+    expect(retryCount(timeline)).toBe(0);
   });
 
   it("does not abort or duplicate an active initial or reconnect strategy runner on online", async () => {
@@ -352,7 +350,7 @@ describe("connection manager reconnection", () => {
 
   it("deduplicates repeated online events while an immediate retry is already pending", async () => {
     vi.useFakeTimers();
-    const { callbacks, manager, network, timeline } = createManager({ maxReconnectAttempts: 2 });
+    const { callbacks, manager, network, timeline } = createManager({ maxReconnectAttempts: 3 });
 
     manager.connect();
     callbacks[0](null, { action: "backoff" });
@@ -360,7 +358,7 @@ describe("connection manager reconnection", () => {
     callbacks[1](null, { action: "backoff" });
     await vi.advanceTimersByTimeAsync(1000);
     callbacks[2](null, { action: "backoff" });
-    expect(manager.state).toBe("disconnected");
+    expect(manager.state).toBe("reconnecting");
 
     timeline.info.mockClear();
     network.emit("online");
@@ -373,7 +371,7 @@ describe("connection manager reconnection", () => {
     expect(callbacks).toHaveLength(4);
     expect(manager.state).toBe("reconnecting");
 
-    // Attempt budget incremented once (not 3 times), so another backoff still retries.
+    // The immediate retry consumed one attempt, so the next backoff is delayed.
     callbacks[3](null, { action: "backoff" });
     expect(lastRetryDelay(timeline)).toBe(1000);
   });

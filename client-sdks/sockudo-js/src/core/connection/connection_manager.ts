@@ -220,9 +220,7 @@ export default class ConnectionManager extends EventsDispatcher {
     if (reason !== "exhausted") {
       this.reconnectAttempts = 0;
     }
-    const generation = this.invalidateAttempt(
-      reason === "manual" ? this.options.onDisconnect : undefined,
-    );
+    const generation = this.invalidateAttempt(this.options.onDisconnect);
     if (this.isCurrentAttempt(generation)) {
       this.updateState("disconnected");
     }
@@ -287,7 +285,6 @@ export default class ConnectionManager extends EventsDispatcher {
 
   private cleanupAttempt(onDetached?: () => void): number {
     const generation = this.connectionGeneration;
-    const wasPreparing = this.preparingConnection;
     const runner = this.runner;
     this.preparingConnection = false;
     this.runner = null;
@@ -296,11 +293,11 @@ export default class ConnectionManager extends EventsDispatcher {
     this.clearUnavailableTimer();
 
     // Detach first so reentrant listeners can only affect the replacement attempt.
-    // Manual cleanup owns token/timeline invalidation; other cleanups only abort preparation.
+    // Terminal disconnect owns timeline + token invalidation; other cleanups invalidate token work.
     try {
       if (onDetached) {
         onDetached();
-      } else if (wasPreparing) {
+      } else {
         this.options.onBeforeConnectAborted?.();
       }
     } finally {
@@ -607,6 +604,7 @@ export default class ConnectionManager extends EventsDispatcher {
     if (
       this.disconnectReason === "manual" ||
       this.disconnectReason === "refused" ||
+      this.disconnectReason === "exhausted" ||
       this.state === "initialized" ||
       this.state === "failed" ||
       (this.options.maxReconnectAttempts !== null && this.options.maxReconnectAttempts <= 0)
@@ -626,11 +624,7 @@ export default class ConnectionManager extends EventsDispatcher {
     if (this.connection) {
       return;
     }
-    if (
-      (this.state === "disconnected" && this.disconnectReason === "exhausted") ||
-      this.state === "unavailable" ||
-      this.state === "connected"
-    ) {
+    if (this.state === "unavailable" || this.state === "connected") {
       this.resumeImmediatelyOnOnline();
     }
   }
