@@ -44,6 +44,7 @@ jobs:
             sockudo-protocol
             sockudo-filter
             sockudo-core
+            sockudo-live-objects
             sockudo-app
             sockudo-cache
             sockudo-queue

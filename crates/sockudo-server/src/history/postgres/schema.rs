@@ -5,6 +5,18 @@ use super::{lock_postgres_schema, unlock_postgres_schema};
 
 impl PostgresHistoryStore {
     pub(super) async fn ensure_tables(&self) -> Result<()> {
+        let create_objects = format!(
+            r#"CREATE TABLE IF NOT EXISTS {} (
+                channel_key TEXT COLLATE "C" PRIMARY KEY,
+                document TEXT COLLATE "C" NOT NULL,
+                expires_at TIMESTAMPTZ NOT NULL
+            )"#,
+            self.objects.table
+        );
+        let index_objects = format!(
+            "CREATE INDEX IF NOT EXISTS {0}_expiry ON {0} (expires_at)",
+            self.objects.table
+        );
         let create_streams = format!(
             r#"
             CREATE TABLE IF NOT EXISTS {} (
@@ -243,6 +255,8 @@ impl PostgresHistoryStore {
         );
 
         let ddl = [
+            create_objects,
+            index_objects,
             create_streams,
             create_entries,
             index_serial,

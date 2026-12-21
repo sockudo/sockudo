@@ -317,3 +317,16 @@ All standard Pusher SDK calls work against a self-hosted Sockudo server without 
 ## License
 
 MIT
+
+## LiveObjects
+
+Create a counter and increment it in one signed batch. See the [operation formats](../README.md#liveobjects-over-signed-http) for maps, typed reads, and IDs. Use `generateObjectId` to precompute an ID.
+
+```php
+$object = $sockudo->object('room');
+$object->publish([
+    ['path' => 'votes', 'counterCreate' => ['count' => 0]],
+    ['path' => 'votes', 'counterInc' => ['number' => 1]],
+]);
+$votes = $object->get(['path' => 'votes']);
+```

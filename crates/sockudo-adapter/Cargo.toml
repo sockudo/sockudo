@@ -11,7 +11,7 @@ license-file.workspace = true
 default = ["local", "v2"]
 local = []
 ai-transport = ["sockudo-core/ai-transport", "sockudo-protocol/ai-transport", "dep:sockudo-ai-transport"]
-v2 = ["delta", "tag-filtering", "recovery"]
+v2 = ["delta", "tag-filtering", "recovery", "dep:serde_json"]
 delta = ["dep:sockudo-delta", "dep:futures"]
 tag-filtering = ["dep:sockudo-filter"]
 recovery = []
@@ -29,6 +29,7 @@ omq = ["sockudo-core/omq", "dep:omq-tokio"]
 
 [dependencies]
 sockudo-core = { workspace = true }
+sockudo-live-objects = { workspace = true, features = ["shared"] }
 sockudo-protocol = { workspace = true }
 sockudo-filter = { workspace = true, optional = true }
 sockudo-delta = { workspace = true, optional = true }
@@ -60,6 +61,7 @@ iggy = { workspace = true, optional = true }
 omq-tokio = { workspace = true, optional = true }
 regex = { workspace = true }
 serde = { workspace = true }
+serde_json = { workspace = true, optional = true }
 sockudo-ws = { workspace = true }
 sonic-rs = { workspace = true }
 tokio = { workspace = true }
@@ -84,4 +86,9 @@ scc = { workspace = true }
 [[bench]]
 name = "hot_path_replacements"
 path = "benches/hot_path_replacements.rs"
+harness = false
+
+[[bench]]
+name = "live_objects_redis"
+required-features = ["v2"]
 harness = false

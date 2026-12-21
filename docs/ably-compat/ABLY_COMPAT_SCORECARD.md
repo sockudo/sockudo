@@ -31,7 +31,7 @@ released-binary workflow before that tag is promoted as verified.
 | Ably REST selected surface | Pinned Node, Chromium, and Go evidence green | Auth, time, publish, history, pagination, stats, status, batch, presence, mutable messages, annotations, and the selected push-recipient surface are covered. |
 | History, rewind, recovery, presence, and SYNC | Default and strict lanes green | Every audited upstream-default pending body runs in the separate strict lane. |
 | Mutable messages and annotations | Green for the selected suites | They use Sockudo's native version and annotation services. |
-| LiveObjects/object modes | Intentionally out of scope | Both Live Objects files are structurally excluded by the reviewed manifest. |
+| LiveObjects/object modes | Separate source checks | Latest-upstream CI covers LiveObjects. Historical pinned totals below predate this work. |
 | Non-WebSocket Ably realtime transports | Intentionally out of scope | Comet, XHR polling/streaming, SSE, long polling, and transport fallback are not implemented. |
 | Full Ably platform API parity | Not claimed | Evidence applies only to the selected REST and WebSocket surface. |
 
@@ -78,7 +78,7 @@ all pass in the separate strict lane.
 ## Structured Scope and Exceptions
 
 - `scope/scope-manifest.json` and `scope/browser-manifest.json` classify every upstream test file.
-- Exactly two Live Objects files and the multi-transport file are excluded; `testExcludes` is empty.
+- In the historical pinned manifests, two Live Objects files and the multi-transport file are excluded; `testExcludes` is empty.
 - `scope/pending-audit.json` identifies every upstream-pending declaration and its expanded result
   count.
 - `scope/known-failures.json` is the reviewed in-scope failure ledger; the runner fails on new
@@ -100,7 +100,7 @@ protocol compatibility.
 
 For a tag that has passed `release-verify`, the evidence-backed wording is:
 
-- **Ably REST and WebSocket compatibility, excluding Live Objects**, with WebSocket-only transport
+- **Ably REST and WebSocket compatibility**, with WebSocket-only transport
   scope and the pinned report attached.
 - **AI Transport compatibility**, supported by its separate complete suite and unmodified browser
   demo/recovery evidence.

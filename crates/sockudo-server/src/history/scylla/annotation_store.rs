@@ -1198,28 +1198,11 @@ impl AnnotationStore for ScyllaAnnotationStore {
 
 #[cfg(test)]
 mod tests {
+    use super::super::tests::fixture_session;
     use super::*;
-    use scylla::errors::TranslationError;
-    use scylla::policies::address_translator::{AddressTranslator, UntranslatedPeer};
     use sockudo_core::annotations::{
         AnnotationId, AnnotationSummary, AnnotationType, TotalAnnotationSummary,
     };
-    use std::net::SocketAddr;
-
-    struct TestAddressTranslator {
-        endpoint: SocketAddr,
-    }
-
-    #[async_trait]
-    impl AddressTranslator for TestAddressTranslator {
-        async fn translate_address(
-            &self,
-            _untranslated_peer: &UntranslatedPeer,
-        ) -> std::result::Result<SocketAddr, TranslationError> {
-            Ok(self.endpoint)
-        }
-    }
-
     fn settings(keyspace: String) -> ScyllaDbSettings {
         ScyllaDbSettings {
             nodes: vec!["127.0.0.1:19042".to_string()],
@@ -1230,22 +1213,6 @@ mod tests {
             replication_class: "SimpleStrategy".to_string(),
             replication_factor: 1,
         }
-    }
-
-    async fn fixture_session() -> Arc<Session> {
-        let endpoint = "127.0.0.1:19042".parse().unwrap();
-        Arc::new(
-            SessionBuilder::new()
-                .known_node("127.0.0.1:19042")
-                // Docker publishes the regular CQL port while Scylla reports
-                // its private container address and an unpublished shard-aware
-                // port. Translate discovered peers back through that mapping.
-                .address_translator(Arc::new(TestAddressTranslator { endpoint }))
-                .disallow_shard_aware_port(true)
-                .build()
-                .await
-                .unwrap(),
-        )
     }
 
     fn event(serial: AnnotationSerial, id: &str, count: u64) -> StoredAnnotationEvent {

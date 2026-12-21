@@ -103,6 +103,8 @@ export function createAppDefinition(request) {
     appId,
     channels: request.channels ?? [],
     configKeys,
+    objectLimits: request.sockudoObjectLimits === true,
+    objectRateLimits: request.sockudoObjectRateLimits === true,
     namespaces: request.namespaces ?? [],
     primaryKey: responseKeys[0].keyStr,
     responseKeys,
@@ -133,6 +135,8 @@ enabled = true
 [app_manager.array.apps.policy.limits]
 max_connections = 100000
 max_client_events_per_second = 1000
+${definition.objectLimits ? 'max_event_payload_in_kb = 1' : ''}
+${definition.objectRateLimits ? 'max_read_requests_per_second = 1\nmax_backend_events_per_second = 2' : ''}
 
 [app_manager.array.apps.policy.features]
 enable_client_messages = true
@@ -185,7 +189,14 @@ function replaceSection(source, startMarker, endMarker, body) {
 }
 
 export function renderConfig(template, port, definition) {
-  let config = template.replace(/^port\s*=\s*\d+\s*$/m, `port = ${port}`);
+  // Match the address probed by allocatePort and keep test apps loopback-only.
+  let config = template.replace(/^host\s*=\s*"[^"]*"\s*$/m, 'host = "127.0.0.1"').replace(/^port\s*=\s*\d+\s*$/m, `port = ${port}`);
+  if (definition.objectRateLimits) {
+    config = config.replace(/^(\[rate_limiter\]\s+enabled\s*=\s*)false/m, '$1true');
+  }
+  if (definition.objectLimits) {
+    config = config.replace(/^orphan_grace_seconds\s*=\s*\d+$/m, 'orphan_grace_seconds = 37');
+  }
   config = replaceSection(
     config,
     '[app_manager.array]',
@@ -474,6 +485,10 @@ export function createSandbox({
         sendText(response, 200, 'ready');
       } else if (request.method === 'GET' && path === '/is-the-internet-up.txt') {
         sendText(response, 200, 'yes');
+      } else if (request.method === 'GET' && path === '/respondwith') {
+        const status = url.searchParams.get('status');
+        if (status === '200' || status === '500') sendText(response, Number(status), 'probe');
+        else sendText(response, 400, 'invalid probe status');
       } else if (request.method === 'GET' && path === '/createJWT') {
         sendText(response, 200, createJwt(url));
       } else if (request.method === 'POST' && path === '/apps') {
@@ -538,6 +553,7 @@ if (invokedPath === fileURLToPath(import.meta.url)) {
   const port = Number(listen.slice(separator + 1));
   const sandbox = createSandbox({
     binary: resolve(binary),
+    childPortBase: Number(argument('--child-port-base', 7100)),
     configTemplate: readFileSync(resolve(configPath), 'utf8'),
     logDirectory: resolve(logDirectory),
     WebSocketImplementation,

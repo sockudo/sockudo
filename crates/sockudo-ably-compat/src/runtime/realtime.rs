@@ -533,6 +533,7 @@ pub(super) async fn run_ably_realtime_socket(
     send_protocol(
         &sender,
         connected_message(
+            &handler.live_objects,
             &connection_id,
             &connection_key,
             authorization.connection_client_id.clone(),
@@ -548,6 +549,27 @@ pub(super) async fn run_ably_realtime_socket(
         "socket connected"
     );
 
+    for attachment in attached_channels.values_mut() {
+        if inband_allowed(attachment, authorization.capabilities.as_ref())
+            && let Some(sub) =
+                object_subscription(&handler, &app.id, &attachment.channel, &sender).await
+        {
+            start_inband(attachment, &handler, &app.id, &sender, sub);
+        }
+        if attachment.mode_flags & ABLY_MODE_OBJECT_SUBSCRIBE != 0
+            && ensure_ably_channel_capability(
+                authorization.capabilities.as_ref(),
+                &attachment.channel,
+                AblyCapabilityCheck::ObjectSubscribe,
+            )
+            .is_ok()
+            && let Some(subscription) =
+                object_subscription(&handler, &app.id, &attachment.channel, &sender).await
+        {
+            attachment.object_stream =
+                Some(start_objects(&sender, &attachment.channel, subscription));
+        }
+    }
     let (command_tx, command_rx) = crossfire::mpsc::bounded_async(8);
     let previous_session = hub.register_live_session(
         connection_id.clone(),
@@ -727,6 +749,7 @@ pub(super) async fn run_ably_realtime_socket(
             &mut attached_channels,
             &mut inbound_serials,
             replace_presence_on_reenter,
+            bytes.len(),
             inbound,
         )
         .await
@@ -1033,6 +1056,15 @@ pub(super) async fn handle_ably_auth_update(
                 continue;
             };
             if attachment.mode_flags != granted_mode_flags {
+                if granted_mode_flags & ABLY_MODE_OBJECT_SUBSCRIBE == 0 {
+                    attachment.object_stream = None;
+                } else if attachment.object_stream.is_none()
+                    && let Some(subscription) =
+                        object_subscription(handler, &app.id, &attachment.channel, sender).await
+                {
+                    attachment.object_stream =
+                        Some(start_objects(sender, &attachment.channel, subscription));
+                }
                 attachment.mode_flags = granted_mode_flags;
                 if attachment.params.contains_key("modes") {
                     attachment.params.insert(
@@ -1046,6 +1078,14 @@ pub(super) async fn handle_ably_auth_update(
                     session_id,
                     granted_mode_flags,
                 );
+            }
+            if !inband_allowed(attachment, next.capabilities.as_ref()) {
+                attachment.inband = None;
+            } else if attachment.inband.is_none()
+                && let Some(sub) =
+                    object_subscription(handler, &app.id, &attachment.channel, sender).await
+            {
+                start_inband(attachment, handler, &app.id, sender, sub);
             }
             continue;
         }
@@ -1083,6 +1123,7 @@ pub(super) async fn handle_ably_auth_update(
     send_protocol(
         sender,
         connected_message(
+            &handler.live_objects,
             connection_id,
             &connection_key,
             authorization.connection_client_id.clone(),
@@ -1108,7 +1149,7 @@ impl AblyInboundSerialTracker {
     pub(super) fn accepts(&mut self, inbound: &AblyProtocolMessage) -> bool {
         if !matches!(
             inbound.action,
-            ACTION_MESSAGE | ACTION_PRESENCE | ACTION_ANNOTATION
+            ACTION_MESSAGE | ACTION_PRESENCE | ACTION_ANNOTATION | ACTION_OBJECT
         ) {
             return true;
         }
@@ -1146,6 +1187,7 @@ pub(super) async fn handle_ably_protocol_message(
     attached_channels: &mut HashMap<String, AblyConnectionAttachment>,
     inbound_serials: &mut AblyInboundSerialTracker,
     replace_presence_on_reenter: bool,
+    frame_bytes: usize,
     mut inbound: AblyProtocolMessage,
 ) -> SockudoResult<AblyProtocolControl> {
     let control = ably_protocol_control(inbound.action);
@@ -1186,6 +1228,7 @@ pub(super) async fn handle_ably_protocol_message(
             send_protocol(
                 sender,
                 connected_message(
+                    &handler.live_objects,
                     connection_id,
                     &connection_key,
                     connection_client_id.map(str::to_string),
@@ -1327,6 +1370,8 @@ pub(super) async fn handle_ably_protocol_message(
                 filter: filter.clone(),
                 attach_position: inbound.channel_serial.clone(),
                 has_presence,
+                object_stream: None,
+                inband: None,
             };
             if authorization.revocable {
                 let target_channel =
@@ -1341,6 +1386,42 @@ pub(super) async fn handle_ably_protocol_message(
                     ));
                 }
             }
+            let inband = if attachment_state.params.contains_key("objects") {
+                if !inband_allowed(&attachment_state, capabilities) {
+                    send_channel_error(
+                        sender,
+                        channel.requested(),
+                        StatusCode::UNAUTHORIZED,
+                        40160,
+                        "Inband objects require subscribe and channel-metadata",
+                    );
+                    return Ok(AblyProtocolControl::Continue);
+                }
+                let Some(sub) = object_subscription(handler, &app.id, &channel, sender).await
+                else {
+                    return Ok(AblyProtocolControl::Continue);
+                };
+                Some(sub)
+            } else {
+                None
+            };
+            let objects = if granted_mode_flags & ABLY_MODE_OBJECT_SUBSCRIBE != 0 {
+                let Some(subscription) =
+                    object_subscription(handler, &app.id, &channel, sender).await
+                else {
+                    return Ok(AblyProtocolControl::Continue);
+                };
+                if subscription
+                    .0
+                    .as_array()
+                    .is_some_and(|state| !state.is_empty())
+                {
+                    attach_options.mode_flags |= FLAG_HAS_OBJECTS;
+                }
+                Some(subscription)
+            } else {
+                None
+            };
             attached_channels.insert(channel.requested().to_string(), attachment_state);
             let attach = handle_ably_attach(
                 handler,
@@ -1382,6 +1463,16 @@ pub(super) async fn handle_ably_protocol_message(
                     },
                 );
             } else {
+                if let Some(sub) = inband
+                    && let Some(attachment) = attached_channels.get_mut(channel.requested())
+                {
+                    start_inband(attachment, handler, &app.id, sender, sub);
+                }
+                if let Some(subscription) = objects
+                    && let Some(attachment) = attached_channels.get_mut(channel.requested())
+                {
+                    attachment.object_stream = Some(start_objects(sender, &channel, subscription));
+                }
                 for message in recovery_gate.messages {
                     if let Err(error) = sender.send_protocol(&message, OutboundPriority::Data) {
                         debug!(protocol = "ably", error = %error, "connection recovery replay unavailable");
@@ -1449,6 +1540,21 @@ pub(super) async fn handle_ably_protocol_message(
                 channel = %channel.requested(),
                 "channel detached"
             );
+        }
+        ACTION_OBJECT if object_payload_too_large(app, &inbound, sender.format(), frame_bytes) => {
+            send_publish_nack(sender, &inbound, 40009, "Object payload too large");
+        }
+        ACTION_OBJECT => {
+            handle_object_publish(
+                handler,
+                app,
+                connection_id,
+                authorization,
+                sender,
+                attached_channels,
+                inbound,
+            )
+            .await;
         }
         ACTION_MESSAGE => {
             if attached_channel_mode_denies(

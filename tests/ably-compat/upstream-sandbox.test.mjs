@@ -1,9 +1,29 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import { createAppDefinition, createJwt, renderConfig } from './upstream-sandbox.mjs';
+import { tmpdir } from 'node:os';
+import { createAppDefinition, createJwt, createSandbox, renderConfig } from './upstream-sandbox.mjs';
 
 const template = readFileSync(new URL('../../config/config.toml', import.meta.url), 'utf8');
+
+test('connectivity probes preserve the requested HTTP status and reject missing parameters', async (t) => {
+  const sandbox = createSandbox({ binary: process.execPath, configTemplate: template, logDirectory: tmpdir() });
+  const { port } = await sandbox.listen(0);
+  t.after(() => sandbox.close());
+  const base = `http://127.0.0.1:${port}`;
+  for (const [path, status] of [
+    ['/respondwith?status=200', 200],
+    ['/respondwith?status=500', 500],
+    ['/respondwith', 400],
+    ['/respondwith?status=200oops', 400],
+    ['/missing', 404],
+  ]) {
+    const response = await fetch(base + path);
+    assert.equal(response.status, status, path);
+    await response.text();
+  }
+  assert.equal(await (await fetch(base + '/is-the-internet-up.txt')).text(), 'yes');
+});
 
 test('renders all fixture keys onto one isolated app', () => {
   const definition = createAppDefinition({
@@ -15,6 +35,7 @@ test('renders all fixture keys onto one isolated app', () => {
   });
   const rendered = renderConfig(template, 7123, definition);
 
+  assert.match(rendered, /^host = "127\.0\.0\.1"$/m);
   assert.match(rendered, /^port = 7123$/m);
   assert.match(rendered, new RegExp(`id = "${definition.appId}"`));
   assert.match(rendered, /name = "chat"/);

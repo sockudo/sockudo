@@ -442,3 +442,43 @@ GitHub Actions are managed from the monorepo root:
 ## Status
 
 The package covers the core Sockudo feature set, including VCDIFF decoding, encrypted channel handling, and both supported delta algorithms, and is suitable for publishing as the official Python SDK.
+
+## LiveObjects
+
+Use a subscribed, unencrypted Protocol V2 channel on a server with native
+LiveObjects enabled. Direct writes require a private or presence channel,
+client messages enabled, and permission to publish objects. These examples
+initialize a fresh channel. Repeating the setup replaces existing objects.
+
+Use a synchronous callback to queue writes in a batch.
+Unsubscribing clears the snapshot and fails outstanding requests, including
+those waiting for the subscription to attach. After resubscribing, call
+`await channel.object.get()` on the returned channel to read the new snapshot.
+
+```python
+from sockudo_python import LiveMap, LiveCounter
+
+root = await channel.object.get()
+score = root.at("game.score")
+unsubscribe = score.subscribe(lambda path: print(path.value()))
+await root.set("game", LiveMap.create({"score": LiveCounter.create()}))
+
+
+def play(game):
+    game.get("score").increment()
+    game.set("active", True)
+
+
+await root.get("game").batch(play)
+print(root.compact())
+unsubscribe()
+```
+
+Use `channel.object.on("syncing", callback)` and `on("synced", callback)` to
+observe synchronization. `on("object.delete", callback)` passes the deleted
+object ID. Each registration returns a function that removes the listener.
+
+The SDK starts with a full snapshot and requests incremental updates.
+It ignores stale revisions and resynchronizes if a patch does not match
+the local revision. The server may also send a full replacement. Persistence
+depends on the configured object store. The in-memory store loses state on restart.

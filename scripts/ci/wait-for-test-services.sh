@@ -19,6 +19,7 @@ postgres_ready() {
   PGPASSWORD=postgres123 psql -h 127.0.0.1 -p 15432 -U postgres -d sockudo_test -c "SELECT 1"
 }
 dynamodb_ready() { curl -s http://localhost:18000 | grep -q 'MissingAuthenticationToken'; }
+surrealdb_ready() { docker exec "$(container_id surrealdb-test)" /surreal is-ready --endpoint ws://127.0.0.1:8000; }
 
 wait_for() {
   local label="$1" attempts="$2" check="$3"
@@ -45,10 +46,11 @@ wait_for "MySQL test" 60 mysql_ready
 wait_for "ScyllaDB test" 120 scylla_ready
 wait_for "PostgreSQL test" 60 postgres_ready
 wait_for "DynamoDB Local" 30 dynamodb_ready
+wait_for "SurrealDB test" 60 surrealdb_ready
 
 echo "=== Running Docker containers ==="
 docker ps
 echo "=== Port bindings ==="
-for name in redis-test redis-cluster nats-1 nats-2 mysql-test scylladb-test postgres-test dynamodb-test; do
+for name in redis-test redis-cluster nats-1 nats-2 mysql-test scylladb-test postgres-test dynamodb-test surrealdb-test; do
   docker port "$(container_id "$name")" || true
 done

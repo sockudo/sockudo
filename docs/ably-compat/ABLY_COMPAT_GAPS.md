@@ -1,22 +1,35 @@
 # Ably Compatibility Gaps
 
 This file is the structured list of intentional exceptions and remaining release work for
-Sockudo's opt-in `ably-compat` facade. The selected scope is the pinned Ably REST/WebSocket
-manifest, excluding Live Objects and non-WebSocket realtime transports.
+Sockudo's opt-in `ably-compat` facade. The pinned reports predate the LiveObjects implementation.
+Track current source compatibility separately from released artifacts.
 
 ## Intentional Exceptions
 
 | Exception | Classification | Structured definition |
 | --- | --- | --- |
 | Full Ably platform API parity | Not claimed | `scope/advertised-surface.md` limits the public claim to the selected REST/WebSocket surface. |
-| LiveObjects/object modes | Out of scope | `test/rest/liveobjects.test.js` and `test/realtime/liveobjects.test.js` are excluded in both manifests. |
-| Multiple and non-WebSocket realtime transports | Out of scope | `test/realtime/transports.test.js` is excluded; all active realtime cases are forced to `web_socket`. |
+| LiveObjects/object modes | Preview | Dedicated upstream JavaScript and TypeScript lanes run independently of the historical pinned reports. |
+| Non-WebSocket realtime transports | Unsupported | The unfiltered Node job exposes transport mismatches. |
 | Behavior outside the selected manifests | Not claimed | A new or renamed upstream file makes the runner fail classification rather than silently reducing coverage. |
 
-There are no per-test exclusions in the pinned Node or browser manifests. In latest-upstream CI,
-only three exact SDK/harness assertions are filtered: the Comet transport inventory and two SDK
-default TLS/port checks replaced by loopback sandbox routing. The official ably-go and AI Transport
-suites have no test-body or assertion exclusions.
+The Node job runs the SDK's default transports and retains every result. The
+[compatibility harness](../../tests/ably-compat/README.md) reports known unsupported
+Comet failures separately only when the local Comet endpoint returned HTTP 404.
+Unexpected failures and incomplete runs block the job.
+
+## Latest LiveObjects source check
+
+Against `ably-js` revision `c34423b69dd768010f5a9238112902c7fb246f5b`, the complete
+WebSocket run passed 1,098 cases with 29 upstream pending and zero failures. The
+focused JavaScript suite passed 448 cases with two upstream pending, the object UTS
+passed 361, and the local inband test passed. The complete default-transport run
+was stopped locally after repeated Comet timeouts. CI runs it separately.
+
+The loopback fixture now preserves the SDK's transport list and TLS defaults in
+initialization tests. It redirects fallback requests at dispatch and delays the
+WebSocket handshake for the slow-connection tests. The four previously failing
+assertions ran successfully without changing their expected values.
 
 ## Remaining Release Work
 

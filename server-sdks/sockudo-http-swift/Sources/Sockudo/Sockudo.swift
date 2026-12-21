@@ -201,6 +201,11 @@ public class Sockudo {
     }
   }
 
+  /// Bind signed LiveObjects requests to a channel.
+  public func object(for channel: Channel) -> HttpObject {
+    HttpObject(client: apiClient, options: options, channel: channel)
+  }
+
   public func history(
     for channel: Channel,
     options fetchOptions: ChannelHistoryFetchOptions = .init(),

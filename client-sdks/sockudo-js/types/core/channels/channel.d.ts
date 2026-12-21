@@ -1,3 +1,4 @@
+import { RealtimeObject } from "./live_objects.js";
 import { default as EventsDispatcher } from '../events/dispatcher';
 import Sockudo from '../sockudo';
 import { SockudoEvent } from '../connection/protocol/message-types';
@@ -63,6 +64,7 @@ export interface AnnotationEventsResponse {
     next(): Promise<AnnotationEventsResponse>;
 }
 export default class Channel extends EventsDispatcher {
+    readonly object: RealtimeObject;
     name: string;
     sockudo: Sockudo;
     subscribed: boolean;

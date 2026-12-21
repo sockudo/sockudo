@@ -403,6 +403,8 @@ class SockudoClient internal constructor(
         if (activeChannels[channelName] === channel) {
             activeChannels.remove(channelName)
         }
+        // A cancelled wire subscription can outlive its local object requests.
+        channel.disconnectLiveObjects()
         when (channel.subscriptionState) {
             SubscriptionState.Unsubscribed -> Unit
             is SubscriptionState.Authorizing -> channel.cancelAuthorizingSubscription()

@@ -2,6 +2,12 @@ use super::*;
 
 #[async_trait::async_trait]
 impl HistoryStore for ScyllaHistoryStore {
+    fn live_object_store(
+        self: std::sync::Arc<Self>,
+    ) -> Option<std::sync::Arc<dyn sockudo_core::live_object_store::LiveObjectStore>> {
+        Some(self)
+    }
+
     async fn reserve_publish_position(
         &self,
         app_id: &str,

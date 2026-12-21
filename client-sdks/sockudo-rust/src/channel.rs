@@ -245,6 +245,7 @@ pub(crate) struct ChannelInner {
     pub shared: Weak<Shared>,
     pub dispatcher: Dispatcher,
     pub state: Mutex<ChannelState>,
+    pub objects: std::sync::OnceLock<crate::live_objects::State>,
 }
 
 impl fmt::Debug for ChannelInner {
@@ -445,6 +446,7 @@ impl ChannelInner {
             kind: ChannelKind::from_name(name),
             shared: Arc::downgrade(shared),
             dispatcher: Dispatcher::default(),
+            objects: Default::default(),
             state: Mutex::new(ChannelState {
                 sub: SubState::Unsubscribed,
                 options: SubscribeOptions::default(),
@@ -630,6 +632,15 @@ impl ChannelInner {
             }
             return;
         }
+        if matches!(
+            name,
+            "sockudo:object_sync" | "sockudo:object" | "sockudo:object_ack"
+        ) && let Some(objects) = self.objects.get()
+            && self.state.lock().sub == SubState::Subscribed
+            && objects.receive(event.value())
+        {
+            self.request_object_sync(shared, out);
+        }
         if let Some(platform) = strip_platform(name) {
             if platform == "subscription_error" {
                 let mut state = self.state.lock();
@@ -666,12 +677,16 @@ impl ChannelInner {
                     ..
                 }
             );
-            state.sub = SubState::Subscribed;
-            state.attach_serial = payload
-                .get("attach_serial")
-                .and_then(crate::event::value_to_u64);
-            if self.kind == ChannelKind::Presence {
-                state.members.apply_subscription(&payload);
+            if cancelled {
+                state.sub = SubState::Unsubscribed;
+            } else {
+                state.sub = SubState::Subscribed;
+                state.attach_serial = payload
+                    .get("attach_serial")
+                    .and_then(crate::event::value_to_u64);
+                if self.kind == ChannelKind::Presence {
+                    state.members.apply_subscription(&payload);
+                }
             }
             cancelled
         };
@@ -683,7 +698,27 @@ impl ChannelInner {
             }
             return;
         }
+        if shared.config.protocol.is_v2()
+            && self.kind != ChannelKind::PrivateEncrypted
+            && self
+                .objects
+                .get()
+                .is_some_and(crate::live_objects::State::resume_sync)
+        {
+            self.request_object_sync(shared, out);
+        }
         self.emit_renamed(event, shared.prefix.event("subscription_succeeded"));
+    }
+
+    fn request_object_sync(&self, shared: &Shared, out: &mut Vec<Message>) {
+        match shared.encode(
+            "sockudo:object_sync",
+            Some(&self.name),
+            br#"{"requestId":"resync","delta":true}"#,
+        ) {
+            Ok(message) => out.push(message),
+            Err(error) => shared.report_error(error),
+        }
     }
 
     fn handle_encrypted(&self, shared: &Arc<Shared>, event: &Arc<Event>) {
@@ -978,6 +1013,9 @@ pub(crate) fn prepare_resubscribe(
 pub(crate) fn disconnect_all(shared: &Shared) {
     let mut forget = Vec::new();
     for channel in shared.channels.read().values() {
+        if let Some(objects) = channel.objects.get() {
+            objects.reset();
+        }
         let mut state = channel.state.lock();
         if matches!(
             state.sub,
@@ -1047,6 +1085,9 @@ pub(crate) fn unsubscribe(shared: &Arc<Shared>, name: &str) {
                 });
             }
         }
+    }
+    if let Some(objects) = channel.objects.get() {
+        objects.reset();
     }
     shared.positions.lock().remove(name);
     if let Some(delta) = shared.delta.as_ref() {

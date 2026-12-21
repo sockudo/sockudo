@@ -461,6 +461,7 @@ fn authenticated_identity_rejects_mutation_actor_spoofing() {
         action: Some(MESSAGE_UPDATE),
         serial: Some("message-serial".to_string()),
         version: Some(AblyMessageVersion {
+            sequence: None,
             serial: "version-serial".to_string(),
             timestamp: None,
             client_id: Some("impostor".to_string()),
@@ -1445,6 +1446,8 @@ fn attached_channel_modes_deny_only_explicitly_missing_operations() {
             filter: None,
             attach_position: None,
             has_presence: false,
+            object_stream: None,
+            inband: None,
         },
     )]);
 
@@ -2391,6 +2394,46 @@ async fn attach_gate_delivers_only_messages_after_captured_high_water() {
     );
 }
 
+#[test]
+fn resuming_restores_the_inband_mode_for_each_channel() {
+    let hub = AblyCompatHub::default();
+    let (sender, _receiver) = AblyOutbound::channel(
+        AblyFormat::Json,
+        OutboundLimits::default(),
+        Arc::clone(&hub.metrics),
+    );
+    for mode in ["objects", "notification", "unknown"] {
+        let channel = AblyChannelName::parse(mode.to_owned()).unwrap();
+        let options = AblyAttachOptions::from_wire(
+            None,
+            Some(HashMap::from([("objects".to_owned(), mode.to_owned())])),
+        );
+        hub.attach_clean(
+            "app",
+            &channel,
+            AblyAttachment {
+                connection_id: "connection",
+                session_id: "old",
+                sender: Arc::clone(&sender),
+                filter: None,
+                params: options.params,
+                mode_flags: options.mode_flags,
+                echo: true,
+                presence: Vec::new(),
+            },
+            None,
+            Vec::new(),
+            false,
+        );
+    }
+
+    let resumed = hub.resume_live_subscribers("app", "connection", "new", &sender);
+    for mode in ["objects", "notification"] {
+        assert_eq!(resumed[mode].params["objects"], mode);
+    }
+    assert!(resumed["unknown"].params.is_empty());
+}
+
 #[tokio::test]
 async fn resumed_subscriber_replays_the_bounded_delivery_window_in_order() {
     let hub = AblyCompatHub::default();
@@ -3063,6 +3106,88 @@ fn append_base_tracking_is_bounded_and_forgets_filtered_mutations() {
     assert!(known.contains("1"));
     known.forget(&message("1".to_string(), "match"));
     assert!(!known.contains("1"));
+}
+
+#[tokio::test]
+async fn filtered_patches_match_the_updated_data_and_reestablish_a_skipped_base() {
+    for format in [AblyFormat::Json, AblyFormat::MsgPack] {
+        let hub = AblyCompatHub::default();
+        let expression = general_purpose::STANDARD.encode(r#"data.status == `"open"`"#);
+        let channel = AblyChannelName::parse(format!("[filter={expression}]tickets")).unwrap();
+        let (sender, mut receiver) =
+            AblyOutbound::channel(format, OutboundLimits::default(), Arc::clone(&hub.metrics));
+        hub.attach_clean(
+            "app",
+            &channel,
+            AblyAttachment {
+                connection_id: "reader",
+                session_id: "reader",
+                sender,
+                filter: AblyMessageFilter::from_channel(&channel)
+                    .unwrap()
+                    .map(Arc::new),
+                params: HashMap::new(),
+                mode_flags: ABLY_DEFAULT_MODE_FLAGS,
+                echo: true,
+                presence: Vec::new(),
+            },
+            None,
+            Vec::new(),
+            false,
+        );
+        receiver.recv().await.expect("ATTACHED");
+        let frame = |action, status: &str| AblyProtocolMessage {
+            channel: Some(channel.base().into()),
+            messages: Some(vec![AblyMessage {
+                serial: Some("ticket-1".into()),
+                action: Some(action),
+                data: (action != MESSAGE_PATCH).then(|| json!({"status":status})),
+                patches: (action == MESSAGE_PATCH).then(|| {
+                    serde_json::from_value(serde_json::json!({
+                        "data":[{"op":"set","path":"/status","data":status}]
+                    }))
+                    .unwrap()
+                }),
+                ..Default::default()
+            }]),
+            ..empty_protocol_message(ACTION_MESSAGE)
+        };
+        let mut next = || {
+            receiver.try_recv().map(|delivery| {
+                let frame = decode_protocol_bytes(delivery.bytes.as_ref(), format).unwrap();
+                assert_eq!(frame.channel.as_deref(), Some(channel.requested()));
+                frame.messages.unwrap().remove(0)
+            })
+        };
+        hub.broadcast(
+            "app",
+            channel.base(),
+            frame(MESSAGE_CREATE, "open"),
+            None,
+            None,
+        );
+        assert_eq!(next().unwrap().action, Some(MESSAGE_CREATE));
+        let patch = |status| {
+            hub.broadcast_with_append_projection(
+                "app",
+                channel.base(),
+                frame(MESSAGE_PATCH, status),
+                Some(frame(MESSAGE_UPDATE, status)),
+                None,
+                None,
+            )
+        };
+        patch("open");
+        assert!(next().expect("patch still matches").patches.is_some());
+        patch("closed");
+        assert!(next().is_none());
+        patch("open");
+        let update = next().expect("full update on re-entry");
+        assert_eq!(update.action, Some(MESSAGE_UPDATE));
+        assert_eq!(update.data, Some(json!({"status":"open"})));
+        patch("open");
+        assert!(next().unwrap().patches.is_some());
+    }
 }
 
 #[tokio::test]
@@ -5572,4 +5697,54 @@ fn msgpack_binary_payload_is_projected_to_base64_without_rejection() {
     let message = decoded.messages.unwrap().pop().unwrap();
     assert_eq!(message.encoding.as_deref(), Some("base64"));
     assert_eq!(message.data.unwrap().as_str(), Some("3q2+7w=="));
+}
+
+#[test]
+fn message_grants_do_not_expose_live_objects() {
+    let caps =
+        ably_capability_value_to_sockudo(&serde_json::json!({"*": ["subscribe", "publish"]}))
+            .unwrap();
+    let channel = AblyChannelName::parse("game".to_owned()).unwrap();
+    let modes = ABLY_MODE_OBJECT_SUBSCRIBE | ABLY_MODE_OBJECT_PUBLISH;
+    assert_eq!(
+        intersect_ably_channel_modes(Some(&caps), &channel, modes),
+        0
+    );
+}
+
+#[test]
+fn patch_wire_actions_and_sequence_repair_round_trip() {
+    for (format, action) in [
+        (AblyFormat::Json, serde_json::json!("message.patch")),
+        (AblyFormat::MsgPack, serde_json::json!(6)),
+    ] {
+        let input = serde_json::json!({
+            "serial":"m:1","action":action,"version":{"sequence":2},
+            "patches":{"data":[{"op":"append","path":"/delta","data":" there"}]}
+        });
+        let bytes = match format {
+            AblyFormat::Json => serde_json::to_vec(&input).unwrap(),
+            AblyFormat::MsgPack => rmp_serde::to_vec_named(&input).unwrap(),
+        };
+        let mut message = decode_ably_publish_payload(&bytes, format)
+            .unwrap()
+            .pop()
+            .unwrap();
+        validate_ably_publish_message(&message, false, AiHeaderLimits::default()).unwrap();
+        assert_eq!(message.action, Some(MESSAGE_PATCH));
+        assert_eq!(message.version.as_ref().unwrap().sequence, Some(2));
+        assert_eq!(
+            serde_json::to_value(&message.patches).unwrap(),
+            input["patches"]
+        );
+        message.data = Some(json!("replacement"));
+        assert!(validate_ably_publish_message(&message, false, AiHeaderLimits::default()).is_err());
+        message.data = None;
+        message.version.as_mut().unwrap().sequence = Some(0);
+        assert!(validate_ably_publish_message(&message, false, AiHeaderLimits::default()).is_err());
+    }
+    let error = ably_error_info_from_app_error(AppError::SequenceGap(42));
+    assert_eq!(error.code, 40901);
+    assert_eq!(error.status_code, 409);
+    assert_eq!(error.detail.unwrap(), json!({"sequence":"42"}));
 }

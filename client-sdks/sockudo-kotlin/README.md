@@ -431,3 +431,37 @@ GitHub Actions are managed from the monorepo root:
 ## Status
 
 The client currently covers the core Sockudo feature set used by the official JS and Swift clients, including encrypted channels and both supported delta algorithms.
+
+## LiveObjects
+
+Use a subscribed, unencrypted Protocol V2 channel on a server with native
+LiveObjects enabled. Direct writes require a private or presence channel,
+client messages enabled, and permission to publish objects. These examples
+initialize a fresh channel. Repeating the setup replaces existing objects.
+
+The `liveObject` property also has the escaped Kotlin alias `` `object` ``.
+
+```kotlin
+val root = channel.liveObject.get()
+val score = root.get("score")
+val unsubscribe = score.subscribe { println(it.value()) }
+root.batch {
+    set("score", LiveCounter())
+    set("active", true)
+}
+score.increment()
+unsubscribe()
+```
+
+Collect `channel.liveObject.state` to observe synchronization. Register
+`channel.liveObject.onDeleted { id -> ... }` to receive deleted object IDs.
+Call the returned function to stop listening.
+
+Unsubscribing clears the local snapshot and cancels outstanding object
+requests, including those waiting for the channel to attach. After
+resubscribing, obtain the root from the newly subscribed channel.
+
+The SDK starts with a full snapshot and requests incremental updates.
+It ignores stale revisions and resynchronizes if a patch does not match
+the local revision. The server may also send a full replacement. Persistence
+depends on the configured object store. The in-memory store loses state on restart.

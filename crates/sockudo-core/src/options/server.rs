@@ -45,6 +45,27 @@ impl std::str::FromStr for ServerRole {
     }
 }
 
+/// LiveObjects limits are independent of message history and rewind.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LiveObjectsConfig {
+    pub retention_seconds: u64,
+    pub orphan_grace_seconds: u64,
+    pub max_objects_per_channel: usize,
+    pub max_bytes_per_channel: usize,
+}
+
+impl Default for LiveObjectsConfig {
+    fn default() -> Self {
+        Self {
+            retention_seconds: 90 * 86_400,
+            orphan_grace_seconds: 86_400,
+            max_objects_per_channel: 0,
+            max_bytes_per_channel: 6_500_000,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ServerOptions {
@@ -92,6 +113,7 @@ pub struct ServerOptions {
     pub tag_filtering: TagFilteringConfig,
     pub websocket: WebSocketConfig,
     pub connection_recovery: ConnectionRecoveryConfig,
+    pub live_objects: LiveObjectsConfig,
     pub history: HistoryConfig,
     pub presence_history: PresenceHistoryConfig,
     pub idempotency: IdempotencyConfig,
@@ -154,6 +176,7 @@ impl Default for ServerOptions {
             delta_compression: DeltaCompressionOptionsConfig::default(),
             websocket: WebSocketConfig::default(),
             connection_recovery: ConnectionRecoveryConfig::default(),
+            live_objects: LiveObjectsConfig::default(),
             history: HistoryConfig::default(),
             presence_history: PresenceHistoryConfig::default(),
             idempotency: IdempotencyConfig::default(),
@@ -187,6 +210,20 @@ impl ServerOptions {
     }
 
     pub fn validate(&self) -> Result<(), String> {
+        let limits = self.live_objects;
+        if !(86_400..=90 * 86_400).contains(&limits.retention_seconds) {
+            return Err("live_objects.retention_seconds must be between 86400 and 7776000".into());
+        }
+        if !(1..=limits.retention_seconds).contains(&limits.orphan_grace_seconds) {
+            return Err(
+                "live_objects.orphan_grace_seconds must be positive and within retention".into(),
+            );
+        }
+        if !(128..=64 * 1024 * 1024).contains(&limits.max_bytes_per_channel) {
+            return Err(
+                "live_objects.max_bytes_per_channel must be between 128 and 67108864".into(),
+            );
+        }
         self.validate_redis_health_check()?;
         self.ably_compat.validate()?;
         self.http_api
@@ -984,5 +1021,41 @@ mod tests {
     fn default_role_accepts_local_adapter() {
         let options = ServerOptions::default();
         options.validate().unwrap();
+    }
+}
+
+#[cfg(test)]
+mod object_limits {
+    use super::*;
+
+    #[test]
+    fn rejects_invalid_lifetimes_and_storage_limits() {
+        let mut options = ServerOptions::default();
+        for seconds in [0, 86_399, 7_776_001] {
+            options.live_objects.retention_seconds = seconds;
+            assert!(
+                options
+                    .validate()
+                    .unwrap_err()
+                    .contains("retention_seconds")
+            );
+        }
+        options.live_objects.retention_seconds = 86_400;
+        options.validate().unwrap();
+        options.live_objects.orphan_grace_seconds = 86_401;
+        assert!(
+            options
+                .validate()
+                .unwrap_err()
+                .contains("orphan_grace_seconds")
+        );
+        options.live_objects.orphan_grace_seconds = 1;
+        options.live_objects.max_bytes_per_channel = 127;
+        assert!(
+            options
+                .validate()
+                .unwrap_err()
+                .contains("max_bytes_per_channel")
+        );
     }
 }

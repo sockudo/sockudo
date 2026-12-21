@@ -93,6 +93,10 @@ pub(super) async fn handle_ably_publish(
 
         match result {
             Ok(serial) => serials.push(serial),
+            Err(error @ AppError::SequenceGap(_)) => {
+                send_publish_nack_info(sender, &inbound, ably_error_info_from_app_error(error));
+                return Ok(());
+            }
             Err(error) => {
                 send_publish_nack(
                     sender,
@@ -249,7 +253,7 @@ pub(super) async fn publish_ably_message(
             )
             .await
         }
-        MESSAGE_UPDATE => {
+        MESSAGE_UPDATE | MESSAGE_PATCH => {
             publish_ably_update(
                 handler,
                 app,
@@ -404,6 +408,29 @@ pub(super) async fn publish_ably_create(
     Ok(publish_result.receipt.acknowledgement_id)
 }
 
+fn mutation_path(
+    app: &App,
+    channel: &str,
+    message: &AblyMessage,
+) -> Result<VersionMutationPath, AppError> {
+    let version = message.version.as_ref();
+    let version_serial = version
+        .filter(|v| !v.serial.is_empty() && message.serial.as_deref() != Some(v.serial.as_str()))
+        .map(|v| VersionSerial::new(v.serial.clone()))
+        .transpose()?;
+    Ok(VersionMutationPath {
+        app_id: app.id.clone(),
+        channel_name: channel.to_string(),
+        message_serial: message
+            .serial
+            .clone()
+            .ok_or_else(|| AppError::InvalidInput("mutation requires message.serial".into()))?,
+        sequence: version.and_then(|v| v.sequence),
+        timestamp_ms: version.and_then(|v| v.timestamp),
+        version_serial,
+    })
+}
+
 pub(super) async fn publish_ably_append(
     handler: &Arc<ConnectionHandler>,
     app: &App,
@@ -412,21 +439,7 @@ pub(super) async fn publish_ably_append(
     actor: MutableMessageActor,
     message: AblyMessage,
 ) -> Result<String, AppError> {
-    let version_serial = message
-        .version
-        .as_ref()
-        .filter(|version| {
-            !version.serial.is_empty() && message.serial.as_deref() != Some(version.serial.as_str())
-        })
-        .map(|version| VersionSerial::new(version.serial.clone()))
-        .transpose()?;
-    let version_timestamp_ms = message
-        .version
-        .as_ref()
-        .and_then(|version| version.timestamp);
-    let serial = message.serial.clone().ok_or_else(|| {
-        AppError::InvalidInput("appendMessage requires message.serial".to_string())
-    })?;
+    let path = mutation_path(app, channel, &message)?;
     let data = match message.data.as_ref() {
         Some(value) => value.as_str().ok_or_else(|| {
             AppError::InvalidInput("appendMessage data must be a string".to_string())
@@ -453,20 +466,8 @@ pub(super) async fn publish_ably_append(
             .and_then(|version| version.metadata.clone()),
         op_id: message.id,
     };
-    let payload = apply_append_message(
-        VersionMutationPath {
-            app_id: app.id.clone(),
-            channel_name: channel.to_string(),
-            message_serial: serial,
-        },
-        app.clone(),
-        Arc::clone(handler),
-        actor,
-        request,
-        version_serial,
-        version_timestamp_ms,
-    )
-    .await?;
+    let payload =
+        apply_append_message(path, app.clone(), Arc::clone(handler), actor, request).await?;
     Ok(payload.version_serial.unwrap_or(payload.message_serial))
 }
 
@@ -478,21 +479,7 @@ pub(super) async fn publish_ably_update(
     actor: MutableMessageActor,
     message: AblyMessage,
 ) -> Result<String, AppError> {
-    let version_serial = message
-        .version
-        .as_ref()
-        .filter(|version| {
-            !version.serial.is_empty() && message.serial.as_deref() != Some(version.serial.as_str())
-        })
-        .map(|version| VersionSerial::new(version.serial.clone()))
-        .transpose()?;
-    let version_timestamp_ms = message
-        .version
-        .as_ref()
-        .and_then(|version| version.timestamp);
-    let serial = message.serial.clone().ok_or_else(|| {
-        AppError::InvalidInput("updateMessage requires message.serial".to_string())
-    })?;
+    let path = mutation_path(app, channel, &message)?;
     let request = UpdateMessageRequest {
         name: message.name,
         data: message
@@ -517,17 +504,12 @@ pub(super) async fn publish_ably_update(
         op_id: message.id,
     };
     let payload = apply_update_message(
-        VersionMutationPath {
-            app_id: app.id.clone(),
-            channel_name: channel.to_string(),
-            message_serial: serial,
-        },
+        path,
         app.clone(),
         Arc::clone(handler),
         actor,
         request,
-        version_serial,
-        version_timestamp_ms,
+        message.patches,
     )
     .await?;
     Ok(payload.version_serial.unwrap_or(payload.message_serial))
@@ -541,21 +523,7 @@ pub(super) async fn publish_ably_delete(
     actor: MutableMessageActor,
     message: AblyMessage,
 ) -> Result<String, AppError> {
-    let version_serial = message
-        .version
-        .as_ref()
-        .filter(|version| {
-            !version.serial.is_empty() && message.serial.as_deref() != Some(version.serial.as_str())
-        })
-        .map(|version| VersionSerial::new(version.serial.clone()))
-        .transpose()?;
-    let version_timestamp_ms = message
-        .version
-        .as_ref()
-        .and_then(|version| version.timestamp);
-    let serial = message.serial.clone().ok_or_else(|| {
-        AppError::InvalidInput("deleteMessage requires message.serial".to_string())
-    })?;
+    let path = mutation_path(app, channel, &message)?;
     let request = sockudo_protocol::versioned_messages::DeleteMessageRequest {
         data: message
             .data
@@ -578,20 +546,8 @@ pub(super) async fn publish_ably_delete(
             .and_then(|version| version.metadata.clone()),
         op_id: message.id,
     };
-    let payload = apply_delete_message(
-        VersionMutationPath {
-            app_id: app.id.clone(),
-            channel_name: channel.to_string(),
-            message_serial: serial,
-        },
-        app.clone(),
-        Arc::clone(handler),
-        actor,
-        request,
-        version_serial,
-        version_timestamp_ms,
-    )
-    .await?;
+    let payload =
+        apply_delete_message(path, app.clone(), Arc::clone(handler), actor, request).await?;
     Ok(payload.version_serial.unwrap_or(payload.message_serial))
 }
 

@@ -664,6 +664,13 @@ impl LocalAdapter {
     }
 
     pub(super) fn v1_compatible_message(message: &PusherMessage) -> Option<PusherMessage> {
+        use sockudo_protocol::constants::{EVENT_OBJECT, EVENT_OBJECT_ACK, EVENT_OBJECT_SYNC};
+        if matches!(
+            message.event.as_deref(),
+            Some(EVENT_OBJECT | EVENT_OBJECT_ACK | EVENT_OBJECT_SYNC)
+        ) {
+            return None;
+        }
         let runtime_action = extract_runtime_action(message);
         match runtime_action {
             Some(MessageAction::Create) | None => {}

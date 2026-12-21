@@ -416,6 +416,11 @@ kbd {
     display: none;
   }
 }
+@media (max-width: 360px) {
+  .home-page .header-actions .stars .count {
+    display: none;
+  }
+}
 .theme-toggle .sun {
   display: none;
 }

@@ -72,6 +72,7 @@ mod event;
 pub mod filter;
 #[cfg(feature = "http")]
 mod http;
+pub mod live_objects;
 mod options;
 mod presence;
 pub mod protocol;

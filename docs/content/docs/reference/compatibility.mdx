@@ -1,12 +1,13 @@
 ---
 title: Compatibility
-description: Understand which Sockudo features are Pusher-compatible and which require Protocol V2 or Sockudo-native SDKs.
+description: Check supported Pusher Channels and Ably interfaces, transport limits and native Protocol V2 features.
 icon: BadgeCheck
 ---
 
-Sockudo's compatibility rule is simple: Protocol V1 preserves Pusher behavior; Protocol V2 adds
-Sockudo-native behavior. Use this page to check whether a feature works with an existing Pusher
-client, what it requires otherwise, and how compatibility is guarded across releases.
+Sockudo is a drop-in replacement for supported Pusher Channels and Ably clients.
+Protocol V1 preserves Pusher behavior. The optional Ably interface supports REST and WebSocket.
+**Ably realtime requires WebSocket.** Comet, SSE and HTTP polling or streaming fallbacks are unavailable.
+See the [migration guide](/docs/getting-started/migration) for endpoint and credential changes.
 
 <Callout type="note" title="Community compatibility layers">
 Sockudo's third-party compatibility layers are community-built and community-maintained. They are
@@ -79,24 +80,22 @@ enabled by `ably-compat`) and runtime `[ai_transport].enabled`. The server relea
 | Protocol V1 / pusher-js canary | Must remain byte-identical with AI Transport disabled |
 | Protocol V2 non-AI clients | Existing recovery, rewind, history, mutable messages, annotations, and push remain additive |
 | `@sockudo/ai-transport` | Requires server AI Transport feature, runtime profile, and `@sockudo/client` |
-| `@ably/ai-transport` | Optional `ably-compat` feature exposing the tested Ably REST and WebSocket surface, excluding Live Objects; see [Ably REST, WebSocket, and AI Transport compatibility](/docs/server/ably-ai-transport-compatibility) |
+| `@ably/ai-transport` | Optional `ably-compat` feature exposing the tested Ably REST and WebSocket surface. See [Ably REST, WebSocket, and AI Transport compatibility](/docs/server/ably-ai-transport-compatibility) |
 | Existing client SDKs | Full product parity depends on Protocol V2 feature enablement in each SDK |
 | Server HTTP SDKs | Existing Pusher-compatible publish APIs continue to work; AI helpers are additive |
 
 <Callout type="warn" title="Scope of Ably compatibility">
-Sockudo does not claim full Ably platform compatibility. The evidence-backed wording is **Ably REST
-and WebSocket compatibility, excluding Live Objects**. Realtime is WebSocket-only; Ably fallback
-transports are not supported.
+The Ably interface supports REST and WebSocket clients, including [LiveObjects](/docs/server/live-objects).
+Realtime fallback transports remain unsupported. Verify the SDK and transport you plan to deploy.
 </Callout>
 
 The opt-in `ably-compat` surface is validated
 in two layers. Pull requests fetch the current `main` heads of `ably-js`, `ably-go`, and
 `ably-ai-transport-js`, record their resolved commit IDs, and run the Node REST/WebSocket, official
 Go unit and JSON/MsgPack integration, and complete AI Transport suites against the pull request.
-Realtime is forced to WebSocket; Live Objects and multiple/non-WebSocket transport coverage are
-excluded. Three named ably-js SDK/harness-only assertions are also excluded: the Comet inventory
-and two default TLS/port checks overridden by local routing. The Go and AI Transport suites have no
-test exclusions. Pull requests also install the newest published `ably`, `@ably/pubsub-device`,
+The Node job uses upstream test discovery and transport defaults. Separate jobs cover
+LiveObjects over WebSocket and the TypeScript object specification tests.
+Pull requests also install the newest published `ably`, `@ably/pubsub-device`,
 `@ably/pubsub-server`, and `@ably/ai-transport` packages and run the local smoke harness against
 them, so a release that has not reached an upstream `main` test yet is still covered.
 

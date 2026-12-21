@@ -77,6 +77,8 @@ export interface SockudoRawMessage {
 
 /** Structural subset required from a Sockudo channel object. */
 export interface SockudoChannelPeer {
+  /** Native LiveObjects API when supplied by the realtime client. */
+  readonly object?: ChannelLike["object"];
   /** Channel name. */
   name: string;
   /** Attach serial captured by Sockudo on subscribe. */
@@ -224,6 +226,9 @@ export function adaptSockudoChannel(
     },
     get attachSerial(): Serial | undefined {
       return channel.attachSerial;
+    },
+    get object(): ChannelLike["object"] {
+      return channel.object;
     },
     presence: adaptPresence(channel),
     publish(message: PublishMessage): Promise<MessageAck> {

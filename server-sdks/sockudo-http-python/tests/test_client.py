@@ -834,3 +834,46 @@ async def test_async_force_reconnect_user_posts_to_correct_path():
     assert seen["method"] == "POST"
     assert seen["path"] == "/apps/app-id/users/user-123/force_reconnect"
     await sockudo.close()
+
+
+def test_live_objects():
+    def handler(req):
+        assert req.url.path == "/apps/app-id/channels/room/object"
+        assert req.url.params["auth_signature"]
+        if req.method == "POST":
+            assert json.loads(req.content)[0]["mapSet"]["value"] == {"bytes": "AQI="}
+            return httpx.Response(200, json={"messageId": "m"})
+        assert req.url.params["compact"] == "false"
+        return httpx.Response(200, json={"bytes": "AQI="})
+
+    obj = make_client(handler).object("room")
+    assert (
+        obj.publish(
+            {
+                "objectId": "root",
+                "mapSet": {"key": "item", "value": {"bytes": bytes([1, 2])}},
+            }
+        )["messageId"]
+        == "m"
+    )
+    assert obj.get(path="item", compact=False) == {"bytes": bytes([1, 2])}
+    assert (
+        obj.generate_object_id({"mapCreate": {}})["initialValue"] == '{"semantics":0}'
+    )
+
+
+async def test_live_objects_async():
+    calls = []
+
+    def handler(req):
+        calls.append(req.method)
+        if req.method == "GET":
+            return httpx.Response(200, json=123)
+        return httpx.Response(503)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        obj = AsyncSockudo("app-id", "key", "secret", client=client).object("room")
+        assert await obj.get(path="count") == 123
+        with pytest.raises(SockudoError):
+            await obj.publish([{"path": "count", "counterInc": {"number": 1}}])
+    assert calls == ["GET", "POST"]

@@ -5,6 +5,7 @@ use sockudo_core::history::{
     HistoryReadRequest, HistoryResetResult, HistoryRetentionStats, HistoryRuntimeStatus,
     HistoryStore, HistoryStreamInspection, HistoryStreamRuntimeState, HistoryWriteReservation,
 };
+use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use sqlx::Row;
@@ -18,6 +19,12 @@ use super::stream_state::{
 
 #[async_trait::async_trait]
 impl HistoryStore for PostgresHistoryStore {
+    fn live_object_store(
+        self: Arc<Self>,
+    ) -> Option<Arc<dyn sockudo_core::live_object_store::LiveObjectStore>> {
+        Some(self)
+    }
+
     async fn reserve_publish_position(
         &self,
         app_id: &str,
@@ -519,6 +526,7 @@ impl HistoryStore for PostgresHistoryStore {
         if batch_size == 0 {
             return Ok((0, false));
         }
+        self.purge_expired_objects(batch_size).await?;
         let sql = format!(
             r#"
             DELETE FROM {table} WHERE ctid IN (

@@ -21,7 +21,7 @@ ably-compat = [
   "sockudo-ably-compat/push",
 ]
 local = []
-v2 = ["delta", "tag-filtering", "recovery"]
+v2 = ["delta", "tag-filtering", "recovery", "sockudo-adapter/v2", "dep:sockudo-live-objects"]
 delta = ["sockudo-adapter/delta", "sockudo-delta"]
 tag-filtering = ["sockudo-adapter/tag-filtering", "sockudo-filter"]
 recovery = ["sockudo-adapter/recovery"]
@@ -118,6 +118,7 @@ path = "src/main.rs"
 
 [dependencies]
 sockudo-core = { workspace = true }
+sockudo-live-objects = { workspace = true, optional = true }
 sockudo-protocol = { workspace = true }
 sockudo-filter = { workspace = true, optional = true }
 sockudo-app = { workspace = true }

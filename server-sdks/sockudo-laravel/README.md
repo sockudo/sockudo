@@ -211,3 +211,17 @@ vendor/bin/phpunit
 
 Development happens in the Sockudo monorepo under
 `server-sdks/sockudo-laravel`. Report issues in the main Sockudo repository.
+
+## LiveObjects
+
+With the matching [HTTP SDK](../sockudo-http-php/README.md#liveobjects) from
+this checkout, the facade delegates to the configured connection.
+
+```php
+$object = Sockudo::object('room');
+$object->publish(['path' => 'votes', 'counterCreate' => ['count' => 0]]);
+$votes = $object->get(['path' => 'votes']);
+```
+
+Use a Composer path repository for the local HTTP SDK until a version that includes
+LiveObjects is available on Packagist.

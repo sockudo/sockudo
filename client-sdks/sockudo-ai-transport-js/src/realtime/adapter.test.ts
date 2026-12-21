@@ -17,6 +17,21 @@ import {
 import type { InboundMessage } from "./types.js";
 
 describe("realtime adapter", () => {
+  it("passes through the underlying LiveObjects handle lazily", () => {
+    let calls = 0;
+    const unsupported = new Error("LiveObjects plugin unavailable");
+    const adapted = adaptSockudoChannel({
+      name: "game",
+      get object(): never {
+        calls++;
+        throw unsupported;
+      },
+    });
+    expect(calls).toBe(0);
+    expect(() => adapted.object).toThrow(unsupported);
+    expect(calls).toBe(1);
+  });
+
   it("requires Protocol V2 when creating the underlying realtime client", async () => {
     try {
       await createSockudoRealtimeClient("app-key", {

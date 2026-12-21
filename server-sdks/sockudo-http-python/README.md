@@ -225,3 +225,19 @@ publishes. Both clients expose `create`, `get`, `list`, and
 `delete_apns_live_activity_channel`; async methods use the same names. Reuse `publishId` for safe
 publish retries. See the
 [Apple Live Activities guide](../../docs/content/docs/server/apple-live-activities.mdx).
+
+## LiveObjects
+
+Create a counter and increment it in one signed batch. See the [operation formats](../README.md#liveobjects-over-signed-http) for maps, typed reads, and IDs. With `AsyncSockudo`, await `get` and `publish`. These methods return decoded data and raise `SockudoError` on request failure.
+
+```python
+obj = sockudo.object("room")
+obj.publish(
+    [
+        {"path": "votes", "counterCreate": {"count": 0}},
+        {"path": "votes", "counterInc": {"number": 1}},
+    ]
+)
+votes = obj.get(path="votes")
+generated = obj.generate_object_id({"mapCreate": {"semantics": "lww"}})
+```

@@ -1368,3 +1368,92 @@ async fn purge_of_out_of_order_terminal_winner_restores_open_stream_cap() {
         VersionCreateResult::Rejected(VersionCreateRejection::OpenStreamingMessages { limit: 1 })
     ));
 }
+
+#[test]
+fn sequenced_patches_are_atomic_and_replays_do_not_advance_the_message() {
+    let mut base = base_record("msg:patch", 10, 1);
+    base.message.data = Some(MessageData::Json(
+        sonic_rs::json!({"a/b":{"x~":["hi", "old"]}}),
+    ));
+    let patches = serde_json::from_value(serde_json::json!({"data":[
+        {"op":"append","path":"/a~1b/x~0/0","data":"!"},
+        {"op":"remove","path":"/a~1b/x~0/1"},
+        {"op":"set","path":"/result","encoding":"json","data":"{\"ok\":true}"}
+    ]}))
+    .unwrap();
+    let mut request = VersionMutationRequest {
+        app_id: base.app_id.clone(),
+        channel: base.channel.clone(),
+        message_serial: base.message_serial().clone(),
+        expected: VersionPrecondition::for_write(&base, Some(1))
+            .unwrap()
+            .unwrap(),
+        version: version("ver:2", 2),
+        mutation: VersionMutation::Patch(patches),
+        limits: VersionMutationLimits::default(),
+        idempotency: None,
+    };
+    let VersionMutationResult::Applied { record, .. } =
+        request.apply_to(&base, "stream", 2, 0).unwrap()
+    else {
+        panic!("patch rejected")
+    };
+    assert_eq!(
+        record.message.data,
+        Some(MessageData::Json(
+            sonic_rs::json!({"a/b":{"x~":["hi!"]},"result":{"ok":true}})
+        ))
+    );
+    assert_eq!(record.message.action, MessageAction::Update);
+    assert_eq!(record.stream_sequence(), 1);
+    assert_eq!(record.history_serial(), 10);
+    assert_eq!(record.delivery_serial(), 2);
+    let restored: StoredVersionRecord =
+        sonic_rs::from_slice(&sonic_rs::to_vec(&record).unwrap()).unwrap();
+    assert!(restored.envelope.as_ref().unwrap().patches.is_some());
+    assert!(
+        VersionPrecondition::for_write(&restored, Some(1))
+            .unwrap()
+            .is_none()
+    );
+    assert!(matches!(
+        VersionPrecondition::for_write(&restored, Some(3)),
+        Err(crate::error::Error::MessageSequenceGap(1))
+    ));
+    assert!(matches!(
+        request.apply_to(&restored, "stream", 3, 0).unwrap(),
+        VersionMutationResult::Conflict { .. }
+    ));
+    request.expected = VersionPrecondition::for_write(&restored, Some(2))
+        .unwrap()
+        .unwrap();
+    request.version = version("ver:3", 3);
+    request.mutation = VersionMutation::Update(MessageFieldDelta::default());
+    let updated = restored.apply_mutation(&request, "stream", 3).unwrap();
+    assert!(updated.envelope.as_ref().unwrap().patches.is_none());
+    assert_eq!(updated.stream_sequence(), 2);
+}
+
+#[test]
+fn invalid_patch_batches_leave_the_predecessor_unchanged() {
+    let base = MessageData::Json(sonic_rs::json!({"text":"hi","number":1,"items":["x"]}));
+    for path in [
+        "/missing",
+        "/number",
+        "/items/00",
+        "/items/1",
+        "/x~2",
+        "invalid",
+    ] {
+        let changes: MessagePatches = serde_json::from_value(serde_json::json!({"data":[
+            {"op":"append","path":"/text","data":"!"},
+            {"op":"append","path":path,"data":"!"}
+        ]}))
+        .unwrap();
+        assert!(changes.apply(Some(&base)).is_err());
+    }
+    assert_eq!(
+        base,
+        MessageData::Json(sonic_rs::json!({"text":"hi","number":1,"items":["x"]}))
+    );
+}

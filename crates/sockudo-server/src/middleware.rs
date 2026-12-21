@@ -6,58 +6,35 @@ use http_body_util::BodyExt;
 use sockudo_adapter::ConnectionHandler;
 use sockudo_core::app::App;
 use sockudo_core::auth::AuthValidator;
-use sockudo_core::rate_limiter::RateLimiter;
+use sockudo_core::rate_limiter::AppApiLimit;
+pub use sockudo_core::rate_limiter::AppApiRateLimiter;
 use std::{collections::BTreeMap, sync::Arc};
-
-/// Shared backend for the per-app HTTP API limits. Present as a request
-/// extension when `[rate_limiter]` is enabled and its backend initialized, so
-/// the limits are enforced through the configured rate limiter driver
-/// (cluster-wide with Redis, per node with `memory`).
-#[derive(Clone)]
-pub struct AppApiRateLimiter(pub Arc<dyn RateLimiter + Send + Sync>);
-
-/// Which per-app limit a request counts against, and how many units it costs.
-#[derive(Debug, PartialEq, Eq)]
-struct AppApiLimit {
-    kind: &'static str,
-    max_per_second: u32,
-    cost: u32,
-}
 
 /// `max_read_requests_per_second` covers GET (and HEAD) requests and
 /// `max_backend_events_per_second` covers published events, with a batch
 /// costing one unit per event. Unset or zero limits are unlimited.
 fn app_api_limit(app: &App, method: &str, path: &str, body: &[u8]) -> Option<AppApiLimit> {
-    let limits = &app.policy.limits;
-    let is_read = method.eq_ignore_ascii_case("GET") || method.eq_ignore_ascii_case("HEAD");
-    let (kind, max_per_second, cost) = if is_read {
-        ("read_requests", limits.max_read_requests_per_second?, 1)
-    } else if method.eq_ignore_ascii_case("POST") && path.ends_with("/batch_events") {
-        // Parse the batch only when the limit will actually be enforced;
-        // unlimited apps skip the extra full-body parse.
-        let max_backend_events = limits
-            .max_backend_events_per_second
-            .filter(|limit| *limit > 0)?;
-        let events = sonic_rs::get(body, &["batch"])
-            .ok()
-            .and_then(|batch| {
+    if method.eq_ignore_ascii_case("GET") || method.eq_ignore_ascii_case("HEAD") {
+        return AppApiLimit::read(app);
+    }
+    if !method.eq_ignore_ascii_case("POST") {
+        return None;
+    }
+    if path.ends_with("/events") {
+        return AppApiLimit::events(app, || 1);
+    }
+    if !path.ends_with("/batch_events") && !path.ends_with("/object") {
+        return None;
+    }
+    AppApiLimit::events(app, || {
+        let batch = if path.ends_with("/object") {
+            sonic_rs::from_slice::<Vec<serde::de::IgnoredAny>>(body).ok()
+        } else {
+            sonic_rs::get(body, &["batch"]).ok().and_then(|batch| {
                 sonic_rs::from_str::<Vec<serde::de::IgnoredAny>>(batch.as_raw_str()).ok()
             })
-            .map_or(1, |batch| batch.len().max(1));
-        (
-            "backend_events",
-            max_backend_events,
-            u32::try_from(events).unwrap_or(u32::MAX),
-        )
-    } else if method.eq_ignore_ascii_case("POST") && path.ends_with("/events") {
-        ("backend_events", limits.max_backend_events_per_second?, 1)
-    } else {
-        return None;
-    };
-    (max_per_second > 0).then_some(AppApiLimit {
-        kind,
-        max_per_second,
-        cost,
+        };
+        batch.map_or(1, |batch| batch.len())
     })
 }
 
@@ -75,7 +52,7 @@ async fn enforce_app_api_limit(
     // Reject before the limiter is charged: an oversized batch will be
     // rejected by the handler anyway, and here it would consume the app's
     // event budget or one Redis zset member per event.
-    if path.ends_with("/batch_events")
+    if (path.ends_with("/batch_events") || path.ends_with("/object"))
         && let Some(max_batch) = app.event_batch_size_limit()
         && limit.cost > max_batch
     {
@@ -84,43 +61,16 @@ async fn enforce_app_api_limit(
             limit.cost
         )));
     }
-    if let Some(metrics) = handler.metrics() {
-        metrics.mark_rate_limit_check_with_context(&app.id, limit.kind, "http_api");
-    }
-    let key = format!("{}:{}", limit.kind, app.id);
-    match limiter
-        .0
-        .increment_with_limit(&key, limit.cost, limit.max_per_second, 1)
+    if let Some(retry_after_seconds) = limiter
+        .retry_after(&app.id, &limit, handler.metrics().as_deref())
         .await
     {
-        Ok(result) if !result.allowed => {
-            if let Some(metrics) = handler.metrics() {
-                metrics.mark_rate_limit_triggered_with_context(&app.id, limit.kind, "http_api");
-            }
-            tracing::warn!(
-                app_id = %app.id,
-                limit = limit.kind,
-                max_per_second = limit.max_per_second,
-                cost = limit.cost,
-                "per-app API rate limit exceeded"
-            );
-            Err(AppError::TooManyRequests {
-                message: format!(
-                    "App {} limit of {} per second exceeded",
-                    limit.kind.replace('_', " "),
-                    limit.max_per_second
-                ),
-                retry_after_seconds: result.reset_after.max(1),
-            })
-        }
-        Ok(_) => Ok(()),
-        Err(e) => {
-            // Fail open: a limiter backend outage must not take the publish
-            // API down with it. (The per-IP HTTP API limiter is fail-closed.)
-            tracing::warn!(app_id = %app.id, error = %e, "per-app API rate limit check failed, allowing request");
-            Ok(())
-        }
+        return Err(AppError::TooManyRequests {
+            message: limit.message(),
+            retry_after_seconds,
+        });
     }
+    Ok(())
 }
 
 // Helper to extract query parameters for the signature
@@ -326,6 +276,19 @@ mod tests {
                 kind: "backend_events",
                 max_per_second: 20,
                 cost: 3
+            })
+        );
+        assert_eq!(
+            app_api_limit(
+                &app,
+                "POST",
+                "/apps/app-1/channels/room/object",
+                br#"[{},{}]"#
+            ),
+            Some(AppApiLimit {
+                kind: "backend_events",
+                max_per_second: 20,
+                cost: 2
             })
         );
         assert_eq!(

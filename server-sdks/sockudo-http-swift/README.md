@@ -481,3 +481,19 @@ Manage iOS 18 APNs broadcast channels with
 ## License
 
 The library is completely open source and released under the MIT license.
+
+## LiveObjects
+
+Create a counter and increment it in one signed batch. See the [operation formats](../README.md#liveobjects-over-signed-http) for maps, typed reads, and IDs. Use `generateObjectId` to precompute an ID.
+
+```swift
+let object = sockudo.object(for: Channel(fullName: "room"))
+object.publish([
+  ["path": "votes", "counterCreate": ["count": 0]],
+  ["path": "votes", "counterInc": ["number": 1]],
+]) { result in
+  if case .success = result {
+    object.get(path: "votes") { print($0) }
+  }
+}
+```

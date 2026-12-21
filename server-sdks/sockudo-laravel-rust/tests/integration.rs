@@ -224,3 +224,13 @@ async fn publishes_are_validated_before_sending() {
             .is_err()
     );
 }
+
+#[test]
+fn live_objects_use_the_configured_http_client() {
+    let service = Sockudo::new(SockudoConfig::from_env(&env(&credentials()))).unwrap();
+    let object = service.client().object("room").unwrap();
+    let generated = object
+        .generate_object_id(&sonic_rs::json!({"counterCreate":{"count":0}}))
+        .unwrap();
+    assert!(generated.object_id.starts_with("counter:"));
+}

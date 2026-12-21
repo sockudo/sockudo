@@ -30,6 +30,26 @@ async fn build_store() -> Arc<dyn HistoryStore + Send + Sync> {
         cache_ttl: 300,
         cache_max_capacity: 100,
     };
+    // SurrealDB 4 requires the namespace and database to exist before
+    // DEFINE TABLE. The namespace consists only of a test prefix and UUID.
+    let db = connect(settings.url.as_str()).await.unwrap();
+    db.signin(Root {
+        username: settings.username.clone(),
+        password: settings.password.clone(),
+    })
+    .await
+    .unwrap();
+    db.query(format!("DEFINE NAMESPACE {}", settings.namespace))
+        .await
+        .unwrap()
+        .check()
+        .unwrap();
+    db.use_ns(&settings.namespace).await.unwrap();
+    db.query("DEFINE DATABASE sockudo")
+        .await
+        .unwrap()
+        .check()
+        .unwrap();
     let config = HistoryConfig {
         enabled: true,
         backend: sockudo_core::options::HistoryBackend::SurrealDb,
@@ -165,4 +185,35 @@ async fn surreal_history_store_time_bounded_pagination_uses_time_ordering() {
         vec![reservation.serial + 3, reservation.serial + 4]
     );
     assert!(!second.has_more);
+}
+
+#[tokio::test]
+async fn surreal_live_objects_compare_exchange_and_expiry() {
+    if !is_surreal_available().await {
+        assert!(
+            std::env::var_os("SOCKUDO_REQUIRE_LIVE_OBJECT_STORES").is_none(),
+            "Required SurrealDB test server unavailable"
+        );
+        eprintln!("Skipping test: SurrealDB not available");
+        return;
+    }
+    let history = build_store().await;
+    let store = history.clone().live_object_store().unwrap();
+    crate::history::live_object_tests::conformance(store.clone()).await;
+    // Expired objects are collected independently of the history cutoff.
+    let expired = "b".repeat(64);
+    assert!(
+        store
+            .compare_exchange(&expired, None, "expired", 0)
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        history.purge_before(i64::MAX, 10).await.unwrap(),
+        (0, false)
+    );
+    assert_eq!(
+        store.read(&"a".repeat(64)).await.unwrap().as_deref(),
+        Some("renewed")
+    );
 }

@@ -7243,6 +7243,7 @@ dependencies = [
  "sockudo-core",
  "sockudo-delta",
  "sockudo-filter",
+ "sockudo-live-objects",
  "sockudo-mcp",
  "sockudo-metrics",
  "sockudo-protocol",
@@ -7297,6 +7298,7 @@ dependencies = [
  "sockudo-core",
  "sockudo-delta",
  "sockudo-filter",
+ "sockudo-live-objects",
  "sockudo-protocol",
  "sockudo-push",
  "sockudo-ws",
@@ -7342,12 +7344,14 @@ dependencies = [
  "regex",
  "scc",
  "serde",
+ "serde_json",
  "sockudo-ai-transport",
  "sockudo-app",
  "sockudo-cache",
  "sockudo-core",
  "sockudo-delta",
  "sockudo-filter",
+ "sockudo-live-objects",
  "sockudo-protocol",
  "sockudo-queue",
  "sockudo-webhook",
@@ -7506,6 +7510,26 @@ dependencies = [
  "serde_json",
  "sonic-rs",
  "thiserror",
+]
+
+[[package]]
+name = "sockudo-live-objects"
+version = "5.3.0"
+dependencies = [
+ "async-trait",
+ "base64 0.23.1",
+ "bytes",
+ "criterion",
+ "hex",
+ "parking_lot 0.13.0",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "sockudo-core",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "uuid",
 ]
 
 [[package]]

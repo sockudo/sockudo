@@ -17,7 +17,7 @@ archived/legacy mirrors.
 
 | SDK | Package | Runtime | Default protocol |
 | --- | --- | --- | --- |
-| [JavaScript / TypeScript](/docs/clients/javascript) | `@sockudo/client` | Web, Node, worker, React, Vue, React Native, NativeScript | Protocol V1 compatibility |
+| [JavaScript / TypeScript](/docs/clients/javascript) | `@sockudo/client` | Web, Node, worker, React, Vue, Svelte, React Native, NativeScript | Protocol V1 compatibility |
 | [Swift](/docs/clients/swift) | `SockudoSwift` via SwiftPM | iOS, macOS, tvOS, watchOS, visionOS | Protocol V1 compatibility |
 | [Kotlin](/docs/clients/kotlin) | `io.sockudo:sockudo-kotlin` | Android and JVM | Protocol V2 |
 | [Flutter / Dart](/docs/clients/flutter) | `sockudo_flutter` | Flutter | Protocol V1 compatibility |
@@ -27,6 +27,26 @@ archived/legacy mirrors.
 
 Every SDK page follows the same order: install, connect, subscribe, protected channels, Protocol V2
 features, connection lifecycle, error handling, and platform notes.
+
+## LiveObjects
+
+The realtime SDKs in this checkout support [LiveObjects](/docs/server/live-objects) on
+unencrypted Protocol V2 channels. Subscribe to the channel and synchronize its root map
+before reading a path or watching for updates. Use the source packages until your
+installed SDK release includes these methods.
+
+| Client | Synchronize the root |
+| --- | --- |
+| JavaScript, Python, Flutter | `await channel.object.get()` |
+| Swift | `try await channel.object.get()` |
+| Kotlin | `channel.liveObject.get()` |
+| .NET | `await channel.Object.GetAsync()` |
+| Rust | `channel.object().get().await?` |
+
+A path tracks the current value at a key, including after replacement. The JavaScript
+client also exposes `instance()` for tracking an object by ID and `syncing` and `synced`
+lifecycle events. The AI Transport JavaScript wrapper forwards the underlying channel's
+object handle when its realtime SDK supports it.
 
 ## Choose a protocol
 
@@ -197,7 +217,7 @@ See [Push notifications](/docs/server/push-notifications) for the backend side.
 ## Next steps
 
 <Cards>
-  <Card title="JavaScript" href="/docs/clients/javascript" description="Browser, Node, React, Vue, worker, React Native, and NativeScript examples." />
+  <Card title="JavaScript" href="/docs/clients/javascript" description="Browser, Node, React, Vue, Svelte, worker, React Native, and NativeScript examples." />
   <Card title="Swift" href="/docs/clients/swift" description="Apple platforms with auth, recovery, filters, deltas, and push proxy notes." />
   <Card title="Kotlin" href="/docs/clients/kotlin" description="Android and JVM WebSocket client examples." />
   <Card title="Flutter" href="/docs/clients/flutter" description="Flutter client examples with auth, recovery, and push helpers." />

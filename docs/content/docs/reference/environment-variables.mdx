@@ -613,6 +613,17 @@ Presence update rate and how long a member lingers after an abrupt disconnect.
 | `PRESENCE_UNGRACEFUL_TIMEOUT_SECONDS` | Protocol V1/Pusher presence lease after an abrupt disconnect. Defaults to immediate removal. |
 | `PRESENCE_V2_UNGRACEFUL_TIMEOUT_SECONDS` | Protocol V2 presence lease after an abrupt disconnect. Defaults to 15 seconds. |
 
+## LiveObjects
+
+Set these [object limits](/docs/reference/configuration#liveobjects) consistently on each node.
+
+| Variable | Purpose |
+| --- | --- |
+| `LIVE_OBJECTS_RETENTION_SECONDS` | Channel retention after a write, 86,400–7,776,000 seconds. Defaults to 90 days. |
+| `LIVE_OBJECTS_ORPHAN_GRACE_SECONDS` | Time to restore the last reference before collection. Defaults to one day. |
+| `LIVE_OBJECTS_MAX_BYTES_PER_CHANNEL` | Estimated graph budget. Defaults to 6,500,000 bytes. |
+| `LIVE_OBJECTS_MAX_OBJECTS_PER_CHANNEL` | Optional object count limit. Defaults to zero, which disables the separate count cap. |
+
 ## History, idempotency, versioning, and annotations
 
 Durable state for Protocol V2. Retention and page-size limits bound storage and response size.

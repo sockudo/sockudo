@@ -5,7 +5,9 @@ use super::SurrealHistoryStore;
 impl SurrealHistoryStore {
     pub(super) async fn ensure_schema(&self) -> Result<()> {
         let query = format!(
-            "DEFINE TABLE IF NOT EXISTS {} SCHEMALESS;\
+            "DEFINE TABLE IF NOT EXISTS {objects} SCHEMALESS;\
+             DEFINE INDEX IF NOT EXISTS {objects}_expiry_idx ON TABLE {objects} FIELDS expires_at;\
+             DEFINE TABLE IF NOT EXISTS {} SCHEMALESS;\
              DEFINE TABLE IF NOT EXISTS {} SCHEMALESS;\
              DEFINE TABLE IF NOT EXISTS {} SCHEMALESS;\
              DEFINE TABLE IF NOT EXISTS {} SCHEMALESS;\
@@ -39,12 +41,17 @@ impl SurrealHistoryStore {
             self.tables.version_entries,
             self.tables.version_entries_delivery_idx,
             self.tables.version_entries,
+            objects = self.tables.live_objects,
         );
-        self.db.query(query).await.map_err(|e| {
-            Error::Internal(format!(
-                "Failed to initialize SurrealDB history schema: {e}"
-            ))
-        })?;
+        self.db
+            .query(query)
+            .await
+            .and_then(|result| result.check())
+            .map_err(|e| {
+                Error::Internal(format!(
+                    "Failed to initialize SurrealDB history schema: {e}"
+                ))
+            })?;
         Ok(())
     }
 }

@@ -505,6 +505,23 @@ Use annotations for reactions, read receipts, moderation signals, and summary pr
 **Errors:** `404` when the target message does not exist; `422` when annotations are disabled;
 `400` for `count: 0`.
 
+## LiveObjects
+
+The native [LiveObjects API](/docs/server/live-objects#signed-http-operations) shares
+channel maps and counters with Protocol V2 clients. It requires the `v2` build and, in a
+cluster, a [shared object store](/docs/server/live-objects#shared-storage). You can use the
+configured PostgreSQL, MySQL, DynamoDB, ScyllaDB or SurrealDB history connection, or a shared
+Redis or Redis Cluster cache. Sign every request, including `path` and `compact` query parameters.
+
+```http
+GET /apps/{app_id}/channels/{channel_name}/object
+GET /apps/{app_id}/channels/{channel_name}/object/{object_id}
+POST /apps/{app_id}/channels/{channel_name}/object
+```
+
+Reads return compact JSON by default. Set `compact=false` to include types and object IDs.
+Publish a JSON operation or an array of operations in a single atomic batch.
+
 ## Push notifications
 
 Push APIs are first-class HTTP APIs, not separate infrastructure. They cover device registration, channel subscriptions, credential management, publish admission, status inspection, scheduling, cancellation, and provider callbacks.

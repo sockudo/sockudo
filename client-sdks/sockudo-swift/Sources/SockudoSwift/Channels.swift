@@ -11,6 +11,13 @@ enum SubscriptionState {
 @SockudoActor public class Channel: Sendable {
   public let name: String
   unowned let client: SockudoClient
+  private var liveObjects: RealtimeObject?
+  public var object: RealtimeObject {
+    if let liveObjects { return liveObjects }
+    let instance = RealtimeObject(self)
+    liveObjects = instance
+    return instance
+  }
   let dispatcher: EventDispatcher
   var subscriptionState: SubscriptionState = .unsubscribed
   var isSubscribed: Bool {
@@ -249,11 +256,16 @@ enum SubscriptionState {
     return payload
   }
 
+  func disconnectLiveObjects() {
+    liveObjects?.disconnect()
+  }
+
   func unsubscribe() {
     subscriptionState = .unsubscribed
     attachSerial = nil
     _ = try? client.sendEvent(
       name: client.p.event("unsubscribe"), data: ["channel": name], channel: nil)
+    disconnectLiveObjects()
   }
 
   func disconnect() {
@@ -263,6 +275,7 @@ enum SubscriptionState {
     if wasCancelled {
       client.removeChannelIfPresent(name, expected: self)
     }
+    disconnectLiveObjects()
   }
 
   func completeCancelledSubscription() {

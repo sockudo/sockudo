@@ -180,3 +180,12 @@ async fn read_only_queries_do_not_create_empty_namespaces() {
     );
     assert_eq!(adapter.namespaces.len(), 0);
 }
+
+#[test]
+fn v1_compatible_message_drops_live_objects() {
+    use sockudo_protocol::constants::{EVENT_OBJECT, EVENT_OBJECT_ACK, EVENT_OBJECT_SYNC};
+    for event in [EVENT_OBJECT, EVENT_OBJECT_SYNC, EVENT_OBJECT_ACK] {
+        let message = PusherMessage::channel_event(event, "room", sonic_rs::json!({}));
+        assert!(LocalAdapter::v1_compatible_message(&message).is_none());
+    }
+}

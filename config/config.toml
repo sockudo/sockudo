@@ -684,6 +684,14 @@ buffer_ttl_seconds = 120
 # Bounds both the per-channel hot buffer and one durable fallback replay.
 max_buffer_size = 100
 
+[live_objects]
+# Configure identically across all HTTP and WebSocket nodes.
+retention_seconds = 7776000
+orphan_grace_seconds = 86400
+max_bytes_per_channel = 6500000
+# Zero disables the separate count cap. The byte limit still applies.
+max_objects_per_channel = 0
+
 [history]
 enabled = true
 rewind_enabled = true

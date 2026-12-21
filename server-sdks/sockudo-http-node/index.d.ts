@@ -18,6 +18,7 @@ declare class Sockudo {
 
   get(opts: Sockudo.GetOptions): Promise<FetchResponse>;
   delete(opts: Sockudo.GetOptions): Promise<FetchResponse>;
+  channel(name: string): { object: Sockudo.HttpObject };
   channelHistory(channel: string, params?: Sockudo.HistoryParams): Promise<Sockudo.HistoryPage>;
   getMessage(channel: string, messageSerial: string): Promise<Sockudo.GetMessageResponse>;
   getMessageVersions(
@@ -156,6 +157,52 @@ declare class Sockudo {
 }
 
 declare namespace Sockudo {
+  export type ObjectData =
+    | { string: string }
+    | { number: number }
+    | { boolean: boolean }
+    | { bytes: Uint8Array }
+    | { json: unknown }
+    | { objectId: string };
+  export type ObjectCreate =
+    | { mapCreate: { semantics?: "lww"; entries?: Record<string, { data: ObjectData }> } }
+    | { counterCreate: { count?: number } };
+  export type ObjectOperation = { id?: string; objectId?: string; path?: string } & (
+    | ObjectCreate
+    | { mapSet: { key: string; value: ObjectData } }
+    | { mapRemove: { key: string } }
+    | { counterInc: { number: number } }
+    | { mapClear: Record<string, never> }
+    | { objectDelete: Record<string, never> }
+    | { mapCreateWithObjectId: { initialValue: string; nonce: string } }
+    | { counterCreateWithObjectId: { initialValue: string; nonce: string } }
+  );
+  export type FullObject =
+    | ObjectData
+    | {
+        objectId: string;
+        map: { semantics: "lww" | "unknown"; entries: Record<string, { data: FullObject }> };
+      }
+    | { objectId: string; counter: { data: { number: number } } };
+  export interface ObjectGetParams {
+    objectId?: string;
+    path?: string;
+    compact?: boolean;
+  }
+  export interface ObjectPublishResult {
+    messageId: string;
+    channel: string;
+    objectIds: string[];
+  }
+  export interface HttpObject {
+    get(params: ObjectGetParams & { compact: false }): Promise<FullObject>;
+    get(params?: ObjectGetParams): Promise<unknown>;
+    publish(operation: ObjectOperation | ObjectOperation[]): Promise<ObjectPublishResult>;
+    generateObjectId(
+      create: ObjectCreate,
+    ): Promise<{ objectId: string; initialValue: string; nonce: string }>;
+  }
+
   export function forCluster(cluster: string, opts: BaseOptions): Sockudo;
   export function forURL(connectionString: string, opts?: Partial<Options>): Sockudo;
 

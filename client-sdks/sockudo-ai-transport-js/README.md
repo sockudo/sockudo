@@ -177,3 +177,11 @@ Wire names, header keys, error codes, defaults, and public type names are frozen
 - `docs/api/reference` after running `pnpm docs:build`.
 - `docs/release.md` for release, provenance, CDN/UMD artifact, and dependency policy notes.
 - `SECURITY.md` for vulnerability disclosure.
+
+## LiveObjects
+
+A channel returned by `client.channels.get(name)` exposes the underlying `@sockudo/client` handle as
+`channel.object` when the realtime peer supports LiveObjects. Use `await channel.object?.get()` to
+synchronize the root map. Object updates use a separate subscription from AI message delivery. See
+the [realtime client guide](../sockudo-js/README.md#liveobjects) for map, counter and batch
+operations and server requirements.

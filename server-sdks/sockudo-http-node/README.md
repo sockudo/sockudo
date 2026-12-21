@@ -456,3 +456,20 @@ All standard Pusher SDK calls work against a self-hosted Sockudo server without 
 ## License
 
 MIT
+
+## LiveObjects
+
+Create a counter and increment it in one signed batch. See the [operation formats](../README.md#liveobjects-over-signed-http) for maps, typed reads, and IDs.
+
+```js
+const object = sockudo.channel("room").object;
+await object.publish([
+  { path: "votes", counterCreate: { count: 0 } },
+  { path: "votes", counterInc: { number: 1 } },
+]);
+const votes = await object.get({ path: "votes" });
+const { objectId, ...mapCreateWithObjectId } = await object.generateObjectId({
+  mapCreate: { semantics: "lww" },
+});
+await object.publish({ objectId, mapCreateWithObjectId });
+```

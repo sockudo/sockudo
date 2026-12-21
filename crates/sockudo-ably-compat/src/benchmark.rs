@@ -210,6 +210,7 @@ pub fn error_frame() -> BenchFrame {
     BenchFrame(AblyProtocolMessage {
         action: ACTION_ERROR,
         error: Some(AblyErrorInfo {
+            detail: None,
             message: "benchmark compatibility error".to_string(),
             code: 50000,
             status_code: 500,

@@ -1,12 +1,25 @@
 ---
 title: Migration
-description: Move from Pusher Channels or Soketi to Sockudo in phases, keeping existing clients on Protocol V1 and adopting Protocol V2 where it pays off.
+description: Keep your Pusher Channels or Ably SDK and point it at Sockudo. Check the WebSocket requirement before moving Ably realtime traffic.
 icon: Replace
 ---
 
-Sockudo can be adopted in phases. Start with Protocol V1 compatibility, then opt selected clients into Protocol V2 when you want native Sockudo features. This page walks through both phases, the configuration differences from a hosted Pusher account, and a cutover and rollback plan that keeps production traffic safe throughout.
+Sockudo can serve as a drop-in replacement for supported Pusher Channels and Ably clients.
+Keep the SDK, change the endpoint and credentials, and test the behavior your application relies on.
 
-## Migration phases
+## Move an Ably client
+
+1. Build with `ably-compat` and [configure the Ably interface](/docs/server/ably-ai-transport-compatibility).
+   Use Sockudo credentials on the server and update the token issuer used by client applications.
+2. Point the SDK at the Sockudo endpoint. Use TLS outside local development.
+3. For realtime, set `transports: ["web_socket"]` in JavaScript or the equivalent option in your SDK.
+   **WebSocket is required.** Comet, HTTP polling, streaming and SSE fallbacks are unavailable.
+   Verify that your proxy forwards WebSocket upgrades and your clients can connect from their networks.
+4. Test channel permissions, reconnects and any [LiveObjects](/docs/server/live-objects) operations.
+   Confirm that object readers and writers have the correct grants. Plan a separate data transfer
+   for existing objects and history. Changing endpoints does not copy state.
+
+## Move a Pusher or Soketi client
 
 The two phases are independent. Many teams finish phase one, run on it for weeks, and only then move individual features to V2.
 

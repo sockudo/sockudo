@@ -549,6 +549,8 @@ pub fn without_data(record: &StoredVersionRecord) -> StoredVersionRecord {
             message_serial: envelope.message_serial.clone(),
             version: envelope.version.clone(),
             idempotency: envelope.idempotency.clone(),
+            stream_sequence: envelope.stream_sequence,
+            patches: envelope.patches.clone(),
         }),
         message: VersionedMessage {
             action: message.action,

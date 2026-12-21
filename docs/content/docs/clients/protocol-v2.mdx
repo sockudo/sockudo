@@ -115,6 +115,10 @@ Protocol V2 uses `sockudo:` and `sockudo_internal:` prefixes for system events. 
 | `sockudo:channel_history` | Channel | Response to a client history request. |
 | `sockudo:message.update`, `.delete`, `.append` | Channel | Mutable-message actions. |
 
+[LiveObjects](/docs/server/live-objects#native-websocket-frames) uses
+`sockudo:object_sync`, `sockudo:object`, and `sockudo:object_ack` on an exact subscription.
+Object snapshots have an independent serial. Request a fresh snapshot after reconnecting.
+
 ## Recovery contract
 
 With recovery enabled, the client tracks the last `stream_id` and `serial` per channel. When the

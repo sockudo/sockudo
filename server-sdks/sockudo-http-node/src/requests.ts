@@ -106,7 +106,11 @@ export function createSignedQueryString(
   }
 
   const method = request.method.toUpperCase();
-  const sortedKeyVal = toOrderedArray(params);
+  // A LiveObjects path is one query value even when map keys contain &, + or #.
+  // Keep the signature over the original decoded value.
+  const sortedKeyVal = toOrderedArray(
+    typeof params.path === "string" ? { ...params, path: encodeURIComponent(params.path) } : params,
+  );
   const queryString = sortedKeyVal.join("&");
   const queryStringForSigning = toOrderedArrayLowercaseKeys(params).join("&");
 

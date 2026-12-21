@@ -102,9 +102,8 @@ pub(crate) fn request_consumer_span(request: &RequestBody, local_node_id: &str) 
 ///
 /// - this node drops it unprocessed: its own request (every node receives what it publishes), or
 ///   one targeted at another node;
-/// - it is periodic cluster upkeep: heartbeats (every `heartbeat_interval_ms` from every node) and,
-///   with `aggregate_counts` on, channel-count gossip (a full snapshot about every 5 s, changes up
-///   to every 100 ms). They are sent from background loops with no trace to continue, so each one
+/// - it is background work such as heartbeats, channel-count gossip or coalesced LiveObjects
+///   hints. These are sent from background loops with no trace to continue, so each one
 ///   would start a new root trace on every node it reaches. This is the adapter's counterpart of
 ///   the probe and `/metrics` paths the HTTP server span already skips.
 #[cfg(feature = "opentelemetry")]
@@ -119,6 +118,7 @@ fn traces_request(request: &RequestBody, local_node_id: &str) -> bool {
             RequestType::Heartbeat
                 | RequestType::ChannelCountUpdate
                 | RequestType::ChannelCountSync
+                | RequestType::LiveObjectChanged
         )
 }
 
@@ -200,6 +200,7 @@ mod tests {
             RequestType::Heartbeat,
             RequestType::ChannelCountUpdate,
             RequestType::ChannelCountSync,
+            RequestType::LiveObjectChanged,
         ] {
             assert!(!traces_request(
                 &request(request_type, "peer", None),

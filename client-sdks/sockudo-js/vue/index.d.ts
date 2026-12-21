@@ -1,8 +1,10 @@
+import type { LiveObjectOptions, LiveObjectSnapshot } from "../types/framework/live_objects";
+export type { LiveObjectOptions, LiveObjectSnapshot } from "../types/framework/live_objects";
 import type Sockudo from "../types/core/sockudo";
 import type Channel from "../types/core/channels/channel";
 import type PresenceChannel from "../types/core/channels/presence_channel";
 import type { FilterNode } from "../types/core/channels/filter";
-import type { App, Ref, ShallowRef } from "vue";
+import type { App, ComputedRef, MaybeRefOrGetter, Ref, ShallowRef } from "vue";
 
 export interface ChannelHookOptions {
   client?: Sockudo;
@@ -54,3 +56,23 @@ export declare function usePresenceChannel(
   channelName: string,
   options?: ChannelHookOptions,
 ): UseChannelResult<PresenceChannel>;
+
+type Source = MaybeRefOrGetter<string>;
+type LiveRefs<T> = {
+  [K in keyof LiveObjectSnapshot<T>]: ComputedRef<LiveObjectSnapshot<T>[K]>;
+} & { stop(): void };
+export declare function useLiveObject<T = unknown>(
+  channelName: Source,
+  path?: Source,
+  options?: LiveObjectOptions,
+): LiveRefs<T>;
+export declare function useLiveMap<T extends object = Record<string, unknown>>(
+  channelName: Source,
+  path?: Source,
+  options?: LiveObjectOptions,
+): LiveRefs<T>;
+export declare function useLiveCounter(
+  channelName: Source,
+  path: Source,
+  options?: LiveObjectOptions,
+): LiveRefs<number>;

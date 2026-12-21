@@ -1,6 +1,26 @@
 use super::*;
 
 pub(super) fn apply(options: &mut ServerOptions) -> Result<(), Box<dyn std::error::Error>> {
+    if let Ok(value) = std::env::var("LIVE_OBJECTS_RETENTION_SECONDS") {
+        options.live_objects.retention_seconds = value
+            .parse()
+            .map_err(|_| "invalid LIVE_OBJECTS_RETENTION_SECONDS")?;
+    }
+    if let Ok(value) = std::env::var("LIVE_OBJECTS_ORPHAN_GRACE_SECONDS") {
+        options.live_objects.orphan_grace_seconds = value
+            .parse()
+            .map_err(|_| "invalid LIVE_OBJECTS_ORPHAN_GRACE_SECONDS")?;
+    }
+    if let Ok(value) = std::env::var("LIVE_OBJECTS_MAX_OBJECTS_PER_CHANNEL") {
+        options.live_objects.max_objects_per_channel = value
+            .parse()
+            .map_err(|_| "invalid LIVE_OBJECTS_MAX_OBJECTS_PER_CHANNEL")?;
+    }
+    if let Ok(value) = std::env::var("LIVE_OBJECTS_MAX_BYTES_PER_CHANNEL") {
+        options.live_objects.max_bytes_per_channel = value
+            .parse()
+            .map_err(|_| "invalid LIVE_OBJECTS_MAX_BYTES_PER_CHANNEL")?;
+    }
     options.history.enabled = parse_bool_env("HISTORY_ENABLED", options.history.enabled);
     options.history.rewind_enabled =
         parse_bool_env("HISTORY_REWIND_ENABLED", options.history.rewind_enabled);

@@ -9,7 +9,7 @@ use sockudo_adapter::{
 };
 use sockudo_core::{
     app::App,
-    version_store::VersionMutation,
+    version_store::{MessagePatches, VersionMutation},
     versioned_messages::{
         FieldPatch, MessageAppend, MessageFieldDelta, MessageSerial, VersionSerial,
     },
@@ -25,6 +25,9 @@ pub struct VersionMutationPath {
     pub app_id: String,
     pub channel_name: String,
     pub message_serial: String,
+    pub sequence: Option<u64>,
+    pub version_serial: Option<VersionSerial>,
+    pub timestamp_ms: Option<i64>,
 }
 
 pub fn parse_message_serial(raw: &str) -> Result<MessageSerial, AblyCompatError> {
@@ -104,41 +107,50 @@ async fn apply_operation(
     }
     let serial = parse_message_serial(&path.message_serial)?;
     let result = MutableMessageService::new(handler)
-        .apply(&app, &path.channel_name, serial, actor, operation)
+        .apply_with_sequence(
+            &app,
+            &path.channel_name,
+            serial,
+            actor,
+            operation,
+            path.sequence,
+        )
         .await?;
     Ok(mutation_response(path, action, result))
 }
 
 pub async fn apply_update_message(
-    path: VersionMutationPath,
+    mut path: VersionMutationPath,
     app: App,
     handler: Arc<ConnectionHandler>,
     actor: MutableMessageActor,
     request: UpdateMessageRequest,
-    version_serial: Option<VersionSerial>,
-    timestamp_ms: Option<i64>,
+    patches: Option<Arc<MessagePatches>>,
 ) -> Result<MutationResponse, AblyCompatError> {
-    request.validate().map_err(AblyCompatError::InvalidInput)?;
+    let mutation = if let Some(patches) = patches {
+        VersionMutation::Patch(patches)
+    } else {
+        request.validate().map_err(AblyCompatError::InvalidInput)?;
+        VersionMutation::Update(update_delta(&request))
+    };
     let operation = MutableMessageOperation {
-        mutation: VersionMutation::Update(update_delta(&request)),
+        mutation,
         requested_client_id: request.client_id,
         description: request.description,
         metadata: request.metadata,
         operation_id: request.op_id,
-        version_serial,
-        timestamp_ms,
+        version_serial: path.version_serial.take(),
+        timestamp_ms: path.timestamp_ms,
     };
     apply_operation(path, app, handler, actor, operation, MessageAction::Update).await
 }
 
 pub async fn apply_delete_message(
-    path: VersionMutationPath,
+    mut path: VersionMutationPath,
     app: App,
     handler: Arc<ConnectionHandler>,
     actor: MutableMessageActor,
     request: DeleteMessageRequest,
-    version_serial: Option<VersionSerial>,
-    timestamp_ms: Option<i64>,
 ) -> Result<MutationResponse, AblyCompatError> {
     request.validate().map_err(AblyCompatError::InvalidInput)?;
     let operation = MutableMessageOperation {
@@ -147,20 +159,18 @@ pub async fn apply_delete_message(
         description: request.description,
         metadata: request.metadata,
         operation_id: request.op_id,
-        version_serial,
-        timestamp_ms,
+        version_serial: path.version_serial.take(),
+        timestamp_ms: path.timestamp_ms,
     };
     apply_operation(path, app, handler, actor, operation, MessageAction::Delete).await
 }
 
 pub async fn apply_append_message(
-    path: VersionMutationPath,
+    mut path: VersionMutationPath,
     app: App,
     handler: Arc<ConnectionHandler>,
     actor: MutableMessageActor,
     request: AppendMessageRequest,
-    version_serial: Option<VersionSerial>,
-    timestamp_ms: Option<i64>,
 ) -> Result<MutationResponse, AblyCompatError> {
     request.validate().map_err(AblyCompatError::InvalidInput)?;
     let operation = MutableMessageOperation {
@@ -172,8 +182,8 @@ pub async fn apply_append_message(
         description: request.description,
         metadata: request.metadata,
         operation_id: request.op_id,
-        version_serial,
-        timestamp_ms,
+        version_serial: path.version_serial.take(),
+        timestamp_ms: path.timestamp_ms,
     };
     apply_operation(path, app, handler, actor, operation, MessageAction::Append).await
 }

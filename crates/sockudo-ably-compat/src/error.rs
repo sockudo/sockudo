@@ -12,6 +12,8 @@ use tracing::warn;
 
 #[derive(Debug, Error)]
 pub enum AblyCompatError {
+    #[error("message stream sequence gap")]
+    SequenceGap(u64),
     #[error("application not found: {0}")]
     AppNotFound(String),
     #[error("API request authentication failed: {0}")]
@@ -60,6 +62,7 @@ impl From<sockudo_core::error::Error> for AblyCompatError {
             | sockudo_core::error::Error::InvalidMessageFormat(message) => {
                 Self::InvalidInput(message)
             }
+            sockudo_core::error::Error::MessageSequenceGap(stored) => Self::SequenceGap(stored),
             sockudo_core::error::Error::MessageNotFound(message) => Self::NotFound(message),
             sockudo_core::error::Error::IdempotencyConflict => Self::InvalidInput(
                 "message.id was already used with a different payload".to_string(),
@@ -106,6 +109,7 @@ struct ErrorBody {
 impl IntoResponse for AblyCompatError {
     fn into_response(self) -> Response {
         let (status, code, message) = match self {
+            Self::SequenceGap(_) => (StatusCode::CONFLICT, 40901, self.to_string()),
             Self::AppNotFound(message) | Self::NotFound(message) => {
                 (StatusCode::NOT_FOUND, 40400, message)
             }

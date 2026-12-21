@@ -203,6 +203,13 @@ it cannot be proven and the resume fails.
 
 Fail closed if continuity cannot be proven. Do not display a recovered state unless the server returns a successful resume.
 
+## LiveObjects across nodes
+
+Use a [shared object store](/docs/server/live-objects#shared-storage) on all
+nodes that serve LiveObjects. The HTTP-only role can apply operations through that store.
+Native subscribers can receive one snapshot for multiple remote changes. Object updates
+have their own serial and resynchronize independently from message history and replay.
+
 ## Push fanout at scale
 
 Push notification fanout is queue-oriented. A realtime publish and a push publish may target the same logical event, but they have different latency, retry, and delivery semantics.

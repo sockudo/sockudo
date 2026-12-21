@@ -377,13 +377,13 @@ import Network
     if let channel = channels.removeValue(forKey: name) {
       channel.clearUnsentEvents()
       switch channel.subscriptionState {
-      case .unsubscribed:
-        break
-      case .authorizing:
+      case .unsubscribed, .authorizing:
         channel.disconnect()
       case .subscribing:
         channel.subscriptionState = .subscribing(cancelled: true)
         cancelledPendingChannels[name] = channel
+        // The channel must await its server reply, but object requests can stop now.
+        channel.disconnectLiveObjects()
       case .subscribed:
         channel.unsubscribe()
       }

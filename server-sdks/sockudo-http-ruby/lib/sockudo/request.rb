@@ -126,6 +126,8 @@ module Sockudo
     end
 
     def symbolize_first_level(hash)
+      return deep_symbolize(hash) unless hash.is_a?(Hash)
+
       hash.each_with_object({}) do |(key, value), result|
         result[key.to_sym] = deep_symbolize(value)
       end

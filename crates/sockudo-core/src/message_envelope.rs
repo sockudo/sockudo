@@ -102,6 +102,10 @@ pub struct MessageEnvelope {
     pub message_serial: Option<MessageSerial>,
     pub version: Option<VersionOperationMetadata>,
     pub idempotency: Option<PublishIdempotencyMetadata>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stream_sequence: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub patches: Option<std::sync::Arc<crate::version_store::MessagePatches>>,
 }
 
 impl MessageEnvelope {
@@ -134,6 +138,8 @@ impl MessageEnvelope {
             message_serial: None,
             version: None,
             idempotency: None,
+            stream_sequence: None,
+            patches: None,
         })
     }
 

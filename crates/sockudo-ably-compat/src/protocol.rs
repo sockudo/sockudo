@@ -2,9 +2,9 @@
 
 use base64::Engine as _;
 use serde::{Deserialize, Deserializer, Serialize};
+use sockudo_core::version_store::MessagePatches;
 use sonic_rs::Value;
 use std::collections::HashMap;
-#[cfg(feature = "delta")]
 use std::sync::Arc;
 
 use crate::codec::WireValue;
@@ -27,6 +27,8 @@ pub(crate) const ACTION_PRESENCE: u8 = 14;
 pub(crate) const ACTION_MESSAGE: u8 = 15;
 pub(crate) const ACTION_SYNC: u8 = 16;
 pub(crate) const ACTION_AUTH: u8 = 17;
+pub(crate) const ACTION_OBJECT: u8 = 19;
+pub(crate) const ACTION_OBJECT_SYNC: u8 = 20;
 pub(crate) const ACTION_ANNOTATION: u8 = 21;
 
 pub(crate) const FLAG_HAS_PRESENCE: u64 = 1 << 0;
@@ -50,6 +52,7 @@ pub(crate) const MESSAGE_UPDATE: u8 = 1;
 pub(crate) const MESSAGE_DELETE: u8 = 2;
 pub(crate) const MESSAGE_SUMMARY: u8 = 4;
 pub(crate) const MESSAGE_APPEND: u8 = 5;
+pub(crate) const MESSAGE_PATCH: u8 = 6;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum AblyMessageProjection {
@@ -78,6 +81,7 @@ pub(crate) fn empty_protocol_message(action: u8) -> AblyProtocolMessage {
         messages: None,
         presence: None,
         annotations: None,
+        state: None,
         auth: None,
         connection_details: None,
         params: None,
@@ -168,6 +172,8 @@ pub(crate) struct AblyTokenRequest {
 #[derive(Debug, Serialize, Deserialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct AblyErrorInfo {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) detail: Option<Value>,
     pub(crate) message: String,
     pub(crate) code: u32,
     pub(crate) status_code: u16,
@@ -179,6 +185,10 @@ pub(crate) struct AblyConnectionDetails {
     pub(crate) client_id: Option<String>,
     pub(crate) connection_key: String,
     pub(crate) connection_state_ttl: u64,
+    #[serde(default)]
+    pub(crate) site_code: String,
+    #[serde(default, rename = "objectsGCGracePeriod")]
+    pub(crate) objects_gc_grace_period: u64,
     pub(crate) max_idle_interval: u64,
     pub(crate) max_message_size: u64,
     pub(crate) max_frame_size: u64,
@@ -212,6 +222,8 @@ pub(crate) struct AblyProtocolMessage {
     pub(crate) presence: Option<Vec<AblyPresenceMessage>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) annotations: Option<Vec<AblyAnnotation>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) state: Option<WireValue>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[serde(default, deserialize_with = "deserialize_optional_wire_value")]
     pub(crate) auth: Option<Value>,
@@ -301,6 +313,8 @@ pub(crate) struct AblyMessage {
     pub(crate) name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) data: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) patches: Option<Arc<MessagePatches>>,
     /// Exact encoded JSON bytes retained for delta chaining. This is projection
     /// metadata only and is never exposed on the Ably wire.
     #[cfg(feature = "delta")]
@@ -342,6 +356,7 @@ struct RawAblyMessage {
     timestamp: Option<i64>,
     extras: Option<WireValue>,
     serial: Option<String>,
+    patches: Option<Arc<MessagePatches>>,
     action: Option<MessageActionWire>,
     #[serde(alias = "operation")]
     version: Option<AblyMessageVersion>,
@@ -364,6 +379,7 @@ impl MessageActionWire {
                 "message.delete" => Some(MESSAGE_DELETE),
                 "message.summary" => Some(MESSAGE_SUMMARY),
                 "message.append" => Some(MESSAGE_APPEND),
+                "message.patch" => Some(MESSAGE_PATCH),
                 _ => None,
             },
         }
@@ -405,6 +421,7 @@ impl<'de> Deserialize<'de> for AblyMessage {
                 .transpose()?,
             annotations: None,
             serial: raw.serial,
+            patches: raw.patches,
             action: raw.action.and_then(MessageActionWire::value),
             version,
         })
@@ -450,6 +467,8 @@ where
 #[derive(Debug, Serialize, Deserialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct AblyMessageVersion {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) sequence: Option<u64>,
     #[serde(default)]
     pub(crate) serial: String,
     #[serde(skip_serializing_if = "Option::is_none")]

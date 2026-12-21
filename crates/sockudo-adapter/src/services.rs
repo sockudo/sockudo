@@ -456,6 +456,8 @@ pub struct MutableMessageResult {
 
 #[derive(Serialize)]
 struct MutationFingerprint<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sequence: Option<u64>,
     app_id: &'a str,
     channel: &'a str,
     message_serial: &'a str,
@@ -482,7 +484,7 @@ impl MutableMessageService {
 
     fn mutation_kind(mutation: &VersionMutation) -> MutationKind {
         match mutation {
-            VersionMutation::Update(_) => MutationKind::Update,
+            VersionMutation::Update(_) | VersionMutation::Patch(_) => MutationKind::Update,
             VersionMutation::Delete(_) => MutationKind::Delete,
             VersionMutation::Append(_) => MutationKind::Append,
         }
@@ -511,6 +513,7 @@ impl MutableMessageService {
         message_serial: &MessageSerial,
         actor: &MutableMessageActor,
         operation: &MutableMessageOperation,
+        sequence: Option<u64>,
     ) -> Result<Option<PublishIdempotencyMetadata>> {
         let Some(operation_id) = operation.operation_id.as_deref() else {
             return Ok(None);
@@ -522,6 +525,7 @@ impl MutableMessageService {
         }
         let action = operation.mutation.action();
         let bytes = sonic_rs::to_vec(&MutationFingerprint {
+            sequence,
             app_id,
             channel,
             message_serial: message_serial.as_str(),
@@ -648,10 +652,30 @@ impl MutableMessageService {
         actor: MutableMessageActor,
         operation: MutableMessageOperation,
     ) -> Result<MutableMessageResult> {
+        self.apply_with_sequence(app, channel, message_serial, actor, operation, None)
+            .await
+    }
+
+    /// Check the writer's sequence after authorization and on every CAS retry.
+    pub async fn apply_with_sequence(
+        &self,
+        app: &App,
+        channel: &str,
+        message_serial: MessageSerial,
+        actor: MutableMessageActor,
+        operation: MutableMessageOperation,
+        sequence: Option<u64>,
+    ) -> Result<MutableMessageResult> {
         let actor_client_id =
             Self::actor_client_id(&actor, operation.requested_client_id.as_deref())?;
-        let idempotency =
-            Self::operation_idempotency(&app.id, channel, &message_serial, &actor, &operation)?;
+        let idempotency = Self::operation_idempotency(
+            &app.id,
+            channel,
+            &message_serial,
+            &actor,
+            &operation,
+            sequence,
+        )?;
         let kind = Self::mutation_kind(&operation.mutation);
         let limits = self.limits(channel);
 
@@ -676,6 +700,20 @@ impl MutableMessageService {
                 capabilities: actor.capabilities.as_ref(),
                 privileged_server: actor.privileged_server,
             })?;
+            let Some(expected) = VersionPrecondition::for_write(&current, sequence)? else {
+                let stream_id = current
+                    .envelope
+                    .as_ref()
+                    .and_then(|env| env.stream_id.clone())
+                    .ok_or_else(|| {
+                        Error::InvalidMessageFormat("missing message stream identity".into())
+                    })?;
+                return Ok(MutableMessageResult {
+                    record: current,
+                    stream_id,
+                    duplicate: true,
+                });
+            };
             let version_client_id = match grant {
                 MutationGrant::Own => actor_client_id.clone(),
                 MutationGrant::Any => operation
@@ -693,7 +731,7 @@ impl MutableMessageService {
                 app_id: app.id.clone(),
                 channel: channel.to_string(),
                 message_serial: message_serial.clone(),
-                expected: VersionPrecondition::from_record(&current),
+                expected,
                 version: VersionMetadata {
                     serial: version_serial,
                     client_id: version_client_id,
@@ -863,6 +901,7 @@ mod tests {
             &message_serial,
             &MutableMessageActor::default(),
             &base,
+            None,
         )
         .unwrap()
         .unwrap()
@@ -876,6 +915,7 @@ mod tests {
             &message_serial,
             &MutableMessageActor::default(),
             &changed_serial,
+            None,
         )
         .unwrap()
         .unwrap()
@@ -890,6 +930,7 @@ mod tests {
             &message_serial,
             &MutableMessageActor::default(),
             &changed_timestamp,
+            None,
         )
         .unwrap()
         .unwrap()
@@ -905,6 +946,7 @@ mod tests {
                 ..Default::default()
             },
             &changed_timestamp,
+            None,
         )
         .unwrap()
         .unwrap()

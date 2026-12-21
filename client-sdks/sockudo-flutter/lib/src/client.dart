@@ -17,6 +17,8 @@ import 'protocol_codec.dart';
 import 'protocol_prefix.dart';
 import 'support.dart';
 
+part 'live_objects.dart';
+
 int _nextGeneratedMessageId = 0;
 
 final math.Random _random = math.Random();
@@ -274,6 +276,7 @@ class SockudoClient {
       return;
     }
 
+    channel._object?._disconnect();
     if (channel.subscriptionPending) {
       channel.subscriptionCancelled = true;
       return;
@@ -315,14 +318,23 @@ class SockudoClient {
     _webSocket?.sink.close(ws_status.normalClosure);
     _webSocket = null;
     _currentTransport = null;
-    for (final channel in _channels.values) {
-      channel._disconnect();
-    }
+    _disconnectChannels();
     _deduplicator?.clear();
     _updateState(ConnectionState.disconnected);
   }
 
   void signIn() => user.signIn();
+
+  void _disconnectChannels() {
+    _channels.removeWhere((name, channel) {
+      channel._disconnect();
+      // The late subscription reply can no longer arrive on this socket.
+      if (!channel.subscriptionCancelled) return false;
+      _channelPositions.remove(name);
+      _deltaManager?.clearChannelState(name);
+      return true;
+    });
+  }
 
   DeltaStats? getDeltaStats() => _deltaManager?.getStats();
 
@@ -811,9 +823,7 @@ class SockudoClient {
     _socketSubscription?.cancel();
     _socketSubscription = null;
     _webSocket = null;
-    for (final channel in _channels.values) {
-      channel._disconnect();
-    }
+    _disconnectChannels();
 
     final action = _closeAction(code);
     switch (action) {
@@ -1011,6 +1021,9 @@ class SockudoClient {
 }
 
 class SockudoChannel {
+  RealtimeObject? _object;
+  RealtimeObject get object => _object ??= RealtimeObject._(this);
+
   SockudoChannel({required this.name, required this.client})
     : _dispatcher = EventDispatcher(
         failThrough: (eventName, _) =>
@@ -1090,6 +1103,7 @@ class SockudoChannel {
 
     try {
       final auth = await _authorize(client.socketId ?? '');
+      if (!identical(client.channel(name), this)) return;
       final payload = <String, Object?>{'auth': auth.auth, 'channel': name};
       if (auth.channelData != null) {
         payload['channel_data'] = auth.channelData;
@@ -1116,6 +1130,10 @@ class SockudoChannel {
       client._sendEvent(client._p.event('subscribe'), payload, null);
     } catch (error) {
       subscriptionPending = false;
+      if (subscriptionCancelled) {
+        if (identical(client.channel(name), this)) client.unsubscribe(name);
+        return;
+      }
       _dispatcher.emit(client._p.event('subscription_error'), <String, Object?>{
         'type': 'AuthError',
         'error': error.toString(),
@@ -1131,6 +1149,7 @@ class SockudoChannel {
   }
 
   void _disconnect() {
+    _object?._disconnect();
     isSubscribed = false;
     subscriptionPending = false;
     attachSerial = null;

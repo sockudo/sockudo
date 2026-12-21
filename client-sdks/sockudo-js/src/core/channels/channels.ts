@@ -56,7 +56,9 @@ export default class Channels {
 
   /** Proxies disconnection signal to all channels. */
   disconnect() {
-    Collections.objectApply(this.channels, function (channel) {
+    Collections.objectApply(this.channels, (channel) => {
+      // A cancelled pending subscription cannot receive its reply after socket loss.
+      if (channel.subscriptionCancelled) this.remove(channel.name);
       channel.disconnect();
     });
   }

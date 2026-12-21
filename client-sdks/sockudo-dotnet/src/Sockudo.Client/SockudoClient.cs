@@ -208,6 +208,7 @@ public sealed class SockudoClient : IAsyncDisposable
         if (channel.SubscriptionPending)
         {
             channel.SubscriptionCancelled = true;
+            channel.DisconnectObjects();
         }
         else if (channel.IsSubscribed)
         {
@@ -217,6 +218,7 @@ public sealed class SockudoClient : IAsyncDisposable
         else
         {
             _channels.Remove(channelName);
+            channel.Disconnect();
         }
 
         _channelPositions.Remove(channelName);
@@ -277,14 +279,21 @@ public sealed class SockudoClient : IAsyncDisposable
             socket.Dispose();
         }
 
-        foreach (var channel in _channels.Values)
-        {
-            channel.Disconnect();
-        }
+        DisconnectChannels();
 
         SocketId = null;
         User.Cleanup();
         UpdateState(ConnectionState.Disconnected);
+    }
+
+    private void DisconnectChannels()
+    {
+        foreach (var channel in _channels.Values.ToArray())
+        {
+            if (channel.SubscriptionCancelled && Channel(channel.Name) == channel)
+                _channels.Remove(channel.Name);
+            channel.Disconnect();
+        }
     }
 
     public async Task<bool> SendEventAsync(string eventName, object? data, string? channelName = null, CancellationToken cancellationToken = default)
@@ -774,10 +783,7 @@ public sealed class SockudoClient : IAsyncDisposable
         ClearUnavailableTimer();
         SocketId = null;
 
-        foreach (var channel in _channels.Values)
-        {
-            channel.Disconnect();
-        }
+        DisconnectChannels();
 
         User.Cleanup();
 
@@ -1872,8 +1878,11 @@ public class SockudoChannel
     {
         Name = name;
         Client = client;
+        _object = new(() => new RealtimeObject(this));
     }
 
+    private readonly Lazy<RealtimeObject> _object;
+    public RealtimeObject Object => _object.Value;
     public string Name { get; }
     public SockudoClient Client { get; }
     public FilterNode? Filter { get; internal set; }
@@ -1981,10 +1990,16 @@ public class SockudoChannel
         }
     }
 
+    internal void DisconnectObjects()
+    {
+        if (_object.IsValueCreated) Object.Disconnect();
+    }
+
     public async Task UnsubscribeAsync()
     {
         IsSubscribed = false;
         AttachSerial = null;
+        DisconnectObjects();
         await Client.SendEventAsync(ClientPrefix().Event("unsubscribe"), new Dictionary<string, object?> { ["channel"] = Name }).ConfigureAwait(false);
     }
 
@@ -1993,6 +2008,7 @@ public class SockudoChannel
         IsSubscribed = false;
         SubscriptionPending = false;
         AttachSerial = null;
+        DisconnectObjects();
     }
 
     internal virtual void Handle(SockudoEvent @event)
@@ -2048,6 +2064,7 @@ public class SockudoChannel
 
     internal void ForceResubscribe()
     {
+        if (SubscriptionCancelled) return;
         IsSubscribed = false;
         SubscriptionPending = false;
         SubscribeIfPossible();
@@ -2166,7 +2183,7 @@ public sealed class PresenceChannel : PrivateChannel
     internal override void Handle(SockudoEvent @event)
     {
         var prefix = ClientPrefix();
-        if (@event.Event == prefix.Internal("subscription_succeeded"))
+        if (@event.Event == prefix.Internal("subscription_succeeded") && !SubscriptionCancelled)
         {
             SubscriptionPending = false;
             IsSubscribed = true;

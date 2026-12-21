@@ -410,8 +410,8 @@ enforced through the same rate limiter driver whenever `[rate_limiter] enabled =
 
 | App limit | Counts | Over the limit |
 | --- | --- | --- |
-| `max_backend_events_per_second` | Events published with `POST /apps/{appId}/events` (1 each) and `POST /apps/{appId}/batch_events` (1 per event in the batch). | `429` with `Retry-After` |
-| `max_read_requests_per_second` | Signed `GET` (and `HEAD`) requests under `/apps/{appId}/...` (channels, users, history, presence history, message versions). | `429` with `Retry-After` |
+| `max_backend_events_per_second` | One unit per published event in `/events` or `/batch_events` and per submitted operation in a native or Ably LiveObjects `POST`. | `429` with `Retry-After` |
+| `max_read_requests_per_second` | One unit per signed `GET` or `HEAD` under `/apps/{appId}/...` and per Ably LiveObjects `GET` or `HEAD`. | `429` with `Retry-After` |
 
 An unset or `0` limit is unlimited. The default app created from `SOCKUDO_DEFAULT_APP_*`
 environment variables sets both to `100` unless overridden. Message mutations, annotations, and
@@ -419,8 +419,9 @@ revocations are not counted. If the limiter backend is unavailable, requests are
 whose cost does not fit in the remaining budget (for example, an oversized batch) is rejected
 without consuming any of it.
 
-These limits apply to the Pusher-compatible signed HTTP API only; the Ably-compatible REST routes
-are not subject to them.
+The signed HTTP API and Ably LiveObjects share the same per-app budgets. Ably routes
+include `/channels/{channel}/object`, its `/objects` alias and reads by object ID at
+`/channels/{channel}/object/{objectId}`. Other Ably REST routes are outside these budgets.
 
 ## Environment variables
 
