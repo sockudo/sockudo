@@ -10,7 +10,7 @@ import type Reachability from "../src/core/reachability";
 import type Strategy from "../src/core/strategies/strategy";
 import type Timeline from "../src/core/timeline/timeline";
 import type TransportConnection from "../src/core/transports/transport_connection";
-import { createDeferred, flushMicrotasks, retryCount } from "./reconnect-helpers";
+import { createDeferred, fakeConnection, flushMicrotasks, retryCount } from "./reconnect-helpers";
 
 const createdManagers: ConnectionManager[] = [];
 
@@ -259,20 +259,20 @@ describe("connection manager reconnection", () => {
     expect(backoffPath.manager.state).toBe("reconnecting");
     expect(backoffPath.callbacks).toHaveLength(4);
 
-    // A duplicate online while the new healthy runner is active must not tear it down.
-    backoffPath.network.emit("online");
-    await vi.advanceTimersByTimeAsync(0);
-    expect(backoffPath.runners[3].abort).not.toHaveBeenCalled();
-    expect(backoffPath.callbacks).toHaveLength(4);
-
-    // Next backoff uses the reset counter (0s instead of 9s).
+    // Next backoff uses the reset counter (1s instead of 9s).
     backoffPath.callbacks[3](null, { action: "backoff" });
-    expect(lastRetryDelay(backoffPath.timeline)).toBe(0);
+    expect(lastRetryDelay(backoffPath.timeline)).toBe(1000);
   });
 
-  it("keeps budget-exhausted disconnected on online", async () => {
+  it("resumes from budget-exhausted disconnected on online and resets attempts", async () => {
     vi.useFakeTimers();
-    const { callbacks, manager, network, timeline } = createManager({ maxReconnectAttempts: 1 });
+    const onDisconnect = vi.fn();
+    const onAttemptInvalidated = vi.fn();
+    const { callbacks, manager, network, timeline } = createManager({
+      maxReconnectAttempts: 1,
+      onDisconnect,
+      onAttemptInvalidated,
+    });
 
     manager.connect();
     callbacks[0](null, { action: "backoff" });
@@ -281,32 +281,55 @@ describe("connection manager reconnection", () => {
 
     expect(manager.state).toBe("disconnected");
     expect(callbacks).toHaveLength(2);
+    // Budget exhaustion invalidates token/attempt work without running terminal onDisconnect.
+    expect(onDisconnect).not.toHaveBeenCalled();
+    expect(onAttemptInvalidated).toHaveBeenCalled();
 
     timeline.info.mockClear();
     network.emit("online");
     await vi.advanceTimersByTimeAsync(0);
 
+    expect(manager.state).toBe("reconnecting");
+    expect(callbacks).toHaveLength(3);
+    expect(retryCount(timeline)).toBe(1);
+
+    // Budget was reset on online, so one more backoff exhausts again.
+    callbacks[2](null, { action: "backoff" });
     expect(manager.state).toBe("disconnected");
-    expect(callbacks).toHaveLength(2);
-    expect(retryCount(timeline)).toBe(0);
+
+    // Also verify recovery after offline watchdog expiries exhaust default maxReconnectAttempts.
+    const offline = createManager({ maxReconnectAttempts: 2, unavailableTimeout: 1000 });
+    offline.manager.connect();
+    await vi.advanceTimersByTimeAsync(1000); // attempt 0 -> unavailable -> 0ms retry (attempt 1)
+    await vi.advanceTimersToNextTimerAsync();
+    await vi.advanceTimersByTimeAsync(1000); // attempt 1 -> unavailable -> 1s retry (attempt 2)
+    await vi.advanceTimersByTimeAsync(1000);
+    await vi.advanceTimersByTimeAsync(1000); // attempt 2 -> unavailable -> exhausted
+    expect(offline.manager.state).toBe("disconnected");
+    expect(offline.callbacks).toHaveLength(3);
+
+    offline.network.emit("online");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(offline.manager.state).toBe("reconnecting");
+    expect(offline.callbacks).toHaveLength(4);
   });
 
-  it("does not abort or duplicate an active initial or reconnect strategy runner on online", async () => {
+  it("aborts stalled initial and reconnect strategy runners on online and retries immediately", async () => {
     vi.useFakeTimers();
 
-    // Active initial attempt
+    // Active initial attempt stalled on dead interface
     const initial = createManager({ maxReconnectAttempts: null });
     initial.manager.connect();
     expect(initial.callbacks).toHaveLength(1);
 
     initial.network.emit("online");
+    expect(initial.runners[0].abort).toHaveBeenCalledTimes(1);
     await vi.advanceTimersByTimeAsync(0);
 
-    expect(initial.manager.state).toBe("connecting");
-    expect(initial.runners[0].abort).not.toHaveBeenCalled();
-    expect(initial.callbacks).toHaveLength(1);
+    expect(initial.manager.state).toBe("reconnecting");
+    expect(initial.callbacks).toHaveLength(2);
 
-    // Active reconnect attempt: does not tear down runner, and resets budget for a future failure
+    // Active reconnect attempt: aborts stalled runner, retries immediately, and resets attempt budget
     const reconnect = createManager({ maxReconnectAttempts: 2 });
     reconnect.manager.connect();
     reconnect.callbacks[0](null, { action: "backoff" });
@@ -315,37 +338,50 @@ describe("connection manager reconnection", () => {
     expect(reconnect.callbacks).toHaveLength(2);
 
     reconnect.network.emit("online");
+    expect(reconnect.runners[1].abort).toHaveBeenCalledTimes(1);
     await vi.advanceTimersByTimeAsync(0);
 
     expect(reconnect.manager.state).toBe("reconnecting");
-    expect(reconnect.runners[1].abort).not.toHaveBeenCalled();
-    expect(reconnect.callbacks).toHaveLength(2);
+    expect(reconnect.callbacks).toHaveLength(3);
 
-    // Next backoff uses the reset counter (0s delay instead of 1s).
-    reconnect.callbacks[1](null, { action: "backoff" });
-    expect(lastRetryDelay(reconnect.timeline)).toBe(0);
+    // Budget was reset to 0 before retryIn(0) consumed attempt 1, so next backoff is 1s (still within max=2).
+    reconnect.callbacks[2](null, { action: "backoff" });
+    expect(lastRetryDelay(reconnect.timeline)).toBe(1000);
   });
 
-  it("does not cancel or restart a pending async beforeConnect on online", async () => {
+  it("aborts a hung async beforeConnect on online and retries immediately", async () => {
     vi.useFakeTimers();
-    const deferred = createDeferred<void>();
-    const beforeConnect = vi.fn(() => deferred.promise);
+    const first = createDeferred<void>();
+    const second = createDeferred<void>();
+    let calls = 0;
+    const beforeConnect = vi.fn(() => {
+      calls += 1;
+      return calls === 1 ? first.promise : second.promise;
+    });
+    const onAttemptInvalidated = vi.fn();
 
-    const { callbacks, manager, network } = createManager({ beforeConnect });
+    const { callbacks, manager, network } = createManager({
+      beforeConnect,
+      onAttemptInvalidated,
+    });
     manager.connect();
     expect(beforeConnect).toHaveBeenCalledTimes(1);
 
     network.emit("online");
+    expect(onAttemptInvalidated).toHaveBeenCalledTimes(1);
     await vi.advanceTimersByTimeAsync(0);
-    expect(beforeConnect).toHaveBeenCalledTimes(1);
-    expect(callbacks).toHaveLength(0);
-    expect(manager.state).toBe("connecting");
+    expect(beforeConnect).toHaveBeenCalledTimes(2);
+    expect(manager.state).toBe("reconnecting");
 
-    deferred.resolve();
+    // Stale preparation resolution must not launch an extra socket.
+    first.resolve();
     await flushMicrotasks();
-    expect(beforeConnect).toHaveBeenCalledTimes(1);
+    expect(callbacks).toHaveLength(0);
+
+    second.resolve();
+    await flushMicrotasks();
     expect(callbacks).toHaveLength(1);
-    expect(manager.state).toBe("connecting");
+    expect(manager.state).toBe("reconnecting");
   });
 
   it("deduplicates repeated online events while an immediate retry is already pending", async () => {
@@ -376,25 +412,21 @@ describe("connection manager reconnection", () => {
     expect(lastRetryDelay(timeline)).toBe(1000);
   });
 
-  it("preserves an active attempt on online before expiry and retries immediately during unavailable backoff", async () => {
+  it("aborts a stalled attempt on online before expiry and retries immediately during unavailable backoff", async () => {
     vi.useFakeTimers();
 
-    // Active attempt before watchdog expiry: online resets attempts without tearing down runner.
+    // Active attempt before watchdog expiry: online aborts the stalled runner immediately.
     const active = createManager({ maxReconnectAttempts: null, unavailableTimeout: 10_000 });
     active.manager.connect();
     await vi.advanceTimersByTimeAsync(5000);
     active.network.emit("online");
+    expect(active.runners[0].abort).toHaveBeenCalledTimes(1);
     await vi.advanceTimersByTimeAsync(0);
-    expect(active.runners[0].abort).not.toHaveBeenCalled();
-    expect(active.callbacks).toHaveLength(1);
-    expect(active.manager.state).toBe("connecting");
-
-    // After two watchdog expiries, attempt 2 is waiting in a 1s unavailable backoff:
-    // online cancels that backoff and retries immediately without waiting 1s.
-    await vi.advanceTimersByTimeAsync(5000); // t=10s: attempt 1 expires -> unavailable + 0ms retry
-    expect(active.manager.state).toBe("unavailable");
-    await vi.advanceTimersToNextTimerAsync(); // flush nested 0ms retry -> attempt 2
     expect(active.callbacks).toHaveLength(2);
+    expect(active.manager.state).toBe("reconnecting");
+
+    // After two watchdog expiries, the attempt is waiting in a 1s unavailable backoff:
+    // online cancels that backoff and retries immediately without waiting 1s.
     await vi.advanceTimersByTimeAsync(10_000); // attempt 2 expires -> unavailable + 1s backoff
     expect(active.manager.state).toBe("unavailable");
     expect(lastRetryDelay(active.timeline)).toBe(1000);
@@ -1122,7 +1154,7 @@ describe("connection manager reconnection", () => {
     const disconnectCase = createManager({
       unavailableTimeout: 1000,
       beforeConnect: () => new Promise<void>(() => {}),
-      onBeforeConnectAborted: () => disconnectController.abort(),
+      onAttemptInvalidated: () => disconnectController.abort(),
     });
     disconnectController.signal.addEventListener("abort", () =>
       disconnectCase.manager.disconnect(),
@@ -1142,7 +1174,7 @@ describe("connection manager reconnection", () => {
         preparationCalls += 1;
         return preparationCalls === 1 ? new Promise<void>(() => {}) : Promise.resolve();
       },
-      onBeforeConnectAborted: () => restartController.abort(),
+      onAttemptInvalidated: () => restartController.abort(),
     });
     restartController.signal.addEventListener("abort", () => {
       restartCase.manager.disconnect();
@@ -1224,7 +1256,8 @@ function createManager(
     reconnectJitter: number;
     retryJitterMs: number;
     beforeConnect: (reason: "initial" | "reconnect") => void | Promise<void>;
-    onBeforeConnectAborted: () => void;
+    onAttemptInvalidated: () => void;
+    onDisconnect: () => void;
     strategy: Strategy;
   }> = {},
 ) {
@@ -1263,7 +1296,8 @@ function createManager(
     reconnectJitter: overrides.reconnectJitter ?? 0,
     retryJitterMs: overrides.retryJitterMs ?? 0,
     beforeConnect: overrides.beforeConnect,
-    onBeforeConnectAborted: overrides.onBeforeConnectAborted,
+    onAttemptInvalidated: overrides.onAttemptInvalidated,
+    onDisconnect: overrides.onDisconnect,
   });
   createdManagers.push(manager);
 
@@ -1282,18 +1316,4 @@ function realConnection(id: string) {
 
   const connection = new Connection(id, transport);
   return { connection, transport };
-}
-
-function fakeConnection() {
-  const connection = new EventsDispatcher() as EventsDispatcher & {
-    id: string;
-    activityTimeout: number;
-    handlesActivityChecks: () => boolean;
-    close: () => void;
-  };
-  connection.id = "1.1";
-  connection.activityTimeout = 120_000;
-  connection.handlesActivityChecks = () => true;
-  connection.close = vi.fn();
-  return connection;
 }

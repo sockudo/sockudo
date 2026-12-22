@@ -185,7 +185,7 @@ export default class Sockudo {
         options.authCallback || options.authUrl
           ? (reason) => this.prepareCapabilityToken(reason)
           : undefined,
-      onBeforeConnectAborted:
+      onAttemptInvalidated:
         options.authCallback || options.authUrl
           ? () => this.invalidateCapabilityTokenRequest()
           : undefined,

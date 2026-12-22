@@ -1,3 +1,6 @@
+import { vi } from "vitest";
+import EventsDispatcher from "../src/core/events/dispatcher";
+
 export interface Deferred<T> {
   promise: Promise<T>;
   resolve: (value: T | PromiseLike<T>) => void;
@@ -24,4 +27,18 @@ export function retryCount(timeline: {
   info: { mock: { calls: Array<Array<{ action?: string }>> } };
 }): number {
   return timeline.info.mock.calls.filter(([entry]) => entry?.action === "retry").length;
+}
+
+export function fakeConnection(id = "1.1") {
+  const connection = new EventsDispatcher() as EventsDispatcher & {
+    id: string;
+    activityTimeout: number;
+    handlesActivityChecks: () => boolean;
+    close: () => void;
+  };
+  connection.id = id;
+  connection.activityTimeout = 120_000;
+  connection.handlesActivityChecks = () => true;
+  connection.close = vi.fn();
+  return connection;
 }

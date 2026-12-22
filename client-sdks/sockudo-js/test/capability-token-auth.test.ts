@@ -1,8 +1,10 @@
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import Runtime from "runtime";
 import { validateOptions } from "../src/core/options";
 import type { AuthTokenCallback } from "../src/core/options";
+import type Reachability from "../src/core/reachability";
 import type Strategy from "../src/core/strategies/strategy";
-import { createDeferred, flushMicrotasks } from "./reconnect-helpers";
+import { createDeferred, fakeConnection, flushMicrotasks } from "./reconnect-helpers";
 import EventsDispatcher from "../src/core/events/dispatcher";
 import {
   authTokenRefreshDelay,
@@ -276,7 +278,7 @@ describe("Protocol V2 capability-token auth", () => {
     callbacks[0](null, {
       action: "connected",
       activityTimeout: 120_000,
-      connection: fakeConnection(),
+      connection: fakeConnection("token-socket"),
     });
     expect(client.connection.state).toBe("connected");
 
@@ -439,21 +441,54 @@ describe("Protocol V2 capability-token auth", () => {
     await flushMicrotasks(8);
     expect(client.config.authToken).toBeUndefined();
   });
-});
 
-function fakeConnection() {
-  const connection = new EventsDispatcher() as EventsDispatcher & {
-    id: string;
-    activityTimeout: number;
-    handlesActivityChecks: () => boolean;
-    close: () => void;
-  };
-  connection.id = "token-socket";
-  connection.activityTimeout = 120_000;
-  connection.handlesActivityChecks = () => true;
-  connection.close = vi.fn();
-  return connection;
-}
+  it("aborts a hung token request on online and immediately fetches a fresh reconnect token", async () => {
+    vi.useFakeTimers();
+    const network = new EventsDispatcher() as EventsDispatcher & Reachability;
+    network.isOnline = () => true;
+    vi.spyOn(Runtime, "getNetwork").mockReturnValue(network);
+
+    const first = createDeferred<string>();
+    const second = createDeferred<string>();
+    const reasons: string[] = [];
+    const signals: AbortSignal[] = [];
+    let calls = 0;
+    const { callbacks, client } = createTokenClient({
+      unavailableTimeout: 60_000,
+      authCallback: (request) => {
+        reasons.push(request.reason);
+        if (request.signal) signals.push(request.signal);
+        calls += 1;
+        return calls === 1 ? first.promise : second.promise;
+      },
+    });
+
+    client.connect();
+    expect(reasons).toEqual(["initial"]);
+    expect(signals).toHaveLength(1);
+    expect(signals[0].aborted).toBe(false);
+
+    // Network comes back online while initial auth is hung: abort immediately, don't wait 60s.
+    network.emit("online");
+    expect(signals[0].aborted).toBe(true);
+    await vi.advanceTimersByTimeAsync(0);
+    await flushMicrotasks(8);
+
+    expect(reasons).toEqual(["initial", "reconnect"]);
+    expect(signals).toHaveLength(2);
+    expect(signals[1].aborted).toBe(false);
+
+    first.resolve("stale-token");
+    await flushMicrotasks(8);
+    expect(client.config.authToken).toBeUndefined();
+    expect(callbacks).toHaveLength(0);
+
+    second.resolve("fresh-token");
+    await flushMicrotasks(8);
+    expect(client.config.authToken).toBe("fresh-token");
+    expect(callbacks).toHaveLength(1);
+  });
+});
 
 function makeJwt(sub: string): string {
   const payload = Buffer.from(JSON.stringify({ sub, iat: 100, exp: 200 })).toString("base64url");

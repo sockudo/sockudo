@@ -1,4 +1,10 @@
-import { AppendMode, Options, PresenceHistoryOptions, VersionedMessagesOptions } from "./options";
+import {
+  AppendMode,
+  Options,
+  PresenceHistoryOptions,
+  VersionedMessagesOptions,
+  validateUnavailableTimeout,
+} from "./options";
 import Defaults from "./defaults";
 import {
   ChannelAuthorizationHandler,
@@ -108,13 +114,8 @@ export function getConfig(opts: Options, sockudo): Config {
 }
 
 function resolveUnavailableTimeout(timeout: unknown): number {
-  if (timeout === undefined) {
-    return Defaults.unavailableTimeout;
-  }
-  if (typeof timeout !== "number" || !Number.isFinite(timeout) || timeout <= 0) {
-    throw new RangeError("unavailableTimeout must be a positive finite number");
-  }
-  return timeout;
+  validateUnavailableTimeout(timeout);
+  return (timeout as number | undefined) ?? Defaults.unavailableTimeout;
 }
 
 function clampJitter(jitter: number): number {

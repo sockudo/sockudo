@@ -116,6 +116,15 @@ export interface Options {
   wssPort?: number;
 }
 
+export function validateUnavailableTimeout(timeout: unknown): void {
+  if (
+    timeout !== undefined &&
+    (typeof timeout !== "number" || !Number.isFinite(timeout) || timeout <= 0)
+  ) {
+    throw new RangeError("unavailableTimeout must be a positive finite number");
+  }
+}
+
 export function validateOptions(options) {
   if (options == null) {
     throw "You must pass an options object";
@@ -140,14 +149,7 @@ export function validateOptions(options) {
   if (options.authCallback != null && typeof options.authCallback !== "function") {
     throw "authCallback must be a function";
   }
-  if (
-    options.unavailableTimeout !== undefined &&
-    (typeof options.unavailableTimeout !== "number" ||
-      !Number.isFinite(options.unavailableTimeout) ||
-      options.unavailableTimeout <= 0)
-  ) {
-    throw new RangeError("unavailableTimeout must be a positive finite number");
-  }
+  validateUnavailableTimeout(options.unavailableTimeout);
   if ("disableStats" in options) {
     Logger.warn("The disableStats option is deprecated in favor of enableStats");
   }

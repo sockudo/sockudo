@@ -33,7 +33,13 @@ export default class ConnectionManager extends EventsDispatcher {
     isUsingTLS(): boolean;
     private startConnecting;
     private abortConnecting;
-    private disconnectInternally;
+    private invalidateAttempt;
+    private cleanupAttempt;
+    private terminateConnection;
+    private handleConnectionPreparationError;
+    private handleOnline;
+    private resumeImmediatelyOnOnline;
+    private isCurrentAttempt;
     private updateStrategy;
     private retryIn;
     private reconnectDelay;

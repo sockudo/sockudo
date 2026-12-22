@@ -220,7 +220,9 @@ export default class ConnectionManager extends EventsDispatcher {
     if (reason !== "exhausted") {
       this.reconnectAttempts = 0;
     }
-    const generation = this.invalidateAttempt(this.options.onDisconnect);
+    const generation = this.invalidateAttempt(
+      reason === "exhausted" ? undefined : this.options.onDisconnect,
+    );
     if (this.isCurrentAttempt(generation)) {
       this.updateState("disconnected");
     }
@@ -298,7 +300,7 @@ export default class ConnectionManager extends EventsDispatcher {
       if (onDetached) {
         onDetached();
       } else {
-        this.options.onBeforeConnectAborted?.();
+        this.options.onAttemptInvalidated?.();
       }
     } finally {
       runner?.abort();
@@ -604,15 +606,13 @@ export default class ConnectionManager extends EventsDispatcher {
     if (
       this.disconnectReason === "manual" ||
       this.disconnectReason === "refused" ||
-      this.disconnectReason === "exhausted" ||
       this.state === "initialized" ||
       this.state === "failed" ||
       (this.options.maxReconnectAttempts !== null && this.options.maxReconnectAttempts <= 0)
     ) {
       return;
     }
-    if (this.runner || this.preparingConnection) {
-      this.reconnectAttempts = 0;
+    if (this.connection) {
       return;
     }
     if (this.retryTimer) {
@@ -621,10 +621,13 @@ export default class ConnectionManager extends EventsDispatcher {
       }
       return;
     }
-    if (this.connection) {
-      return;
-    }
-    if (this.state === "unavailable" || this.state === "connected") {
+    if (
+      this.runner ||
+      this.preparingConnection ||
+      (this.state === "disconnected" && this.disconnectReason === "exhausted") ||
+      this.state === "unavailable" ||
+      this.state === "connected"
+    ) {
       this.resumeImmediatelyOnOnline();
     }
   }
