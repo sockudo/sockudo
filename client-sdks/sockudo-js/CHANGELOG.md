@@ -1,9 +1,14 @@
 # Changelog
 
-## [Unreleased]
+## [2.5.0] - 2026-12-22
 
 ### Added
 
+* `channel.object` for LiveObjects on unencrypted Protocol V2 channels: root and path reads, maps,
+  counters, atomic batches, object-ID instances, subscriptions, and `syncing` / `synced` /
+  `disconnected` lifecycle events
+* React and Vue `useLiveObject`, `useLiveMap`, and `useLiveCounter` bindings, plus the new
+  `@sockudo/client/svelte` entry point with `liveObject`, `liveMap`, and `liveCounter` readable stores
 * `AuthTokenRequest#signal`, an optional `AbortSignal` passed to `authCallback` and forwarded to
   `authUrl` `fetch` requests so in-flight token fetches are aborted when a connection attempt is
   invalidated or disconnected
@@ -19,6 +24,11 @@
 
 ### Fixed
 
+* React and Vue framework consumers now share channel subscriptions and release only framework-owned
+  channels, so one consumer unmounting no longer disconnects other consumers or an application-owned
+  subscription
+* cancelled pending subscriptions no longer complete a late subscribe after authorization or socket
+  loss, and stale cancelled channels are removed on disconnect
 * coming back `online` now resets `reconnectAttempts`, cancels pending backoff timers, aborts
   stalled in-flight connection or token-preparation attempts, and resumes clients that entered
   `disconnected` after exhausting a non-zero `maxReconnectAttempts` budget while offline, while
