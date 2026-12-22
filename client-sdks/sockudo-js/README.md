@@ -191,8 +191,8 @@ The attempt counter resets after a successful connection, on explicit
 When `online` fires while disconnected or trying to connect, it cancels pending
 backoff timers, aborts any stalled in-flight connection or token request, and
 retries immediately—including resuming clients that entered `disconnected` after
-exhausting a non-zero `maxReconnectAttempts` budget while offline. Active
-`connected` sockets are left untouched. Explicit `disconnect()` calls,
+exhausting a non-zero `maxReconnectAttempts` budget. Active `connected` sockets
+are left untouched. Explicit `disconnect()` calls,
 server-refused disconnects, `initialized`, and `failed` states never auto-resume
 on `online`; those terminal states require an explicit `connect()`. Setting
 `maxReconnectAttempts: 0` disables automatic reconnects including `online`
