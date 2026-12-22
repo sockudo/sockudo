@@ -868,10 +868,11 @@ client.connection.bind("reconnecting", () => console.log("reconnecting"));
 ```
 
 The attempt counter resets after a successful connection, on explicit `connect()` or
-`disconnect()` calls, and when the network comes back `online`. Coming `online` cancels pending
-backoff timers to retry immediately and resumes from `disconnected` after exhausting a non-zero
-`maxReconnectAttempts` without interrupting an in-flight attempt; `maxReconnectAttempts: 0`,
-explicit `disconnect()`, server-refused disconnects, `initialized`, and `failed` never auto-resume.
+`disconnect()` calls, and when the network comes back `online`. Coming `online` during an eligible
+reconnect cancels pending backoff timers to retry immediately without interrupting an in-flight
+attempt. Explicit `disconnect()`, server-refused disconnects, retry-budget exhaustion, `initialized`,
+and `failed` never auto-resume; those terminal states require an explicit `connect()`.
+`maxReconnectAttempts: 0` disables automatic reconnects including `online` resume.
 If token preparation (`authCallback` / `authUrl` / `beforeConnect`) fails on the initial connection
 attempt, the client emits `error` and transitions to `failed`; if it fails during a reconnect
 attempt, the client emits `error` and retries with normal bounded backoff until
