@@ -31,8 +31,8 @@
   loss, and stale cancelled channels are removed on disconnect
 * coming back `online` now resets `reconnectAttempts`, cancels pending backoff timers, aborts
   stalled in-flight connection or token-preparation attempts, and resumes clients that entered
-  `disconnected` after exhausting a non-zero `maxReconnectAttempts` budget while offline, while
-  leaving active `connected` sockets, explicit `disconnect()`, server-refused disconnects,
+  `disconnected` after exhausting a non-zero `maxReconnectAttempts` budget, while leaving active
+  `connected` sockets, explicit `disconnect()`, server-refused disconnects,
   `initialized`, `failed`, and `maxReconnectAttempts: 0` untouched
 * capability-token preparation failures (`authCallback`, `authUrl`, or `beforeConnect`) during a
   reconnect now emit `error` and retry with bounded backoff instead of transitioning immediately to
