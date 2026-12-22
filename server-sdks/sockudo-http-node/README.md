@@ -135,13 +135,18 @@ await sockudo.trigger("my-channel", "my-event", { message: "hello" }, {
 
 #### Auto-generated UUID
 
-Pass `true` to have the SDK generate a UUID automatically:
+Pass `true` to have the SDK generate a UUID once for this publish call. SDK retries reuse that
+key and request body:
 
 ```javascript
 await sockudo.trigger("my-channel", "my-event", { message: "hello" }, {
   idempotency_key: true,
 })
 ```
+
+For retries across separate calls, such as queue redeliveries, use an explicit stable key derived
+from the logical operation, as shown above. A newly generated UUID does not deduplicate a later
+call.
 
 ### LiveObjects
 

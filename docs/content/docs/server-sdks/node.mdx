@@ -87,12 +87,6 @@ export const sockudo = new Sockudo({
 `encrypted` is a deprecated alias for `useTLS`; setting both throws. `encryptionMasterKey` (a raw
 32-character string) is deprecated in favour of `encryptionMasterKeyBase64`.
 
-<Callout type="note" title="Type declarations lag the runtime">
-`maxRetries` is read by the runtime but is missing from the bundled `index.d.ts`, as is
-`channelPresenceSnapshot`. In TypeScript, set `maxRetries` on an options object typed loosely, or
-assign `sockudo.maxRetries` after construction.
-</Callout>
-
 Build a client from a single connection URL kept in your secret manager:
 
 ```ts title="src/sockudo.ts"
@@ -133,7 +127,7 @@ const response = await sockudo.trigger(
 console.log(response.status, response.idempotencyKey);
 ```
 
-`trigger(channels, event, data, params?)` resolves to the `node-fetch` `Response` from the server,
+`trigger(channels, event, data, params?)` resolves to the native `fetch` `Response` from the server,
 with an `idempotencyKey` property set to the key that was sent. Non-string `data` is serialized with
 `JSON.stringify`; strings are sent as is. Event names longer than 200 characters and invalid channel
 names throw before any request is made.
@@ -194,10 +188,9 @@ Limits:
 - `private-encrypted-*` channels can only be published one channel per `trigger` call; mixing an
   encrypted channel into a multi-channel publish throws. Batch items are encrypted individually.
 
-<Callout type="warn" title="Batch items are modified in place">
-`triggerBatch` serializes or encrypts each item's `data` on the objects you pass. Build a fresh array
-for every call instead of reusing event objects across batches.
-</Callout>
+`triggerBatch` creates normalized copies of the input items, so serialization and encryption do not
+modify the array or event objects you pass. The prepared request body and idempotency keys are reused
+across SDK retries.
 
 ## Idempotency and retries
 
@@ -227,7 +220,7 @@ How this SDK sets keys:
 | --- | --- | --- |
 | `idempotency_key: "..."` on `trigger` or a batch item | One publish or batch item | Yes, when derived from business data |
 | `autoIdempotencyKey` (default `true`) | `{processId}:{serial}` per `trigger`; `{processId}:{serial}:{index}` per batch item | No, it covers only the SDK's own retries |
-| `idempotency_key: true` | A new UUID for every request attempt | No, and not across the SDK's own retries either |
+| `idempotency_key: true` | One UUID generated per publish call and reused by its SDK retries | No, generate an explicit business-derived key for application retries |
 
 `triggerBatch` sends keys per item only; it does not send a batch-level `X-Idempotency-Key`. The
 response exposes the keys it sent as `response.idempotencyKeys`.
@@ -235,8 +228,8 @@ response exposes the keys it sent as `response.idempotencyKeys`.
 `trigger` and `triggerBatch` retry automatically, immediately and without backoff, up to
 `maxRetries` total attempts, when the request fails with a network error or a `5xx` status. They do
 not retry `4xx` responses (including `429`) or requests aborted by `timeout`. Every attempt reuses
-the same idempotency key, except when you pass `idempotency_key: true`. Other methods, such as
-`get`, `post`, history, and push calls, do not retry.
+the same prepared request body and idempotency key, including when you pass `idempotency_key: true`.
+Other methods, such as `get`, `post`, history, and push calls, do not retry.
 
 <Callout type="warn" title="Prefer a business-derived key">
 The automatic key is unique per call, so a queue worker that calls `trigger` again after a crash or

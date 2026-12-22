@@ -1,3 +1,5 @@
+const assert = require("node:assert/strict");
+const http = require("node:http");
 const expect = require("expect.js");
 const nock = require("nock").default;
 const nacl = require("tweetnacl");
@@ -6,6 +8,34 @@ const sinon = require("sinon");
 
 const Sockudo = require("../../../dist/sockudo");
 const events = require("../../../dist/events");
+
+async function withRetryServer(successfulAttempt, run) {
+  nock.enableNetConnect("127.0.0.1");
+  const requests = [];
+  const server = http.createServer((request, response) => {
+    let body = "";
+    request.setEncoding("utf8");
+    request.on("data", (chunk) => {
+      body += chunk;
+    });
+    request.on("end", () => {
+      requests.push({ body, key: request.headers["x-idempotency-key"] });
+      response.writeHead(requests.length === successfulAttempt ? 200 : 500, {
+        "content-type": "application/json",
+      });
+      response.end("{}");
+    });
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+
+  try {
+    return await run(server.address().port, requests);
+  } finally {
+    server.closeAllConnections();
+    await new Promise((resolve) => server.close(resolve));
+    nock.disableNetConnect();
+  }
+}
 
 describe("Sockudo", function () {
   let sockudo;
@@ -366,6 +396,33 @@ describe("Sockudo", function () {
         .catch(done);
     });
 
+    it("should reuse a UUID idempotency key and body across retries", async function () {
+      await withRetryServer(3, async (port, requests) => {
+        const client = new Sockudo({
+          appId: 1234,
+          key: "f00d",
+          secret: "tofu",
+          host: "127.0.0.1",
+          port,
+          autoIdempotencyKey: false,
+          maxRetries: 3,
+        });
+
+        const response = await client.trigger(
+          "test_channel",
+          "my_event",
+          { some: "data " },
+          { idempotency_key: true },
+        );
+
+        assert.equal(requests.length, 3);
+        assert.equal(new Set(requests.map((request) => request.body)).size, 1);
+        assert.equal(new Set(requests.map((request) => request.key)).size, 1);
+        assert.equal(response.idempotencyKey, requests[0].key);
+        assert.match(response.idempotencyKey, /^[0-9a-f-]{36}$/);
+      });
+    });
+
     it("should respect the timeout when specified", function (done) {
       const sockudo = new Sockudo({
         appId: 1234,
@@ -525,6 +582,54 @@ describe("Sockudo", function () {
         ])
         .then(() => done())
         .catch(done);
+    });
+
+    it("should not mutate batch input and should return the keys actually sent", async function () {
+      await withRetryServer(2, async (port, requests) => {
+        const client = new Sockudo({
+          appId: 1234,
+          key: "f00d",
+          secret: "tofu",
+          host: "127.0.0.1",
+          port,
+          autoIdempotencyKey: false,
+          maxRetries: 2,
+        });
+        const batch = [
+          {
+            channel: "integration",
+            name: "event",
+            data: { value: 1 },
+            idempotency_key: true,
+          },
+          {
+            channel: "integration2",
+            name: "event2",
+            data: { value: 2 },
+            idempotency_key: "explicit-key",
+          },
+          {
+            channel: "integration3",
+            name: "event3",
+            data: { value: 3 },
+          },
+        ];
+        const original = structuredClone(batch);
+
+        const response = await client.triggerBatch(batch);
+
+        assert.deepEqual(batch, original);
+        assert.equal(requests.length, 2);
+        assert.equal(requests[0].body, requests[1].body);
+        const sent = JSON.parse(requests[0].body).batch;
+        assert.equal(typeof sent[0].idempotency_key, "string");
+        assert.equal(sent[1].idempotency_key, "explicit-key");
+        assert.equal(sent[2].idempotency_key, undefined);
+        assert.deepEqual(response.idempotencyKeys, [
+          sent[0].idempotency_key,
+          sent[1].idempotency_key,
+        ]);
+      });
     });
 
     it("should stringify data before posting", function (done) {
@@ -694,6 +799,38 @@ describe("Sockudo with encryptionMasterKey", function () {
         .trigger("private-encrypted-bla", "test_event", sentPlaintext)
         .then(() => done())
         .catch(done);
+    });
+
+    it("should reuse the encrypted payload and idempotency key across retries", async function () {
+      await withRetryServer(2, async (port, requests) => {
+        const client = new Sockudo({
+          appId: 1234,
+          key: "f00d",
+          secret: "tofu",
+          host: "127.0.0.1",
+          port,
+          encryptionMasterKeyBase64: testMasterKey,
+          autoIdempotencyKey: false,
+          maxRetries: 2,
+        });
+
+        const response = await client.trigger("private-encrypted-bla", "test_event", "Hello!", {
+          idempotency_key: "stable-key",
+        });
+
+        assert.equal(requests.length, 2);
+        assert.equal(requests[0].body, requests[1].body);
+        assert.equal(requests[0].key, "stable-key");
+        assert.equal(requests[1].key, "stable-key");
+        assert.equal(response.idempotencyKey, "stable-key");
+        const payload = JSON.parse(JSON.parse(requests[0].body).data);
+        const plaintext = nacl.secretbox.open(
+          naclUtil.decodeBase64(payload.ciphertext),
+          naclUtil.decodeBase64(payload.nonce),
+          client.channelSharedSecret("private-encrypted-bla"),
+        );
+        assert.equal(naclUtil.encodeUTF8(plaintext), '"Hello!"');
+      });
     });
   });
 

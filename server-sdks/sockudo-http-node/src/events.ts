@@ -2,7 +2,7 @@ import crypto from "crypto";
 import nacl from "tweetnacl";
 import naclUtil from "tweetnacl-util";
 import { isEncryptedChannel } from "./util";
-import type { BatchEvent, IdempotencyKey, ResponseWithIdempotency, TriggerParams } from "./types";
+import type { BatchEvent, PostOptions, ResponseWithIdempotency, TriggerParams } from "./types";
 import type Sockudo = require("./sockudo");
 
 function generateUUIDv4(): string {
@@ -17,18 +17,6 @@ function generateUUIDv4(): string {
     hex.slice(16, 20),
     hex.slice(20, 32),
   ].join("-");
-}
-
-function resolveIdempotencyKey(params?: TriggerParams): TriggerParams | undefined {
-  if (!params || params.idempotency_key === undefined) {
-    return params;
-  }
-
-  const resolved = { ...params };
-  if (resolved.idempotency_key === true) {
-    resolved.idempotency_key = generateUUIDv4();
-  }
-  return resolved;
 }
 
 function ensureJSON(data: unknown): string {
@@ -53,29 +41,47 @@ function encrypt(sockudo: Sockudo, channel: string, data: unknown): string {
   });
 }
 
-export function trigger(
+export interface PreparedTrigger {
+  options: PostOptions;
+  idempotencyKey?: string;
+}
+
+export interface PreparedBatch {
+  options: PostOptions;
+  idempotencyKeys: string[];
+}
+
+export function prepareTrigger(
   sockudo: Sockudo,
   channels: string[],
   eventName: string,
   data: unknown,
   params?: TriggerParams,
-): Promise<ResponseWithIdempotency> {
-  const resolvedParams = resolveIdempotencyKey(params);
+): PreparedTrigger {
+  const idempotencyKey =
+    params?.idempotency_key === true ? generateUUIDv4() : params?.idempotency_key;
   const headers: Record<string, string> = {};
 
-  if (resolvedParams?.idempotency_key) {
-    headers["X-Idempotency-Key"] = String(resolvedParams.idempotency_key);
+  if (idempotencyKey) {
+    headers["X-Idempotency-Key"] = idempotencyKey;
   }
 
   if (channels.length === 1 && isEncryptedChannel(channels[0])) {
     const channel = channels[0];
-    const event = {
-      name: eventName,
-      data: encrypt(sockudo, channel, data),
-      channels: [channel],
-      ...resolvedParams,
+    return {
+      options: {
+        path: "/events",
+        body: {
+          name: eventName,
+          data: encrypt(sockudo, channel, data),
+          channels: [channel],
+          ...params,
+          idempotency_key: idempotencyKey,
+        },
+        headers,
+      },
+      idempotencyKey,
     };
-    return sockudo.post({ path: "/events", body: event, headers });
   }
 
   for (const channel of channels) {
@@ -84,28 +90,54 @@ export function trigger(
     }
   }
 
-  const event = {
-    name: eventName,
-    data: ensureJSON(data),
-    channels,
-    ...resolvedParams,
+  return {
+    options: {
+      path: "/events",
+      body: {
+        name: eventName,
+        data: ensureJSON(data),
+        channels,
+        ...params,
+        idempotency_key: idempotencyKey,
+      },
+      headers,
+    },
+    idempotencyKey,
   };
-  return sockudo.post({ path: "/events", body: event, headers });
+}
+
+export function prepareTriggerBatch(sockudo: Sockudo, batch: BatchEvent[]): PreparedBatch {
+  const normalizedBatch = batch.map((item) => ({
+    ...item,
+    data: isEncryptedChannel(item.channel)
+      ? encrypt(sockudo, item.channel, item.data)
+      : ensureJSON(item.data),
+    idempotency_key: item.idempotency_key === true ? generateUUIDv4() : item.idempotency_key,
+  }));
+
+  return {
+    options: { path: "/batch_events", body: { batch: normalizedBatch } },
+    idempotencyKeys: normalizedBatch.flatMap((item) =>
+      item.idempotency_key ? [item.idempotency_key] : [],
+    ),
+  };
+}
+
+export function trigger(
+  sockudo: Sockudo,
+  channels: string[],
+  eventName: string,
+  data: unknown,
+  params?: TriggerParams,
+): Promise<ResponseWithIdempotency> {
+  const { options } = prepareTrigger(sockudo, channels, eventName, data, params);
+  return sockudo.post(options);
 }
 
 export function triggerBatch(
   sockudo: Sockudo,
   batch: BatchEvent[],
 ): Promise<ResponseWithIdempotency> {
-  for (const item of batch) {
-    item.data = isEncryptedChannel(item.channel)
-      ? encrypt(sockudo, item.channel, item.data)
-      : ensureJSON(item.data);
-
-    if (item.idempotency_key === true) {
-      item.idempotency_key = generateUUIDv4() as IdempotencyKey;
-    }
-  }
-
-  return sockudo.post({ path: "/batch_events", body: { batch } });
+  const { options } = prepareTriggerBatch(sockudo, batch);
+  return sockudo.post(options);
 }

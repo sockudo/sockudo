@@ -534,8 +534,8 @@ export interface ConnectionCountResponse {
 }
 
 export type ResponseWithIdempotency = Response & {
-  idempotencyKey?: IdempotencyKey;
-  idempotencyKeys?: IdempotencyKey[];
+  idempotencyKey?: string;
+  idempotencyKeys?: string[];
 };
 
 export interface SignedRequest {
