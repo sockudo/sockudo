@@ -225,19 +225,19 @@ class Sockudo {
     }
 
     const serial = this.publishSerial++;
-    let idempotencyKey = params?.idempotency_key;
-    let resolvedParams = params;
-
-    if (this.autoIdempotencyKey && (!params || params.idempotency_key === undefined)) {
-      idempotencyKey = `${this.idempotencyBaseId}:${serial}`;
-      resolvedParams = {
-        ...params,
-        idempotency_key: idempotencyKey,
-      };
-    }
+    const requestedKey =
+      params?.idempotency_key ??
+      (this.autoIdempotencyKey ? `${this.idempotencyBaseId}:${serial}` : undefined);
+    const { options, idempotencyKey } = events.prepareTrigger(
+      this,
+      normalizedChannels,
+      event,
+      data,
+      { ...params, idempotency_key: requestedKey },
+    );
 
     const attempt = (remaining: number): Promise<ResponseWithIdempotency> => {
-      return events.trigger(this, normalizedChannels, event, data, resolvedParams).then(
+      return this.post(options).then(
         (response) => {
           response.idempotencyKey = idempotencyKey;
           return response;
@@ -261,31 +261,18 @@ class Sockudo {
 
   triggerBatch(batch: BatchEvent[]): Promise<ResponseWithIdempotency> {
     const serial = this.publishSerial++;
-    const batchKeys: Array<NonNullable<BatchEvent["idempotency_key"]>> = [];
-    const normalizedBatch = [...batch];
-
-    if (this.autoIdempotencyKey) {
-      for (let i = 0; i < normalizedBatch.length; i++) {
-        if (normalizedBatch[i].idempotency_key === undefined) {
-          const key = `${this.idempotencyBaseId}:${serial}:${i}`;
-          normalizedBatch[i] = {
-            ...normalizedBatch[i],
-            idempotency_key: key,
-          };
-          batchKeys.push(key);
-        } else {
-          const existingKey = normalizedBatch[i].idempotency_key;
-          if (existingKey !== undefined) {
-            batchKeys.push(existingKey);
-          }
-        }
-      }
-    }
+    const normalizedBatch = batch.map((item, index) => ({
+      ...item,
+      idempotency_key:
+        item.idempotency_key ??
+        (this.autoIdempotencyKey ? `${this.idempotencyBaseId}:${serial}:${index}` : undefined),
+    }));
+    const { options, idempotencyKeys } = events.prepareTriggerBatch(this, normalizedBatch);
 
     const attempt = (remaining: number): Promise<ResponseWithIdempotency> => {
-      return events.triggerBatch(this, normalizedBatch).then(
+      return this.post(options).then(
         (response) => {
-          response.idempotencyKeys = batchKeys;
+          response.idempotencyKeys = idempotencyKeys;
           return response;
         },
         (err: RequestError) => {

@@ -1,5 +1,10 @@
 type FetchResponse = Awaited<ReturnType<typeof fetch>>;
 
+type ResponseWithIdempotency = FetchResponse & {
+  idempotencyKey?: string;
+  idempotencyKeys?: string[];
+};
+
 export = Sockudo;
 
 declare class Sockudo {
@@ -10,11 +15,15 @@ declare class Sockudo {
     event: string,
     data: any,
     params?: Sockudo.TriggerParams,
-  ): Promise<FetchResponse>;
+  ): Promise<ResponseWithIdempotency>;
 
-  trigger(channel: string | Array<string>, event: string, data: any): Promise<FetchResponse>;
+  trigger(
+    channel: string | Array<string>,
+    event: string,
+    data: any,
+  ): Promise<ResponseWithIdempotency>;
 
-  triggerBatch(events: Array<Sockudo.BatchEvent>): Promise<FetchResponse>;
+  triggerBatch(events: Array<Sockudo.BatchEvent>): Promise<ResponseWithIdempotency>;
 
   get(opts: Sockudo.GetOptions): Promise<FetchResponse>;
   delete(opts: Sockudo.GetOptions): Promise<FetchResponse>;
@@ -61,6 +70,10 @@ declare class Sockudo {
     channel: string,
     params?: Sockudo.PresenceHistoryParams,
   ): Promise<Sockudo.PresenceHistoryPage>;
+  channelPresenceSnapshot(
+    channel: string,
+    params?: Sockudo.PresenceSnapshotParams,
+  ): Promise<Sockudo.PresenceSnapshot>;
   post(opts: Sockudo.PostOptions): Promise<FetchResponse>;
 
   /**
@@ -594,6 +607,31 @@ declare namespace Sockudo {
     bounds: PresenceHistoryBounds;
     continuity: PresenceHistoryContinuity;
   }
+
+  export interface PresenceSnapshotParams extends Params {
+    at_time_ms?: number;
+    /** Ably-compatible alias for at_time_ms */
+    at?: number;
+    at_serial?: number;
+  }
+
+  export interface PresenceSnapshotMember {
+    user_id: string;
+    last_event: PresenceHistoryEventKind;
+    last_event_serial: number;
+    last_event_at_ms: number;
+  }
+
+  export interface PresenceSnapshot {
+    channel: string;
+    members: Array<PresenceSnapshotMember>;
+    member_count: number;
+    events_replayed: number;
+    snapshot_serial?: number | null;
+    snapshot_time_ms?: number | null;
+    continuity: PresenceHistoryContinuity;
+  }
+
   export interface MessageVersionInfo {
     serial: string;
     timestamp_ms: number;
