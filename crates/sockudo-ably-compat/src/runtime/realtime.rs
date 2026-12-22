@@ -141,7 +141,6 @@ pub async fn handle_ably_realtime_upgrade(
                 .server_options()
                 .websocket
                 .to_sockudo_ws_config_with_native_heartbeat(
-                    handler.server_options().websocket_max_payload_kb,
                     handler.server_options().activity_timeout,
                     false,
                 );
@@ -172,7 +171,6 @@ pub async fn handle_ably_realtime_upgrade(
         .server_options()
         .websocket
         .to_sockudo_ws_config_with_native_heartbeat(
-            handler.server_options().websocket_max_payload_kb,
             handler.server_options().activity_timeout,
             false,
         );

@@ -8,6 +8,7 @@ shutdown_grace_period = 2
 # Delay + spread must fit inside shutdown_grace_period.
 shutdown_close_delay_ms = 0
 shutdown_close_spread_ms = 0
+# Legacy fallback for annotation summary payloads (KiB); not a WebSocket transport limit.
 websocket_max_payload_kb = 64
 max_connections = 0 # 0 = disabled (no per-pod limit)
 user_authentication_timeout = 3600
@@ -719,8 +720,8 @@ max_events_per_channel = 1000
 max_messages = 1000
 max_bytes = 4194304
 disconnect_on_buffer_full = false
-max_message_size = 67108864
-max_frame_size = 16777216
+max_message_size = 262144
+max_frame_size = 262144
 write_buffer_size = 16384
 read_buffer_size = 2048
 max_backpressure = 1048576

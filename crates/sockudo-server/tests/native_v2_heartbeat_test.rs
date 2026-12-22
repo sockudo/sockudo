@@ -52,7 +52,7 @@ fn v2_heartbeat_test_config() -> sockudo_ws::Config {
         idle_timeout: 0,
         ..WebSocketConfig::default()
     };
-    let mut config = websocket.to_sockudo_ws_config_with_native_heartbeat(64, 2, true);
+    let mut config = websocket.to_sockudo_ws_config_with_native_heartbeat(2, true);
 
     assert!(config.auto_ping, "Protocol V2 must enable native auto-ping");
     assert_eq!(config.pong_timeout_close_code, PONG_TIMEOUT_CLOSE_CODE);

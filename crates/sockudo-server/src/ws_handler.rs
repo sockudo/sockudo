@@ -38,7 +38,6 @@ fn websocket_config_for_protocol(
     server_options
         .websocket
         .to_sockudo_ws_config_with_native_heartbeat(
-            server_options.websocket_max_payload_kb,
             server_options.activity_timeout,
             protocol_version == ProtocolVersion::V2,
         )
