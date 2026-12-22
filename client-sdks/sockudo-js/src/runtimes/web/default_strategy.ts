@@ -44,10 +44,8 @@ const getDefaultStrategy = (
 
   const timeouts = {
     loop: true,
-    timeout: 15000,
-    timeoutLimit: 60000,
-    // A connection that fails before the timeout is retried after 0.5-1 s,
-    // backing off to 2.5-5 s, instead of after the full timeout.
+    // ConnectionManager's unavailableTimeout watchdog owns hung-attempt expiry.
+    // Fast failures retry inside an attempt after 0.5-1 s, backing off to 2.5-5 s.
     retryDelay: 1000,
     retryDelayLimit: 5000,
   };

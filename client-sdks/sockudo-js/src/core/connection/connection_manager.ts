@@ -14,6 +14,8 @@ import { ErrorCallbacks, HandshakeCallbacks, ConnectionCallbacks } from "./callb
 import Action from "./protocol/action";
 import { prefixedEvent } from "../protocol_prefix";
 
+type DisconnectReason = "manual" | "refused" | "exhausted";
+
 /** Manages connection to Sockudo.
  *
  * Uses a strategy (currently only default), timers and network availability
@@ -65,11 +67,16 @@ export default class ConnectionManager extends EventsDispatcher {
   private reconnectAttempts: number;
   private preparingConnection: boolean;
   private connectionGeneration: number;
+  private stateTransitionId: number;
+  private disconnectReason?: DisconnectReason;
+  private pendingRetryDelay: number | null;
+  private boundConnectionCallbacks: Record<string, (...args: any[]) => any> | null;
 
   constructor(key: string, options: ConnectionManagerOptions) {
     super();
     this.state = "initialized";
     this.connection = null;
+    this.runner = null;
 
     this.key = key;
     this.options = options;
@@ -78,6 +85,10 @@ export default class ConnectionManager extends EventsDispatcher {
     this.reconnectAttempts = 0;
     this.preparingConnection = false;
     this.connectionGeneration = 0;
+    this.stateTransitionId = 0;
+    this.disconnectReason = undefined;
+    this.pendingRetryDelay = null;
+    this.boundConnectionCallbacks = null;
 
     this.errorCallbacks = this.buildErrorCallbacks();
     this.connectionCallbacks = this.buildConnectionCallbacks(this.errorCallbacks);
@@ -87,9 +98,7 @@ export default class ConnectionManager extends EventsDispatcher {
 
     Network.bind("online", () => {
       this.timeline.info({ netinfo: "online" });
-      if (this.state === "connecting" || this.state === "unavailable") {
-        this.retryIn(0);
-      }
+      this.handleOnline();
     });
     Network.bind("offline", () => {
       this.timeline.info({ netinfo: "offline" });
@@ -107,6 +116,7 @@ export default class ConnectionManager extends EventsDispatcher {
    * to find events emitted on connection attempts.
    */
   connect() {
+    this.disconnectReason = undefined;
     this.connectWithState("connecting", true);
   }
 
@@ -114,6 +124,8 @@ export default class ConnectionManager extends EventsDispatcher {
     if (this.connection || this.runner || this.preparingConnection) {
       return;
     }
+    this.clearRetryTimer();
+    this.clearUnavailableTimer();
     if (!this.strategy.isSupported()) {
       this.updateState("failed");
       return;
@@ -121,39 +133,53 @@ export default class ConnectionManager extends EventsDispatcher {
     if (resetAttempts) {
       this.reconnectAttempts = 0;
     }
+    const generation = ++this.connectionGeneration;
+    const isReconnect = state === "reconnecting";
     this.updateState(state);
-    const beforeConnect = this.options.beforeConnect;
-    if (!beforeConnect) {
-      this.startConnecting();
-      this.setUnavailableTimer();
+    if (!this.isCurrentAttempt(generation)) {
       return;
     }
 
-    const generation = ++this.connectionGeneration;
-    let preparation: void | Promise<void>;
-    try {
-      preparation = beforeConnect(state === "connecting" ? "initial" : "reconnect");
-    } catch (error) {
-      this.handleConnectionPreparationError(error, generation);
-      return;
-    }
-    if (!preparation || typeof (preparation as Promise<void>).then !== "function") {
-      this.startConnecting();
-      this.setUnavailableTimer();
+    this.setUnavailableTimer(generation);
+
+    const beforeConnect = this.options.beforeConnect;
+    if (!beforeConnect) {
+      this.startConnecting(generation);
       return;
     }
 
     this.preparingConnection = true;
+    let preparation: void | Promise<void>;
+    try {
+      preparation = beforeConnect(isReconnect ? "reconnect" : "initial");
+    } catch (error) {
+      this.handleConnectionPreparationError(error, generation, isReconnect);
+      return;
+    }
+    if (!this.isCurrentAttempt(generation) || !this.preparingConnection) {
+      if (preparation && typeof (preparation as Promise<void>).then === "function") {
+        Promise.resolve(preparation).then(
+          () => {},
+          () => {},
+        );
+      }
+      return;
+    }
+    if (!preparation || typeof (preparation as Promise<void>).then !== "function") {
+      this.preparingConnection = false;
+      this.startConnecting(generation);
+      return;
+    }
+
     Promise.resolve(preparation).then(
       () => {
-        if (generation !== this.connectionGeneration || !this.preparingConnection) {
+        if (!this.isCurrentAttempt(generation) || !this.preparingConnection) {
           return;
         }
         this.preparingConnection = false;
-        this.startConnecting();
-        this.setUnavailableTimer();
+        this.startConnecting(generation);
       },
-      (error) => this.handleConnectionPreparationError(error, generation),
+      (error) => this.handleConnectionPreparationError(error, generation, isReconnect),
     );
   }
 
@@ -186,33 +212,65 @@ export default class ConnectionManager extends EventsDispatcher {
 
   /** Closes the connection. */
   disconnect() {
-    this.reconnectAttempts = 0;
-    this.disconnectInternally();
-    this.updateState("disconnected");
+    this.terminateConnection("manual");
+  }
+
+  private terminateConnection(reason: DisconnectReason) {
+    this.disconnectReason = reason;
+    if (reason !== "exhausted") {
+      this.reconnectAttempts = 0;
+    }
+    const generation = this.invalidateAttempt(
+      reason === "exhausted" ? undefined : this.options.onDisconnect,
+    );
+    if (this.isCurrentAttempt(generation)) {
+      this.updateState("disconnected");
+    }
   }
 
   isUsingTLS() {
     return this.usingTLS;
   }
 
-  private startConnecting() {
-    const callback = (error, handshake) => {
-      if (error) {
-        this.runner = this.strategy.connect(0, callback);
-      } else {
-        if (handshake.action === "error") {
+  private startConnecting(generation: number) {
+    let finished = false;
+    let runnerSeq = 0;
+
+    const launchRunner = () => {
+      const seq = ++runnerSeq;
+      const runner = this.strategy.connect(0, (error, handshake) => {
+        if (!this.isCurrentAttempt(generation) || seq !== runnerSeq || finished) {
+          if (!error && handshake?.action === "connected" && handshake.connection) {
+            handshake.connection.close();
+          }
+          return;
+        }
+        if (error) {
+          launchRunner();
+        } else if (handshake.action === "error") {
           this.emit("error", {
             type: "HandshakeError",
             error: handshake.error,
           });
           this.timeline.error({ handshakeError: handshake.error });
         } else {
+          finished = true;
           this.abortConnecting(); // we don't support switching connections yet
           this.handshakeCallbacks[handshake.action](handshake);
         }
+      });
+
+      if (!this.isCurrentAttempt(generation) || finished) {
+        runner?.abort();
+        return;
       }
+      if (seq !== runnerSeq) {
+        return;
+      }
+      this.runner = runner;
     };
-    this.runner = this.strategy.connect(0, callback);
+
+    launchRunner();
   }
 
   private abortConnecting() {
@@ -222,26 +280,54 @@ export default class ConnectionManager extends EventsDispatcher {
     }
   }
 
-  private disconnectInternally() {
+  private invalidateAttempt(onDetached?: () => void): number {
     this.connectionGeneration += 1;
-    this.preparingConnection = false;
-    this.abortConnecting();
-    this.clearRetryTimer();
-    this.clearUnavailableTimer();
-    if (this.connection) {
-      const connection = this.abandonConnection();
-      connection.close();
-    }
+    return this.cleanupAttempt(onDetached);
   }
 
-  private handleConnectionPreparationError(error: unknown, generation: number) {
-    if (generation !== this.connectionGeneration) {
+  private cleanupAttempt(onDetached?: () => void): number {
+    const generation = this.connectionGeneration;
+    const runner = this.runner;
+    this.preparingConnection = false;
+    this.runner = null;
+    const connection = this.abandonConnection();
+    this.clearRetryTimer();
+    this.clearUnavailableTimer();
+
+    // Detach first so reentrant listeners can only affect the replacement attempt.
+    // Terminal disconnect owns timeline + token invalidation; other cleanups invalidate token work.
+    try {
+      if (onDetached) {
+        onDetached();
+      } else {
+        this.options.onAttemptInvalidated?.();
+      }
+    } finally {
+      runner?.abort();
+      connection?.close();
+    }
+    return generation;
+  }
+
+  private handleConnectionPreparationError(
+    error: unknown,
+    generation: number,
+    isReconnect: boolean,
+  ) {
+    if (!this.isCurrentAttempt(generation)) {
       return;
     }
     this.preparingConnection = false;
     this.clearUnavailableTimer();
     this.emit("error", error);
-    this.updateState("failed");
+    if (!this.isCurrentAttempt(generation)) {
+      return;
+    }
+    if (isReconnect) {
+      this.retryIn(this.reconnectDelay("backoff"));
+    } else {
+      this.updateState("failed");
+    }
   }
 
   private updateStrategy() {
@@ -252,24 +338,38 @@ export default class ConnectionManager extends EventsDispatcher {
     });
   }
 
-  private retryIn(delay) {
+  private retryIn(delay: number) {
     if (
       this.options.maxReconnectAttempts !== null &&
       this.reconnectAttempts >= this.options.maxReconnectAttempts
     ) {
-      this.disconnectInternally();
-      this.updateState("disconnected");
+      this.terminateConnection("exhausted");
       return;
     }
     this.reconnectAttempts += 1;
-    this.clearRetryTimer();
+    const retryGeneration = this.invalidateAttempt();
+    if (!this.isCurrentAttempt(retryGeneration)) {
+      return;
+    }
     this.timeline.info({ action: "retry", delay: delay });
     if (delay > 0) {
       this.emit("connecting_in", Math.round(delay / 1000));
+      if (!this.isCurrentAttempt(retryGeneration)) {
+        return;
+      }
     }
-    this.retryTimer = new Timer(delay || 0, () => {
-      this.disconnectInternally();
-      this.connectWithState("reconnecting", false);
+    const normalizedDelay = delay || 0;
+    this.pendingRetryDelay = normalizedDelay;
+    this.retryTimer = new Timer(normalizedDelay, () => {
+      this.retryTimer = null;
+      this.pendingRetryDelay = null;
+      if (!this.isCurrentAttempt(retryGeneration)) {
+        return;
+      }
+      this.cleanupAttempt();
+      if (this.isCurrentAttempt(retryGeneration)) {
+        this.connectWithState("reconnecting", false);
+      }
     });
   }
 
@@ -298,25 +398,54 @@ export default class ConnectionManager extends EventsDispatcher {
       this.retryTimer.ensureAborted();
       this.retryTimer = null;
     }
+    this.pendingRetryDelay = null;
   }
 
-  private setUnavailableTimer() {
+  private setUnavailableTimer(generation: number) {
+    this.clearUnavailableTimer();
     this.unavailableTimer = new Timer(this.options.unavailableTimeout, () => {
+      this.unavailableTimer = null;
+      if (!this.isCurrentAttempt(generation) || this.connection) {
+        return;
+      }
+      const expiredGeneration = this.invalidateAttempt();
+      if (!this.isCurrentAttempt(expiredGeneration)) {
+        return;
+      }
       this.updateState("unavailable");
+      if (
+        !this.isCurrentAttempt(expiredGeneration) ||
+        this.disconnectReason === "manual" ||
+        this.disconnectReason === "refused" ||
+        this.connection ||
+        this.runner ||
+        this.preparingConnection ||
+        this.retryTimer
+      ) {
+        return;
+      }
+      this.retryIn(this.reconnectDelay("backoff"));
     });
   }
 
   private clearUnavailableTimer() {
     if (this.unavailableTimer) {
       this.unavailableTimer.ensureAborted();
+      this.unavailableTimer = null;
     }
   }
 
   private sendActivityCheck() {
     this.stopActivityCheck();
+    const connection = this.connection;
+    const generation = this.connectionGeneration;
     this.connection.ping();
     // wait for pong response
     this.activityTimer = new Timer(this.options.pongTimeout, () => {
+      this.activityTimer = null;
+      if (this.connection !== connection || !this.isCurrentAttempt(generation)) {
+        return;
+      }
       this.timeline.error({ pong_timed_out: this.options.pongTimeout });
       this.retryIn(0);
     });
@@ -335,6 +464,7 @@ export default class ConnectionManager extends EventsDispatcher {
   private stopActivityCheck() {
     if (this.activityTimer) {
       this.activityTimer.ensureAborted();
+      this.activityTimer = null;
     }
   }
 
@@ -356,7 +486,10 @@ export default class ConnectionManager extends EventsDispatcher {
         this.emit("error", error);
       },
       closed: () => {
-        this.abandonConnection();
+        const closedConnection = this.abandonConnection();
+        if (!closedConnection) {
+          return;
+        }
         if (this.shouldRetry() && !this.retryTimer) {
           this.retryIn(this.reconnectDelay());
         }
@@ -374,6 +507,7 @@ export default class ConnectionManager extends EventsDispatcher {
         );
         this.clearUnavailableTimer();
         this.reconnectAttempts = 0;
+        this.disconnectReason = undefined;
         this.setConnection(handshake.connection);
         this.socket_id = this.connection.id;
         this.updateState("connected", { socket_id: this.socket_id });
@@ -382,10 +516,14 @@ export default class ConnectionManager extends EventsDispatcher {
   }
 
   private buildErrorCallbacks(): ErrorCallbacks {
-    let withErrorEmitted = (callback) => {
+    const withErrorEmitted = (callback) => {
       return (result: Action | HandshakePayload) => {
+        const generation = this.connectionGeneration;
         if (result.error) {
           this.emit("error", { type: "WebSocketError", error: result.error });
+          if (!this.isCurrentAttempt(generation)) {
+            return;
+          }
         }
         callback(result);
       };
@@ -398,7 +536,7 @@ export default class ConnectionManager extends EventsDispatcher {
         this.retryIn(this.reconnectDelay("tls_only"));
       }),
       refused: withErrorEmitted(() => {
-        this.disconnect();
+        this.terminateConnection("refused");
       }),
       backoff: withErrorEmitted(() => {
         this.retryIn(this.reconnectDelay("backoff"));
@@ -411,9 +549,18 @@ export default class ConnectionManager extends EventsDispatcher {
 
   private setConnection(connection) {
     this.connection = connection;
+    const bound: Record<string, (...args: any[]) => any> = {};
     for (const event in this.connectionCallbacks) {
-      this.connection.bind(event, this.connectionCallbacks[event]);
+      const handler = this.connectionCallbacks[event];
+      bound[event] = (...args: any[]) => {
+        if (this.connection !== connection) {
+          return;
+        }
+        handler(...args);
+      };
+      this.connection.bind(event, bound[event]);
     }
+    this.boundConnectionCallbacks = bound;
     this.resetActivityCheck();
   }
 
@@ -422,9 +569,11 @@ export default class ConnectionManager extends EventsDispatcher {
       return;
     }
     this.stopActivityCheck();
-    for (const event in this.connectionCallbacks) {
-      this.connection.unbind(event, this.connectionCallbacks[event]);
+    const callbacks = this.boundConnectionCallbacks || this.connectionCallbacks;
+    for (const event in callbacks) {
+      this.connection.unbind(event, callbacks[event]);
     }
+    this.boundConnectionCallbacks = null;
     const connection = this.connection;
     this.connection = null;
     return connection;
@@ -434,6 +583,7 @@ export default class ConnectionManager extends EventsDispatcher {
     const previousState = this.state;
     this.state = newState;
     if (previousState !== newState) {
+      const transitionId = ++this.stateTransitionId;
       let newStateDescription = newState;
       if (newStateDescription === "connected") {
         newStateDescription += " with new socket ID " + data.socket_id;
@@ -441,8 +591,51 @@ export default class ConnectionManager extends EventsDispatcher {
       Logger.debug("State changed", previousState + " -> " + newStateDescription);
       this.timeline.info({ state: newState, params: data });
       this.emit("state_change", { previous: previousState, current: newState });
+      if (this.stateTransitionId !== transitionId) {
+        return;
+      }
       this.emit(newState, data);
     }
+  }
+
+  private isCurrentAttempt(generation: number): boolean {
+    return generation === this.connectionGeneration;
+  }
+
+  private handleOnline() {
+    if (
+      this.disconnectReason === "manual" ||
+      this.disconnectReason === "refused" ||
+      this.state === "initialized" ||
+      this.state === "failed" ||
+      (this.options.maxReconnectAttempts !== null && this.options.maxReconnectAttempts <= 0)
+    ) {
+      return;
+    }
+    if (this.connection) {
+      return;
+    }
+    if (this.retryTimer) {
+      if ((this.pendingRetryDelay ?? 0) > 0) {
+        this.resumeImmediatelyOnOnline();
+      }
+      return;
+    }
+    if (
+      this.runner ||
+      this.preparingConnection ||
+      (this.state === "disconnected" && this.disconnectReason === "exhausted") ||
+      this.state === "unavailable" ||
+      this.state === "connected"
+    ) {
+      this.resumeImmediatelyOnOnline();
+    }
+  }
+
+  private resumeImmediatelyOnOnline() {
+    this.disconnectReason = undefined;
+    this.reconnectAttempts = 0;
+    this.retryIn(0);
   }
 
   private shouldRetry(): boolean {

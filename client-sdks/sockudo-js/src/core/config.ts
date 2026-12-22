@@ -1,4 +1,10 @@
-import { AppendMode, Options, PresenceHistoryOptions, VersionedMessagesOptions } from "./options";
+import {
+  AppendMode,
+  Options,
+  PresenceHistoryOptions,
+  VersionedMessagesOptions,
+  validateUnavailableTimeout,
+} from "./options";
 import Defaults from "./defaults";
 import {
   ChannelAuthorizationHandler,
@@ -65,7 +71,7 @@ export function getConfig(opts: Options, sockudo): Config {
     httpsPort: opts.httpsPort || Defaults.httpsPort,
     pongTimeout: opts.pongTimeout || Defaults.pongTimeout,
     statsHost: opts.statsHost || Defaults.stats_host,
-    unavailableTimeout: opts.unavailableTimeout || Defaults.unavailableTimeout,
+    unavailableTimeout: resolveUnavailableTimeout(opts.unavailableTimeout),
     maxReconnectAttempts:
       opts.maxReconnectAttempts === undefined
         ? Defaults.maxReconnectAttempts
@@ -105,6 +111,11 @@ export function getConfig(opts: Options, sockudo): Config {
   }
 
   return config;
+}
+
+function resolveUnavailableTimeout(timeout: unknown): number {
+  validateUnavailableTimeout(timeout);
+  return (timeout as number | undefined) ?? Defaults.unavailableTimeout;
 }
 
 function clampJitter(jitter: number): number {

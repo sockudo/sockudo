@@ -3,7 +3,7 @@
   "version": "2.4.0",
   "description": "Sockudo JavaScript client full port on Bun + Oxc + Vite 8",
   "type": "module",
-  "packageManager": "bun@1.3.9",
+  "packageManager": "bun@1.4.4",
   "types": "index.d.ts",
   "main": "dist/node/sockudo.js",
   "browser": "dist/web/sockudo.mjs",

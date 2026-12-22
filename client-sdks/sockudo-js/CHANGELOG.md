@@ -1,5 +1,40 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+
+* `AuthTokenRequest#signal`, an optional `AbortSignal` passed to `authCallback` and forwarded to
+  `authUrl` `fetch` requests so in-flight token fetches are aborted when a connection attempt is
+  invalidated or disconnected
+
+### Changed
+
+* `unavailableTimeout` is now the sole attempt-scoped watchdog covering capability-token
+  preparation, WebSocket upgrade, and handshake completion; on expiry it tears down the attempt,
+  emits `unavailable`, and schedules a bounded reconnect retry instead of competing with the
+  default strategy's former 15-60 s hung-attempt timeout ladder
+* `unavailableTimeout` now validates inputs strictly and throws a `RangeError` for non-positive or
+  non-finite values
+
+### Fixed
+
+* coming back `online` now resets `reconnectAttempts`, cancels pending backoff timers, aborts
+  stalled in-flight connection or token-preparation attempts, and resumes clients that entered
+  `disconnected` after exhausting a non-zero `maxReconnectAttempts` budget while offline, while
+  leaving active `connected` sockets, explicit `disconnect()`, server-refused disconnects,
+  `initialized`, `failed`, and `maxReconnectAttempts: 0` untouched
+* capability-token preparation failures (`authCallback`, `authUrl`, or `beforeConnect`) during a
+  reconnect now emit `error` and retry with bounded backoff instead of transitioning immediately to
+  terminal `failed`; late token settlements and in-flight refreshes invalidated by a drop or
+  disconnect are ignored via request identity and cannot commit stale tokens or stall newer
+  attempts
+* guarded connection attempts, strategy runners, state transitions, and detach-first cleanup with
+  attempt generations so reentrant `connect()` / `disconnect()` calls from event or abort listeners
+  are preserved instead of overwritten by stale teardown
+* prevented `SequentialStrategy` from creating dangling retry timers when a transport reports a
+  failure after its runner was already aborted
+
 ## [2.4.0] - 2026-12-02
 
 ### Added

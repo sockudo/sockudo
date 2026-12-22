@@ -148,7 +148,7 @@ browser and mobile runtimes.
 | `versionedMessages` | `{ endpoint, headers?, headersProvider? }` | not set | Backend proxy for history, versions, and annotations. |
 | `activityTimeout` | `number` (ms) | `120000` | Idle time before the client sends a ping. |
 | `pongTimeout` | `number` (ms) | `30000` | Time to wait for a pong before reconnecting. |
-| `unavailableTimeout` | `number` (ms) | `10000` | Time in `connecting` before the state becomes `unavailable`. |
+| `unavailableTimeout` | `number` (ms) | `10000` | Positive finite timeout covering token preparation, WebSocket upgrade, and handshake before tearing down the attempt, emitting `unavailable`, and scheduling a reconnect. |
 | `maxReconnectAttempts` | `number` or `null` | `6` | Retry limit; `null` retries forever. |
 | `maxReconnectGapInSeconds` | `number` | `120` | Cap on the quadratic backoff delay. |
 | `reconnectJitter` | `number` (0 to 1) | `0` | Fraction of each backoff delay to randomize. |
@@ -342,16 +342,18 @@ const client = new Sockudo("app-key", {
   wsHost: "realtime.example.com",
   protocolVersion: 2,
   token: initialToken,
-  authCallback: async ({ socketId, reason }) =>
-    fetchCapabilityToken({ socketId, reason }),
+  authCallback: async ({ socketId, reason, signal }) =>
+    fetchCapabilityToken({ socketId, reason, signal }),
 });
 ```
 
 The optional static `token` is used on the first connection. The callback receives a `reason` of
-`initial`, `reconnect`, `refresh`, or `expired`. It is called before reconnects and at 80% of a
-JWT's lifetime, then the client sends `sockudo:auth` without dropping the socket. `authUrl` is
-also supported for a token endpoint: it receives a JSON `POST` with `socket_id` and `reason`, and
-returns either a token string or an object with `token` and optional expiry fields.
+`initial`, `reconnect`, `refresh`, or `expired`, plus an optional `signal` for abortable provider
+work. It is called before reconnects and at 80% of a JWT's lifetime, then the client sends
+`sockudo:auth` without dropping the socket. `authUrl` is also supported for a token endpoint: it
+receives a JSON `POST` with `socket_id` and `reason`, and returns either a token string or an
+object with `token` and optional expiry fields. Its in-flight fetch is aborted when the attempt is
+invalidated.
 
 Expiry code `40142` refreshes only through a provider; a static token is never resent in a loop.
 Revocation code `40160` surfaces `TokenRevokedError` without an in-place retry. Token auth
@@ -818,7 +820,7 @@ Channels add `listenForVersions`, `listenForAnnotations`, `listenForSummaries`, 
 | `connected` | The socket is open; `client.connection.socket_id` is set. |
 | `unavailable` | No connection within `unavailableTimeout`, or the network is down. Retries continue. |
 | `disconnected` | Closed by `disconnect()`, by a refusing close code, or after `maxReconnectAttempts`. |
-| `failed` | The runtime cannot open any supported transport, or a token provider failed before connecting. |
+| `failed` | The runtime cannot open any supported transport, or the initial token provider failed before connecting. |
 
 Each state is emitted as its own event and as `state_change` with `{ previous, current }`. Before a
 delayed retry the manager also emits `connecting_in` with the delay in seconds.
@@ -839,10 +841,19 @@ delay. Protocol retry close codes, such as `4200` during a server shutdown, reco
 unless `retryJitterMs` is set, in which case each client waits a random 0 to `retryJitterMs`
 milliseconds first. TLS-upgrade retries remain immediate.
 
-While the server is unreachable, one attempt keeps retrying until it connects: a fast failure, such
-as a refused TCP connection, is retried after a jittered 0.5–1 s backoff growing to 2.5–5 s, and an
-attempt that hangs is abandoned after 15 s, doubling to 60 s if hangs repeat. `maxReconnectAttempts`
-counts reconnects after a connection closes or stops responding, not these retries.
+Each connection attempt is bounded by one `unavailableTimeout` watchdog (default 10 s; must be a
+positive finite number in milliseconds, including values above 60 s) covering token preparation
+(`authCallback` / `authUrl`), WebSocket upgrade, and handshake completion. Expiry aborts the current
+token request's signal and any in-flight `authUrl` fetch. A provider that ignores the signal cannot
+be forcibly stopped, but late settlement is ignored via request identity and cannot commit stale
+tokens or stall reconnects. When the watchdog expires, the client tears down the attempt, emits
+`unavailable`, and schedules one bounded reconnect retry (respecting `maxReconnectAttempts`).
+
+Within an attempt, the default strategy does not run a separate competing hung-attempt timeout or
+doubling ladder; `ConnectionManager`'s `unavailableTimeout` watchdog is the sole owner of
+hung-attempt expiry. Fast failures such as a refused TCP connection still retry internally with a
+jittered 0.5–1 s backoff growing to 2.5–5 s until a connection succeeds or `unavailableTimeout`
+expires.
 
 ```ts title="reconnect.ts"
 const client = new Sockudo("app-key", {
@@ -856,8 +867,19 @@ const client = new Sockudo("app-key", {
 client.connection.bind("reconnecting", () => console.log("reconnecting"));
 ```
 
-The attempt counter resets after a successful connection and on explicit `connect()` or
-`disconnect()` calls. Close codes map to these actions:
+The attempt counter resets after a successful connection, on explicit `connect()` or
+`disconnect()` calls, and when the network comes back `online`. Coming `online` cancels pending
+backoff timers, aborts any stalled in-flight connection or token request, and retries immediately—
+including resuming clients that entered `disconnected` after exhausting a non-zero
+`maxReconnectAttempts` budget while offline (active `connected` sockets are untouched). Explicit
+`disconnect()`, server-refused disconnects, `initialized`, and `failed` never auto-resume; those
+terminal states require an explicit `connect()`. `maxReconnectAttempts: 0` disables automatic
+reconnects including `online` resume.
+If token preparation (`authCallback` / `authUrl` / `beforeConnect`) fails on the initial connection
+attempt, the client emits `error` and transitions to `failed`; if it fails during a reconnect
+attempt, the client emits `error` and retries with normal bounded backoff until
+`maxReconnectAttempts` is exhausted (transitioning to `disconnected`) rather than immediately
+failing. Close codes map to these actions:
 
 | Close code | Action |
 | --- | --- |
