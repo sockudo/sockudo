@@ -84,9 +84,16 @@ config:
 
   # -- WebSocket settings
   websocket:
+    # -- Legacy fallback for annotation summary payloads, in KiB; not a transport limit
     maxPayloadKb: 64
+    # -- Maximum buffered outbound messages
     maxMessages: 1000
+    # -- Maximum buffered outbound bytes
     maxBytes: 1048576
+    # -- Maximum inbound WebSocket message size in bytes, including fragments
+    maxMessageSize: 262144
+    # -- Maximum inbound WebSocket frame size in bytes
+    maxFrameSize: 262144
     pingInterval: 30
     idleTimeout: 120
     compression: disabled

@@ -118,7 +118,7 @@ top-level keys and `[http_api]` in the [configuration reference](/docs/reference
 | `SHUTDOWN_CLOSE_SPREAD_MS` | Milliseconds over which existing WebSockets are closed with 4200, evenly in small batches. Default `0` (all at once). Delay plus spread must not exceed `SHUTDOWN_GRACE_PERIOD`. |
 | `USER_AUTHENTICATION_TIMEOUT` | Seconds a connection may stay open without user authentication when the app requires it. Defaults to `3600`. |
 | `SOCKUDO_MAX_CONNECTIONS` | Per-node WebSocket connection limit. `0` disables. |
-| `WEBSOCKET_MAX_PAYLOAD_KB` | Legacy maximum WebSocket payload size in KiB. Defaults to `64`. |
+| `WEBSOCKET_MAX_PAYLOAD_KB` | Legacy fallback for annotation summary payloads in KiB when an app has no event payload limit. Defaults to `64`. Does not configure WebSocket transport limits; use `WEBSOCKET_MAX_MESSAGE_SIZE` and `WEBSOCKET_MAX_FRAME_SIZE` instead. |
 | `SOCKUDO_SERVER_ROLE` | Deployment topology role. `"default"` or `"api"`. Overrides `server_role` in the config file. |
 | `INSTANCE_PROCESS_ID` | Stable node/process identity used by clustering and Iggy consumers. |
 | `HOSTNAME` | Fallback node identity for Iggy when `INSTANCE_PROCESS_ID` is not set. |
@@ -584,8 +584,8 @@ unchanged by the V2 switches.
 | `WEBSOCKET_MAX_MESSAGES` | Maximum buffered outbound WebSocket messages, or `none`/`0` for unlimited. |
 | `WEBSOCKET_MAX_BYTES` | Maximum buffered outbound WebSocket bytes, or `none`/`0` for unlimited. |
 | `WEBSOCKET_DISCONNECT_ON_BUFFER_FULL` | Disconnects slow clients instead of dropping messages when buffers fill. |
-| `WEBSOCKET_MAX_MESSAGE_SIZE` | WebSocket message size limit. |
-| `WEBSOCKET_MAX_FRAME_SIZE` | WebSocket frame size limit. |
+| `WEBSOCKET_MAX_MESSAGE_SIZE` | Maximum inbound WebSocket message size in bytes, including reassembled fragments. Defaults to `262144` (256 KiB). |
+| `WEBSOCKET_MAX_FRAME_SIZE` | Maximum inbound WebSocket frame size in bytes. Defaults to `262144` (256 KiB). |
 | `WEBSOCKET_WRITE_BUFFER_SIZE` | WebSocket write buffer size. |
 | `WEBSOCKET_READ_BUFFER_SIZE` | Receive buffer allocated per WebSocket connection, in bytes (default `2048`, minimum `1024`). Raise it when clients regularly send large frames. |
 | `WEBSOCKET_MAX_BACKPRESSURE` | WebSocket backpressure limit. |

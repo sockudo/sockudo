@@ -20,6 +20,7 @@ data:
       "port": 6001,
       "mode": {{ .Values.config.mode | quote }},
       "shutdown_grace_period": {{ .Values.config.shutdownGracePeriod | int64 }},
+      "websocket_max_payload_kb": {{ .Values.config.websocket.maxPayloadKb | int64 }},
       "adapter": {
         "driver": {{ .Values.config.adapterDriver | quote }}
       },
@@ -77,9 +78,10 @@ data:
         "propagation_baggage": {{ .Values.config.openTelemetry.propagationBaggage }}
       },
       "websocket": {
-        "max_payload_kb": {{ .Values.config.websocket.maxPayloadKb | int64 }},
         "max_messages": {{ .Values.config.websocket.maxMessages | int64 }},
         "max_bytes": {{ .Values.config.websocket.maxBytes | int64 }},
+        "max_message_size": {{ .Values.config.websocket.maxMessageSize | int64 }},
+        "max_frame_size": {{ .Values.config.websocket.maxFrameSize | int64 }},
         "ping_interval": {{ .Values.config.websocket.pingInterval | int64 }},
         "idle_timeout": {{ .Values.config.websocket.idleTimeout | int64 }},
         "compression": {{ .Values.config.websocket.compression | quote }}

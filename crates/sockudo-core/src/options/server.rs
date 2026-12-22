@@ -104,6 +104,8 @@ pub struct ServerOptions {
     pub ssl: SslConfig,
     pub user_authentication_timeout: u64,
     pub webhooks: WebhooksConfig,
+    /// Fallback maximum annotation summary payload when an app has no event limit.
+    /// This does not configure WebSocket transport frame or message limits.
     pub websocket_max_payload_kb: u32,
     pub cleanup: CleanupConfig,
     pub activity_timeout: u64,
@@ -234,6 +236,9 @@ impl ServerOptions {
             .accept_traffic
             .validate()
             .map_err(|error| format!("http_api.accept_traffic: {error}"))?;
+        self.websocket
+            .validate()
+            .map_err(|error| format!("websocket: {error}"))?;
         self.opentelemetry
             .validate()
             .map_err(|error| format!("opentelemetry: {error}"))?;

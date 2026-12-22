@@ -185,15 +185,17 @@ pub struct OpenTelemetryConfig {
     pub max_retries: usize,
 }
 
-/// WebSocket connection buffer configuration
-/// Controls backpressure handling for slow consumers
+/// WebSocket connection buffer and transport configuration.
+/// Controls outbound backpressure and inbound frame/message limits.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct WebSocketConfig {
     pub max_messages: Option<usize>,
     pub max_bytes: Option<usize>,
     pub disconnect_on_buffer_full: bool,
+    /// Maximum inbound WebSocket message size in bytes, including fragments.
     pub max_message_size: usize,
+    /// Maximum inbound WebSocket frame size in bytes.
     pub max_frame_size: usize,
     pub write_buffer_size: usize,
     /// Receive buffer each connection allocates up front. Client frames are
@@ -213,8 +215,8 @@ impl Default for WebSocketConfig {
             max_messages: Some(1000),
             max_bytes: None,
             disconnect_on_buffer_full: true,
-            max_message_size: 64 * 1024 * 1024,
-            max_frame_size: 16 * 1024 * 1024,
+            max_message_size: Self::DEFAULT_MAX_MESSAGE_SIZE,
+            max_frame_size: Self::DEFAULT_MAX_FRAME_SIZE,
             write_buffer_size: 16 * 1024,
             read_buffer_size: 2 * 1024,
             max_backpressure: 1024 * 1024,
@@ -227,6 +229,39 @@ impl Default for WebSocketConfig {
 }
 
 impl WebSocketConfig {
+    /// Default maximum inbound WebSocket message size (256 KiB).
+    ///
+    /// Accommodates the default 100 KiB event payload limit plus JSON/V2 framing
+    /// overhead while bounding unauthenticated ingress buffering and decompression.
+    pub const DEFAULT_MAX_MESSAGE_SIZE: usize = 256 * 1024;
+
+    /// Default maximum inbound WebSocket frame size (256 KiB).
+    ///
+    /// Matches [`Self::DEFAULT_MAX_MESSAGE_SIZE`] so unfragmented client events
+    /// within the default payload limit are accepted in a single frame.
+    pub const DEFAULT_MAX_FRAME_SIZE: usize = 256 * 1024;
+
+    /// Validate WebSocket transport limits.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if `max_message_size` or `max_frame_size` is zero, or
+    /// if `max_frame_size` exceeds `max_message_size`.
+    pub fn validate(&self) -> Result<(), String> {
+        if self.max_message_size == 0 {
+            return Err("max_message_size must be greater than 0".into());
+        }
+        if self.max_frame_size == 0 {
+            return Err("max_frame_size must be greater than 0".into());
+        }
+        if self.max_frame_size > self.max_message_size {
+            return Err(format!(
+                "max_frame_size ({}) must not exceed max_message_size ({})",
+                self.max_frame_size, self.max_message_size
+            ));
+        }
+        Ok(())
+    }
     /// Convert to WebSocketBufferConfig for runtime use
     pub fn to_buffer_config(&self) -> crate::websocket::WebSocketBufferConfig {
         use crate::websocket::{BufferLimit, WebSocketBufferConfig};
@@ -247,19 +282,17 @@ impl WebSocketConfig {
     /// Convert to native sockudo-ws runtime configuration with native
     /// heartbeat settings enabled.
     ///
-    /// This keeps the existing two-argument API available. Protocol-aware
-    /// server call sites should use
-    /// [`Self::to_sockudo_ws_config_with_native_heartbeat`] instead.
+    /// This retains the existing two-argument API. Protocol-aware server call
+    /// sites should use [`Self::to_sockudo_ws_config_with_native_heartbeat`].
+    ///
+    /// `_websocket_max_payload_kb` is ignored. Inbound limits come from
+    /// `max_message_size` and `max_frame_size`.
     pub fn to_sockudo_ws_config(
         &self,
-        websocket_max_payload_kb: u32,
+        _websocket_max_payload_kb: u32,
         activity_timeout: u64,
     ) -> sockudo_ws::Config {
-        self.to_sockudo_ws_config_with_native_heartbeat(
-            websocket_max_payload_kb,
-            activity_timeout,
-            true,
-        )
+        self.to_sockudo_ws_config_with_native_heartbeat(activity_timeout, true)
     }
 
     /// Convert to native sockudo-ws runtime configuration with explicit
@@ -267,9 +300,10 @@ impl WebSocketConfig {
     ///
     /// `use_native_heartbeat` is enabled for Protocol V2. Protocol V1 and
     /// compatibility protocols keep their application-level heartbeat loops.
+    /// Inbound transport limits come from `max_message_size` and
+    /// `max_frame_size`.
     pub fn to_sockudo_ws_config_with_native_heartbeat(
         &self,
-        websocket_max_payload_kb: u32,
         activity_timeout: u64,
         use_native_heartbeat: bool,
     ) -> sockudo_ws::Config {
@@ -296,11 +330,8 @@ impl WebSocketConfig {
             self.ping_interval.max(minimum_ping_interval)
         };
 
+        // `max_bytes` bounds outbound queues, not inbound WebSocket traffic.
         sockudo_ws::Config::builder()
-            .max_payload_length(
-                self.max_bytes
-                    .unwrap_or(websocket_max_payload_kb as usize * 1024),
-            )
             .max_message_size(self.max_message_size)
             .max_frame_size(self.max_frame_size)
             .write_buffer_size(self.write_buffer_size)
@@ -345,10 +376,76 @@ mod websocket_config_tests {
     #[test]
     fn application_heartbeat_disables_native_deadlines() {
         let config =
-            WebSocketConfig::default().to_sockudo_ws_config_with_native_heartbeat(64, 120, false);
+            WebSocketConfig::default().to_sockudo_ws_config_with_native_heartbeat(120, false);
 
         assert!(!config.auto_ping);
         assert_eq!(config.idle_timeout, 0);
+    }
+
+    #[test]
+    fn default_transport_limits_are_bounded() {
+        let websocket = WebSocketConfig::default();
+        assert_eq!(
+            websocket.max_message_size,
+            WebSocketConfig::DEFAULT_MAX_MESSAGE_SIZE
+        );
+        assert_eq!(
+            websocket.max_frame_size,
+            WebSocketConfig::DEFAULT_MAX_FRAME_SIZE
+        );
+
+        let config = websocket.to_sockudo_ws_config_with_native_heartbeat(120, true);
+        assert_eq!(
+            config.max_message_size,
+            WebSocketConfig::DEFAULT_MAX_MESSAGE_SIZE
+        );
+        assert_eq!(
+            config.max_frame_size,
+            WebSocketConfig::DEFAULT_MAX_FRAME_SIZE
+        );
+    }
+
+    #[test]
+    fn explicit_transport_limits_ignore_legacy_and_outbound_buffer_settings() {
+        let websocket = WebSocketConfig {
+            max_bytes: Some(128),
+            max_message_size: 256 * 1024,
+            max_frame_size: 32 * 1024,
+            ..WebSocketConfig::default()
+        };
+
+        for legacy_payload_kb in [1, 64, 1024] {
+            let config = websocket.to_sockudo_ws_config(legacy_payload_kb, 120);
+            assert_eq!(config.max_message_size, 256 * 1024);
+            assert_eq!(config.max_frame_size, 32 * 1024);
+        }
+        assert_eq!(websocket.to_buffer_config().limit.byte_limit(), Some(128));
+    }
+
+    #[test]
+    fn validates_transport_size_limits() {
+        assert!(WebSocketConfig::default().validate().is_ok());
+
+        for (max_message_size, max_frame_size) in
+            [(0, 1024), (1024, 0), (0, 0), (64 * 1024, 128 * 1024)]
+        {
+            let config = WebSocketConfig {
+                max_message_size,
+                max_frame_size,
+                ..WebSocketConfig::default()
+            };
+            assert!(
+                config.validate().is_err(),
+                "expected invalid config for message={max_message_size}, frame={max_frame_size}"
+            );
+        }
+
+        let valid_fragmented = WebSocketConfig {
+            max_message_size: 256 * 1024,
+            max_frame_size: 64 * 1024,
+            ..WebSocketConfig::default()
+        };
+        assert!(valid_fragmented.validate().is_ok());
     }
 
     #[test]

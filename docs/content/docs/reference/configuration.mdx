@@ -44,7 +44,7 @@ limits, timeouts, and graceful-shutdown behavior.
 | `max_connections` | integer | `0` | Per-node WebSocket connection limit. When exceeded the server returns close code 4100 so clients reconnect with backoff. `0` disables the limit. Set it to protect each node's memory and to drive `/ready` capacity gating. |
 | `activity_timeout` | integer (seconds) | `120` | Pusher protocol activity timeout announced to clients in `connection_established`. |
 | `user_authentication_timeout` | integer (seconds) | `3600` | How long a connection may stay open without completing user authentication when the app requires it. |
-| `websocket_max_payload_kb` | integer (KiB) | `64` | Legacy maximum inbound WebSocket payload size. |
+| `websocket_max_payload_kb` | integer (KiB) | `64` | Legacy fallback for annotation summary payloads when an app has no event payload limit. Does not configure WebSocket transport limits. |
 | `health_check_timeout_ms` | integer (ms) | `2000` | Timeout for each subsystem check in `/up` (adapter, cache, queue, app manager). |
 | `redis_health_check_attempts` | integer | `2` | Total `PING` attempts for standalone Redis and Redis Cluster adapter checks in `/up` and `/ready`. Set to at least `1`. With retries enabled, `health_check_timeout_ms` must cover 250 ms per attempt plus 100 ms between attempts. |
 | `shutdown_grace_period` | integer (seconds) | `10` | Seconds the listener stays open after SIGTERM/SIGINT while `/ready` reports 503. Raise it when load balancers need longer to drain a node. |
@@ -204,17 +204,26 @@ current state and rejected connection count.
 
 ```toml
 [websocket]
-max_messages = 1000       # queued outbound messages per source (direct replies, broadcasts)
-# max_bytes = 4194304     # optional byte bound; with only max_bytes set, the message bound is 10000
+max_messages = 1000        # queued outbound messages per source (direct replies, broadcasts)
+# max_bytes = 4194304      # optional outbound byte bound; not an inbound frame/message limit
+max_message_size = 262144  # maximum inbound message size in bytes, including fragments
+max_frame_size = 262144    # maximum inbound frame size in bytes
 disconnect_on_buffer_full = true
-read_buffer_size = 2048   # initial receive buffer per connection, in bytes, minimum 1024
-write_buffer_size = 16384 # initial capacity of the per-connection frame buffer, in bytes
+read_buffer_size = 2048    # initial receive buffer per connection, in bytes, minimum 1024
+write_buffer_size = 16384  # initial capacity of the per-connection frame buffer, in bytes
 ```
 
-`max_messages` and `max_bytes` are limits, not preallocations. The outbound queue allocates in
-small blocks as messages arrive and releases them as the writer drains them, so an idle connection
-does not pay for a large bound. When a slow consumer reaches either limit, Sockudo disconnects it
-(`disconnect_on_buffer_full = true`) or drops the new message and logs a warning.
+`max_messages` and `max_bytes` are outbound queue limits, not preallocations. The outbound queue
+allocates in small blocks as messages arrive and releases them as the writer drains them, so an
+idle connection does not pay for a large bound. When a slow consumer reaches either limit, Sockudo
+disconnects it (`disconnect_on_buffer_full = true`) or drops the new message and logs a warning.
+They do not limit inbound WebSocket frames or messages.
+
+Use `max_message_size` and `max_frame_size` (or `WEBSOCKET_MAX_MESSAGE_SIZE` and
+`WEBSOCKET_MAX_FRAME_SIZE`) to bound inbound transport traffic. `max_message_size` applies to the
+cumulative message size across fragments; `max_frame_size` applies to each individual frame. The
+legacy `websocket_max_payload_kb` / `WEBSOCKET_MAX_PAYLOAD_KB` setting does not override either
+transport limit.
 
 The two largest fixed parts of an idle connection are buffers in the `sockudo-ws` transport:
 
