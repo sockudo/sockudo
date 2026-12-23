@@ -469,12 +469,27 @@ impl ConnectionHandler {
 
         // Echo control (V2 only): resolve whether the publisher should receive
         // their own message. V1 always hard-skips the publisher (Pusher behavior).
-        let exclude_socket = {
+        // Pusher V1 semantics: a client event on a presence channel carries
+        // the sender's presence member id as `user_id`, so receivers can
+        // trust who sent it. Passed as the publish actor, which stamps it.
+        let (exclude_socket, sender_user_id) = {
             let conn = self
                 .connection_manager
                 .get_connection(socket_id, &app_config.id)
                 .await;
-            match conn {
+            let sender_user_id = match conn {
+                Some(ref ws_ref) if request.channel.starts_with("presence-") => {
+                    let conn_locked = ws_ref.inner.lock().await;
+                    conn_locked
+                        .state
+                        .presence
+                        .as_ref()
+                        .and_then(|members| members.get(&request.channel))
+                        .map(|member| member.user_id.clone())
+                }
+                _ => None,
+            };
+            let exclude = match conn {
                 Some(ref ws_ref)
                     if ws_ref.protocol_version == sockudo_protocol::ProtocolVersion::V2 =>
                 {
@@ -482,7 +497,8 @@ impl ConnectionHandler {
                     if should_echo { None } else { Some(socket_id) }
                 }
                 _ => Some(socket_id), // V1 or missing: always exclude publisher
-            }
+            };
+            (exclude, sender_user_id)
         };
 
         MessageService::new(Arc::new(self.clone()))
@@ -491,6 +507,7 @@ impl ConnectionHandler {
                 &request.channel,
                 message,
                 PublishContext {
+                    actor_client_id: sender_user_id,
                     publisher_socket_id: Some(*socket_id),
                     exclude_socket: exclude_socket.copied(),
                     ..PublishContext::default()

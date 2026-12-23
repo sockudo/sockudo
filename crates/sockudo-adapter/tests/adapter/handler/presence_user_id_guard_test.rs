@@ -2,11 +2,11 @@ use crate::mocks::connection_handler_mock::MockCacheManager;
 use futures_util::StreamExt;
 use sockudo_adapter::ConnectionManager;
 use sockudo_adapter::handler::ConnectionHandler;
-use sockudo_adapter::handler::types::SubscriptionRequest;
+use sockudo_adapter::handler::types::{ClientEventRequest, SubscriptionRequest};
 use sockudo_adapter::local_adapter::LocalAdapter;
 use sockudo_adapter::test_support::CapturingWebhookQueue;
 use sockudo_app::memory_app_manager::MemoryAppManager;
-use sockudo_core::app::{App, AppManager, AppPolicy};
+use sockudo_core::app::{App, AppFeaturesPolicy, AppManager, AppPolicy};
 use sockudo_core::options::ServerOptions;
 use sockudo_core::token::Token;
 use sockudo_core::webhook_types::Webhook;
@@ -94,6 +94,10 @@ async fn make_presence_harness() -> PresenceHarness {
                 event_types: vec!["member_added".to_string(), "member_removed".to_string()],
                 ..Default::default()
             }]),
+            features: AppFeaturesPolicy {
+                enable_client_messages: true,
+                ..Default::default()
+            },
             ..Default::default()
         },
     );
@@ -832,4 +836,104 @@ async fn presence_subscribe_frame_without_channel_data_is_rejected_not_panicking
         matches!(err, sockudo_core::error::Error::InvalidMessageFormat(_)),
         "unexpected error: {err:?}"
     );
+}
+
+fn client_event(channel: &str) -> ClientEventRequest {
+    ClientEventRequest {
+        event: "client-ping".to_string(),
+        channel: channel.to_string(),
+        data: MessageData::String("{}".to_string()),
+    }
+}
+
+#[tokio::test]
+async fn presence_client_event_carries_sender_member_id() {
+    let harness = make_presence_harness().await;
+    let (anna, mut anna_client) = add_presence_socket(&harness).await;
+    let (watcher, mut watcher_client) = add_presence_socket(&harness).await;
+    let channel = "presence-room";
+    subscribe_presence(&harness, &anna, &mut anna_client, channel, "anna").await;
+    subscribe_presence(&harness, &watcher, &mut watcher_client, channel, "watcher").await;
+
+    harness
+        .handler
+        .handle_client_event_request(&anna, &harness.app, client_event(channel))
+        .await
+        .unwrap();
+
+    let message = recv_event(&mut watcher_client, "client-ping").await;
+    assert_eq!(message.channel.as_deref(), Some(channel));
+    assert_eq!(message.user_id.as_deref(), Some("anna"));
+}
+
+#[tokio::test]
+async fn presence_client_event_uses_the_member_id_of_that_channel() {
+    let harness = make_presence_harness().await;
+    let (anna, mut anna_client) = add_presence_socket(&harness).await;
+    let (watcher, mut watcher_client) = add_presence_socket(&harness).await;
+    harness
+        .handler
+        .update_connection_with_user_info(
+            &anna,
+            &harness.app,
+            &UserInfo {
+                id: "signed-in-anna".to_string(),
+                watchlist: None,
+                info: None,
+                capabilities: None,
+                meta: None,
+            },
+        )
+        .await
+        .unwrap();
+    let memberships = [
+        ("presence-pipeline-3", "anna:tab1"),
+        ("presence-channel-111", "anna"),
+    ];
+    for (channel, user_id) in memberships {
+        subscribe_presence(&harness, &anna, &mut anna_client, channel, user_id).await;
+        subscribe_presence(&harness, &watcher, &mut watcher_client, channel, "watcher").await;
+    }
+
+    for (channel, user_id) in memberships {
+        harness
+            .handler
+            .handle_client_event_request(&anna, &harness.app, client_event(channel))
+            .await
+            .unwrap();
+        let message = recv_event(&mut watcher_client, "client-ping").await;
+        assert_eq!(message.channel.as_deref(), Some(channel));
+        assert_eq!(message.user_id.as_deref(), Some(user_id));
+    }
+}
+
+#[tokio::test]
+async fn private_client_event_carries_no_user_id() {
+    let harness = make_presence_harness().await;
+    let (anna, mut anna_client) = add_presence_socket(&harness).await;
+    let (watcher, mut watcher_client) = add_presence_socket(&harness).await;
+    let channel = "private-room";
+    for (socket, client) in [(&anna, &mut anna_client), (&watcher, &mut watcher_client)] {
+        let signature = Token::new(harness.app.key.clone(), harness.app.secret.clone())
+            .sign(&format!("{socket}:{channel}"));
+        let mut request = presence_request(&harness, socket, channel, "unused");
+        request.channel_data = None;
+        request.auth = Some(format!("{}:{signature}", harness.app.key));
+        harness
+            .handler
+            .handle_subscribe_request(socket, &harness.app, request)
+            .await
+            .unwrap();
+        recv_event(client, "pusher_internal:subscription_succeeded").await;
+    }
+
+    harness
+        .handler
+        .handle_client_event_request(&anna, &harness.app, client_event(channel))
+        .await
+        .unwrap();
+
+    let message = recv_event(&mut watcher_client, "client-ping").await;
+    assert_eq!(message.channel.as_deref(), Some(channel));
+    assert_eq!(message.user_id, None);
 }
