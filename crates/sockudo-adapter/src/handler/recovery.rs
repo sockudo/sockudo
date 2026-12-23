@@ -1060,7 +1060,8 @@ impl ConnectionHandler {
     /// The replay buffer only holds this node's publishes, so a contiguous hot
     /// replay can still end before serials another node reserved and
     /// broadcast while the client was away. With durable history the shared
-    /// reserved head is the authority; a shorter hot replay must go cold.
+    /// head (the version store's on versioned channels, otherwise the history
+    /// store's reserved head) is the authority; a shorter hot replay must go cold.
     async fn hot_replay_reaches_durable_head(
         &self,
         app_config: &App,
@@ -1069,7 +1070,6 @@ impl ConnectionHandler {
         replayed: usize,
     ) -> bool {
         if position.legacy_serial_only
-            || self.server_options().versioned_messages.enabled
             || !app_config
                 .resolved_history(channel, &self.server_options().history)
                 .enabled
@@ -1079,6 +1079,31 @@ impl ConnectionHandler {
         let replayed_through = position
             .serial
             .saturating_add(u64::try_from(replayed).unwrap_or(u64::MAX));
+        // Versioned channels deliver on the version store's serials, not history's.
+        if self.server_options().versioned_messages.enabled {
+            return match self
+                .version_store()
+                .stream_state(&app_config.id, channel)
+                .await
+            {
+                // Writes commit before they are broadcast, so the newest
+                // retained serial is the head. The next serial only stands in
+                // once everything has been purged.
+                Ok(state) => match state.newest_available_delivery_serial.or_else(|| {
+                    state
+                        .next_delivery_serial
+                        .map(|next| next.saturating_sub(1))
+                        .filter(|&serial| serial > 0)
+                }) {
+                    None => true,
+                    Some(head) => state.stream_id == position.stream_id && head <= replayed_through,
+                },
+                Err(error) => {
+                    warn!(error = %error, "version store state read failed during hot resume");
+                    false
+                }
+            };
+        }
         match self
             .history_store()
             .stream_inspection(&app_config.id, channel)
@@ -1730,6 +1755,7 @@ mod tests {
     };
     use sockudo_core::metrics::MetricsInterface;
     use sockudo_core::options::ServerOptions;
+    use sockudo_core::version_store::{MemoryVersionStore, VersionStore};
     use sonic_rs::Value;
     use std::collections::HashMap;
     use std::sync::Arc;
@@ -2149,6 +2175,27 @@ mod tests {
         )
         .metrics(Arc::new(TestMetrics))
         .history_store(history_store)
+        .build()
+    }
+
+    fn build_versioned_handler(
+        history_store: Arc<dyn sockudo_core::history::HistoryStore + Send + Sync>,
+        version_store: Arc<MemoryVersionStore>,
+    ) -> ConnectionHandler {
+        let mut options = ServerOptions::default();
+        options.connection_recovery.enabled = true;
+        options.history.enabled = true;
+        options.versioned_messages.enabled = true;
+
+        ConnectionHandler::builder(
+            Arc::new(MemoryAppManager::new()) as Arc<dyn AppManager + Send + Sync>,
+            Arc::new(LocalAdapter::new()) as Arc<dyn ConnectionManager + Send + Sync>,
+            Arc::new(TestCache),
+            options,
+        )
+        .metrics(Arc::new(TestMetrics))
+        .history_store(history_store)
+        .version_store(version_store)
         .build()
     }
 
@@ -2959,6 +3006,61 @@ mod tests {
                 assert_eq!(count, 3, "serial 4 must be replayed");
             }
             other => panic!("expected cold recovery through the durable head, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn versioned_hot_replay_short_of_version_head_falls_back_to_cold() {
+        // Node B seeded its hot buffer at subscribe time; node A then published
+        // while the client was away (#559).
+        let shared_history = Arc::new(MemoryHistoryStore::new(MemoryHistoryStoreConfig::default()));
+        let shared_versions = Arc::new(MemoryVersionStore::new());
+        let node_a = build_versioned_handler(shared_history.clone(), shared_versions.clone());
+        let node_b = build_versioned_handler(shared_history, shared_versions.clone());
+        let app = test_app("app");
+        let publish = async || {
+            node_a
+                .broadcast_to_channel(
+                    &app,
+                    "chat",
+                    PusherMessage::channel_event("evt", "chat", json!({})),
+                    None,
+                )
+                .await
+                .unwrap();
+        };
+
+        publish().await;
+        let stream_id = shared_versions
+            .stream_state("app", "chat")
+            .await
+            .unwrap()
+            .stream_id
+            .unwrap();
+        let replay_buffer = node_b.replay_buffer().unwrap().clone();
+        replay_buffer.ensure_position("app", "chat", &stream_id, 1);
+        publish().await;
+        publish().await;
+
+        let position = ResumePosition {
+            serial: 1,
+            stream_id: Some(stream_id),
+            last_message_id: None,
+            legacy_serial_only: false,
+        };
+        let outcome = node_b
+            .resume_channel(&SocketId::new(), &app, &replay_buffer, "chat", &position)
+            .await;
+
+        match outcome {
+            ResumeOutcome::Recovered {
+                source, messages, ..
+            } => {
+                let count = messages.len();
+                assert_eq!(source, "cold");
+                assert_eq!(count, 2, "serials 2 and 3 must be replayed");
+            }
+            other => panic!("expected cold recovery through the version head, got {other:?}"),
         }
     }
 

@@ -67,6 +67,9 @@ every node runs this release.
   resource name.
 - Web Push collapse keys longer than 32 characters or outside the URL-safe alphabet are hashed into
   a valid `Topic` header, and the `headers` object is no longer included in the encrypted message.
+- A resume on a versioned channel no longer reports success from the local hot buffer when the
+  version store holds newer delivery serials, for example when a wildcard subscriber reconnects
+  after another node published. It recovers from the version store instead (part of #559).
 
 ### Performance
 

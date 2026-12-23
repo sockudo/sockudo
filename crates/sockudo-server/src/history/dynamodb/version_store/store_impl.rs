@@ -1253,6 +1253,8 @@ impl VersionStore for DynamoDbVersionStore {
             .get_item()
             .table_name(&self.tables.version_streams)
             .key("app_channel", Self::attr_s(&app_channel))
+            // Recovery accepts a hot replay against this head, so it must not be stale.
+            .consistent_read(true)
             .send()
             .await
             .map_err(|e| {
@@ -1277,5 +1279,62 @@ impl VersionStore for DynamoDbVersionStore {
             )
             .map(|v| v as u64),
         })
+    }
+}
+
+#[cfg(all(test, feature = "versioned-messages"))]
+mod tests {
+    use super::*;
+    use axum::Router;
+    use axum::http::{HeaderMap, header};
+    use axum::response::IntoResponse;
+    use sonic_rs::{JsonValueTrait, Value};
+
+    /// DynamoDB stand-in whose eventually consistent reads lag behind: only a
+    /// strongly consistent `GetItem` sees head 3.
+    async fn lagging_dynamodb(headers: HeaderMap, body: String) -> impl IntoResponse {
+        let target = headers["x-amz-target"].to_str().unwrap();
+        let response = match target.rsplit('.').next().unwrap() {
+            "DescribeTable" => r#"{"Table":{"TableStatus":"ACTIVE"}}"#.to_string(),
+            "GetItem" => {
+                let request: Value = sonic_rs::from_str(&body).unwrap();
+                let consistent = request.get("ConsistentRead").as_bool() == Some(true);
+                let head = if consistent { 3 } else { 1 };
+                format!(
+                    r#"{{"Item":{{"next_delivery_serial":{{"N":"{}"}},"newest_available_delivery_serial":{{"N":"{head}"}}}}}}"#,
+                    head + 1
+                )
+            }
+            other => panic!("unexpected DynamoDB operation {other}"),
+        };
+        (
+            [(header::CONTENT_TYPE, "application/x-amz-json-1.0")],
+            response,
+        )
+    }
+
+    #[tokio::test]
+    async fn stream_state_reads_the_committed_head() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let settings = DynamoDbSettings {
+            endpoint_url: Some(format!("http://{}", listener.local_addr().unwrap())),
+            aws_access_key_id: Some("dummy".to_string()),
+            aws_secret_access_key: Some("dummy".to_string()),
+            ..Default::default()
+        };
+        let server = tokio::spawn(async move {
+            axum::serve(listener, Router::new().fallback(lagging_dynamodb))
+                .await
+                .unwrap();
+        });
+
+        let store = DynamoDbVersionStore::new(&settings, "head", 0)
+            .await
+            .unwrap();
+        let state = store.stream_state("app", "chat").await.unwrap();
+        server.abort();
+
+        assert_eq!(state.newest_available_delivery_serial, Some(3));
+        assert_eq!(state.next_delivery_serial, Some(4));
     }
 }
