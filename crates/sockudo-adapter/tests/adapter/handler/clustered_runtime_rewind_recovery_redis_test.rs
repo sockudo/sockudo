@@ -1623,6 +1623,92 @@ async fn versioned_cold_recovery_replays_mutations_across_nodes_via_redis() {
     );
 }
 
+/// A wildcard subscribe does not seed the hot buffer of the channels it matches, so only the
+/// version store's head shows that another node published while the client was away (#559).
+#[tokio::test]
+async fn versioned_wildcard_resume_replays_messages_published_on_another_node_via_redis() {
+    if !is_redis_available().await {
+        eprintln!("Skipping test: Redis not available");
+        return;
+    }
+
+    let app = test_app();
+    let history_store = Arc::new(ClusterHistoryStore::new(Arc::new(MemoryHistoryStore::new(
+        MemoryHistoryStoreConfig::default(),
+    ))));
+    let version_store = Arc::new(MemoryVersionStore::new());
+    let prefix = format!("versioned_wildcard_resume_{}", Uuid::new_v4().simple());
+    let mut options = ServerOptions::default();
+    options.history.enabled = true;
+    options.connection_recovery.enabled = true;
+    options.versioned_messages.enabled = true;
+
+    let node_a = build_redis_node_with_version_store(
+        &prefix,
+        &app,
+        history_store.clone(),
+        Some(version_store.clone() as Arc<dyn VersionStore + Send + Sync>),
+        options.clone(),
+    )
+    .await;
+    let node_b = build_redis_node_with_version_store(
+        &prefix,
+        &app,
+        history_store,
+        Some(version_store as Arc<dyn VersionStore + Send + Sync>),
+        options,
+    )
+    .await;
+    wait_for_cluster_ready(&[&node_a.adapter, &node_b.adapter], 2).await;
+
+    let (socket_id, mut reader) = connect_v2_socket(&node_b, &app).await;
+    subscribe_for_resume(&node_b, &app, &socket_id, &mut reader, "chat-*").await;
+    node_b
+        .handler
+        .broadcast_to_channel(&app, "chat-1", live_message("chat-1", "m", "msg-1"), None)
+        .await
+        .unwrap();
+    let first = recv_message(&mut reader).await;
+    node_b
+        .handler
+        .handle_disconnect(&app.id, &socket_id)
+        .await
+        .unwrap();
+
+    for message_id in ["msg-2", "msg-3"] {
+        node_a
+            .handler
+            .broadcast_to_channel(
+                &app,
+                "chat-1",
+                live_message("chat-1", "m", message_id),
+                None,
+            )
+            .await
+            .unwrap();
+    }
+
+    let (socket_id, mut reader) = connect_v2_socket(&node_b, &app).await;
+    subscribe_for_resume(&node_b, &app, &socket_id, &mut reader, "chat-*").await;
+    let mut resume = live_message("chat-1", "sockudo:resume", "resume");
+    resume.channel = None;
+    resume.data = Some(MessageData::Json(json!({
+        "channel_positions": {
+            "chat-1": { "stream_id": first.stream_id, "serial": first.serial }
+        }
+    })));
+    node_b
+        .handler
+        .handle_resume(&socket_id, &app, &resume)
+        .await
+        .unwrap();
+
+    let messages = recv_until_event(&mut reader, "sockudo:resume_success").await;
+    let result = parse_message_data_map(messages.last().unwrap());
+    assert_eq!(result["recovered"][0]["source"].as_str(), Some("cold"));
+    assert_eq!(result["recovered"][0]["replayed"].as_u64(), Some(2));
+}
+
 #[tokio::test]
 async fn degraded_durable_state_causes_explicit_cross_node_recovery_failure_via_redis() {
     if !is_redis_available().await {
