@@ -35,7 +35,7 @@ Signed requests include these query parameters:
 | `auth_key` | App key. Must belong to the app in the `/apps/{app_id}` path. |
 | `auth_timestamp` | Unix timestamp in seconds. Requests more than 600 seconds from server time are rejected. |
 | `auth_version` | Signing protocol version (`1.0`). |
-| `body_md5` | Hex MD5 of the raw JSON body. Required for a `POST` with a non-empty body; must be absent on `GET`, `DELETE`, and empty bodies. |
+| `body_md5` | Hex MD5 of the raw JSON body. Required for a `POST` with a non-empty body; must be absent on `GET`, `DELETE`, and empty bodies, except that `GET` and `DELETE` may carry the MD5 of the empty string. |
 | `auth_signature` | Hex HMAC SHA-256 of the string to sign, keyed with the app secret. |
 
 The string to sign is the uppercase method, the request path, and every query parameter except
