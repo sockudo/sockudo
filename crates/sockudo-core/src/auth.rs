@@ -173,7 +173,11 @@ impl AuthValidator {
                         .to_string(),
                 ));
             }
-        } else if params_for_signing_string.contains_key("body_md5") {
+        } else if params_for_signing_string
+            .get("body_md5")
+            // Some Pusher SDKs (pusher-http-python) sign the empty body's MD5 on GET requests.
+            .is_some_and(|body_md5| *body_md5 != format!("{:x}", md5::compute(b"")))
+        {
             debug!(
                 http_method = %uppercased_http_method,
                 reason = "body_md5_not_allowed",
@@ -271,5 +275,84 @@ impl AuthValidator {
         let decoded_string = format!("{socket_id}::user::{user_data}");
         let signature = Token::new(app_config.key, app_config.secret);
         signature.sign(&decoded_string)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::AppPolicy;
+    use async_trait::async_trait;
+
+    struct OneAppManager(App);
+
+    #[async_trait]
+    impl AppManager for OneAppManager {
+        async fn init(&self) -> crate::error::Result<()> {
+            Ok(())
+        }
+        async fn create_app(&self, _config: App) -> crate::error::Result<()> {
+            Ok(())
+        }
+        async fn update_app(&self, _config: App) -> crate::error::Result<()> {
+            Ok(())
+        }
+        async fn delete_app(&self, _app_id: &str) -> crate::error::Result<()> {
+            Ok(())
+        }
+        async fn get_apps(&self) -> crate::error::Result<Vec<App>> {
+            Ok(vec![self.0.clone()])
+        }
+        async fn find_by_key(&self, _key: &str) -> crate::error::Result<Option<App>> {
+            Ok(Some(self.0.clone()))
+        }
+        async fn find_by_id(&self, _app_id: &str) -> crate::error::Result<Option<App>> {
+            Ok(Some(self.0.clone()))
+        }
+        async fn check_health(&self) -> crate::error::Result<()> {
+            Ok(())
+        }
+    }
+
+    async fn signed_get(body_md5: &str) -> Result<App, Error> {
+        let app = App::from_policy(
+            "app-id".to_string(),
+            "app-key".to_string(),
+            "app-secret".to_string(),
+            true,
+            AppPolicy::default(),
+        );
+        let timestamp = Utc::now().timestamp().to_string();
+        let query = BTreeMap::from([
+            ("auth_key".to_string(), "app-key".to_string()),
+            ("auth_timestamp".to_string(), timestamp.clone()),
+            ("body_md5".to_string(), body_md5.to_string()),
+        ]);
+        let signature = Token::new("app-key".to_string(), "app-secret".to_string()).sign(&format!(
+            "GET\n/apps/app-id/channels\nauth_key=app-key&auth_timestamp={timestamp}&body_md5={body_md5}"
+        ));
+        let auth = EventQuery {
+            auth_key: "app-key".to_string(),
+            auth_timestamp: timestamp,
+            auth_version: String::new(),
+            body_md5: body_md5.to_string(),
+            auth_signature: signature,
+        };
+        AuthValidator::new(Arc::new(OneAppManager(app)))
+            .authenticate_pusher_api_request(&auth, "GET", "/apps/app-id/channels", &query, None)
+            .await
+    }
+
+    #[tokio::test]
+    async fn get_accepts_the_md5_of_an_empty_body() {
+        assert!(signed_get("d41d8cd98f00b204e9800998ecf8427e").await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn get_rejects_any_other_body_md5() {
+        let error = signed_get("fc820aa38714282f8300c2ca039cd034")
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("body_md5 must not be present"));
     }
 }
