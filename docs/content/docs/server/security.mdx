@@ -202,7 +202,11 @@ Auth endpoints must:
 </Steps>
 
 Because the signature covers `socket_id` and `channel_name`, a signature captured from one session
-cannot be reused for another connection or another channel.
+cannot be reused for another connection or another channel. The same exact-name binding applies to
+metachannels: subscribing to `[meta]private-*` or `[meta]presence-*` requires a signature minted for
+the exact `[meta]...` channel name (not the underlying target channel), with optional `channel_data`
+for `[meta]presence-*` because metachannel subscribers observe lifecycle events without joining as
+presence members.
 
 ## Three-layer auth model
 

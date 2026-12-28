@@ -30,7 +30,11 @@ pub struct ConnectionCapabilities {
     pub object_subscribe: Option<Vec<String>>,
     #[serde(rename = "object-publish", alias = "object_publish")]
     pub object_publish: Option<Vec<String>>,
-    #[serde(rename = "channel-metadata", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "channel-metadata",
+        alias = "channel_metadata",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub channel_metadata: Option<Vec<String>>,
     pub message_update_own: Option<Vec<String>>,
     pub message_update_any: Option<Vec<String>>,
@@ -107,6 +111,15 @@ impl ConnectionCapabilities {
 
     pub fn allows_object_publish(&self, channel: &str) -> bool {
         self.object_publish
+            .as_deref()
+            .is_some_and(|patterns| Self::matches_any(patterns, channel))
+    }
+
+    /// Returns whether this capability set explicitly grants channel metadata
+    /// subscriptions for `channel`.
+    #[must_use]
+    pub fn allows_channel_metadata(&self, channel: &str) -> bool {
+        self.channel_metadata
             .as_deref()
             .is_some_and(|patterns| Self::matches_any(patterns, channel))
     }
@@ -199,5 +212,21 @@ mod tests {
         assert!(!capabilities.allows_object_subscribe("chat:room"));
         assert!(capabilities.allows_object_publish("objects:editable"));
         assert!(!capabilities.allows_object_publish("objects:read-only"));
+    }
+
+    #[test]
+    fn channel_metadata_capability_is_explicit_and_supports_both_spellings() {
+        let default_caps = ConnectionCapabilities::default();
+        assert!(!default_caps.allows_channel_metadata("chat:room"));
+
+        let hyphenated: ConnectionCapabilities =
+            sonic_rs::from_str(r#"{"channel-metadata":["chat:*"]}"#).unwrap();
+        assert!(hyphenated.allows_channel_metadata("chat:room"));
+        assert!(!hyphenated.allows_channel_metadata("news:room"));
+
+        let underscored: ConnectionCapabilities =
+            sonic_rs::from_str(r#"{"channel_metadata":["news:*"]}"#).unwrap();
+        assert!(underscored.allows_channel_metadata("news:room"));
+        assert!(!underscored.allows_channel_metadata("chat:room"));
     }
 }

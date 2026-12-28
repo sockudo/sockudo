@@ -127,7 +127,10 @@ pub fn data_to_bytes_flexible(data: Vec<sonic_rs::Value>) -> usize {
     })
 }
 
+pub const META_CHANNEL_PREFIX: &str = "[meta]";
+
 pub fn strip_channel_type_prefix(channel: &str) -> &str {
+    let channel = meta_channel_target(channel).unwrap_or(channel);
     for prefix in [
         "private-encrypted-cache-",
         "private-cache-",
@@ -163,22 +166,49 @@ pub fn is_wildcard_subscription_pattern(channel: &str) -> bool {
 ///
 /// Wildcard subscriptions are public and carry no per-channel authorization, so they must
 /// never match channels that require it: `private-*` and `presence-*` (which includes the
-/// encrypted and cache variants), plus user-scoped channels (`#server-to-user-*` and
-/// user-limited `name#user` channels). Those are only delivered to sockets that
-/// subscribed to the exact channel. See GHSA-gg5j-wcw2-v78r.
+/// encrypted and cache variants), `[meta]` metachannels (which require exact subscription
+/// and `channel-metadata` capability, and may carry private/presence metadata), plus
+/// user-scoped channels (`#server-to-user-*` and user-limited `name#user` channels).
+/// Those are only delivered to sockets that subscribed to the exact channel.
+/// See GHSA-gg5j-wcw2-v78r.
 pub fn channel_allows_wildcard_delivery(channel: &str) -> bool {
-    !(channel.starts_with("private-") || channel.starts_with("presence-") || channel.contains('#'))
+    !(channel.starts_with(META_CHANNEL_PREFIX)
+        || channel.starts_with("private-")
+        || channel.starts_with("presence-")
+        || channel.contains('#'))
+}
+
+/// Returns the underlying target channel when `channel` is a non-empty `[meta]<target>`
+/// metachannel, or `None` otherwise.
+#[must_use]
+pub fn meta_channel_target(channel: &str) -> Option<&str> {
+    channel
+        .strip_prefix(META_CHANNEL_PREFIX)
+        .filter(|target| !target.is_empty())
 }
 
 pub fn is_meta_channel(channel: &str) -> bool {
-    channel.starts_with("[meta]") && channel.len() > "[meta]".len()
+    meta_channel_target(channel).is_some()
+}
+
+/// Whether subscribing to `channel` requires per-channel HMAC authentication.
+///
+/// Applies to `private-*` and `presence-*` channels (including encrypted and cache
+/// variants) as well as `[meta]` channels targeting them.
+#[must_use]
+pub fn channel_requires_authentication(channel: &str) -> bool {
+    let mut target = channel;
+    while let Some(next) = meta_channel_target(target) {
+        target = next;
+    }
+    target.starts_with("private-") || target.starts_with("presence-")
 }
 
 pub fn meta_channel_for(channel: &str) -> Option<String> {
     if is_meta_channel(channel) {
         None
     } else {
-        Some(format!("[meta]{channel}"))
+        Some(format!("{META_CHANNEL_PREFIX}{channel}"))
     }
 }
 
@@ -835,11 +865,77 @@ mod tests {
             "private-encrypted-cache-a",
             "#server-to-user-u1",
             "chat#alice,bob",
+            "[meta]news",
+            "[meta]private-a",
+            "[meta]presence-a",
+            "[meta]private-encrypted-a",
+            "[meta]private-cache-a",
+            "[meta]presence-cache-a",
+            "[meta]private-encrypted-cache-a",
+            "[meta]#server-to-user-u1",
+            "[meta]chat#alice",
         ] {
             assert!(!channel_allows_wildcard_delivery(channel), "{channel}");
         }
-        for channel in ["news.btc", "cache-prices", "prices", "press", "[meta]news"] {
+        for channel in ["news.btc", "cache-prices", "prices", "press"] {
             assert!(channel_allows_wildcard_delivery(channel), "{channel}");
+        }
+    }
+
+    #[test]
+    fn meta_channel_helpers_inspect_underlying_target() {
+        assert_eq!(meta_channel_target("[meta]"), None);
+        assert_eq!(meta_channel_target("news"), None);
+        assert_eq!(meta_channel_target("[meta]news"), Some("news"));
+        assert_eq!(
+            meta_channel_target("[meta]presence-chat:room"),
+            Some("presence-chat:room")
+        );
+
+        assert!(!is_meta_channel("[meta]"));
+        assert!(is_meta_channel("[meta]news"));
+
+        assert_eq!(strip_channel_type_prefix("[meta]chat:room"), "chat:room");
+        assert_eq!(
+            strip_channel_type_prefix("[meta]private-chat:room"),
+            "chat:room"
+        );
+        assert_eq!(
+            strip_channel_type_prefix("[meta]presence-chat:room"),
+            "chat:room"
+        );
+        assert_eq!(channel_namespace_name("[meta]chat:room"), Some("chat"));
+        assert_eq!(
+            channel_namespace_name("[meta]private-chat:room"),
+            Some("chat")
+        );
+        assert_eq!(
+            channel_namespace_name("[meta]presence-chat:room"),
+            Some("chat")
+        );
+
+        for channel in [
+            "private-a",
+            "presence-a",
+            "private-encrypted-a",
+            "private-cache-a",
+            "presence-cache-a",
+            "[meta]private-a",
+            "[meta]presence-a",
+            "[meta]private-encrypted-a",
+            "[meta]private-cache-a",
+            "[meta]presence-cache-a",
+            "[meta][meta]private-a",
+        ] {
+            assert!(channel_requires_authentication(channel), "{channel}");
+        }
+        for channel in [
+            "public",
+            "cache-public",
+            "[meta]public",
+            "[meta]cache-public",
+        ] {
+            assert!(!channel_requires_authentication(channel), "{channel}");
         }
     }
 

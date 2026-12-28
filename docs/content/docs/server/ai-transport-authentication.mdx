@@ -92,11 +92,14 @@ channels. `exp`, `iat`, and `jti` are required; `nbf` is optional.
 | `message_update_own`, `message_delete_own`, `message_append_own` | Mutate messages this client created. |
 | `message_update_any`, `message_delete_any`, `message_append_any` | Mutate any message on matching channels. |
 | `annotation-publish`, `annotation-subscribe`, `annotation-delete-own`, `annotation-delete-any` | Annotation operations, independent from `publish`/`subscribe`. |
+| `object-subscribe`, `object-publish` | LiveObjects read and write operations, independent from `publish`/`subscribe`. |
+| `channel-metadata` | Subscribe to `[meta]<channel>` metachannels alongside `subscribe` (and `presence` for `[meta]presence-*`). |
 | `push-admin`, `push-subscribe` | Channel-scoped push management. |
 
 Message mutation operations accept their documented underscore spelling and equivalent hyphenated
-spelling (`message-append-own`). Annotation and push operation names accept both spellings as well.
-Any other operation name makes the token invalid.
+spelling (`message-append-own`). Annotation, LiveObjects, channel-metadata (`channel_metadata`),
+and push operation names accept both spellings as well. Any other operation name makes the token
+invalid.
 
 <Callout type="warn" title="Tokens deny by default">
 A capability token replaces the connection's implicit permissions. `subscribe`, `publish`,

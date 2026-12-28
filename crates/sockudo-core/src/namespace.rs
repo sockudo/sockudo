@@ -1082,14 +1082,17 @@ mod tests {
         let namespace = Namespace::new("app".to_string());
         let exact_private = SocketId::new();
         namespace.add_channel_to_socket("private-acme.orders.1", &exact_private);
-        let wildcard_sockets: Vec<(&str, SocketId)> = ["*", "p*", "pri*", "pres*", "*.orders.1"]
-            .into_iter()
-            .map(|pattern| {
-                let socket = SocketId::new();
-                namespace.add_channel_to_socket(pattern, &socket);
-                (pattern, socket)
-            })
-            .collect();
+        let exact_meta = SocketId::new();
+        namespace.add_channel_to_socket("[meta]presence-acme.orders.1", &exact_meta);
+        let wildcard_sockets: Vec<(&str, SocketId)> =
+            ["*", "p*", "pri*", "pres*", "*.orders.1", "*presence-*"]
+                .into_iter()
+                .map(|pattern| {
+                    let socket = SocketId::new();
+                    namespace.add_channel_to_socket(pattern, &socket);
+                    (pattern, socket)
+                })
+                .collect();
 
         for channel in [
             "private-acme.orders.1",
@@ -1099,6 +1102,14 @@ mod tests {
             "presence-cache-acme.orders.1",
             "private-encrypted-cache-acme.orders.1",
             "pub.orders#alice",
+            "[meta]pub.orders.1",
+            "[meta]private-acme.orders.1",
+            "[meta]presence-acme.orders.1",
+            "[meta]private-encrypted-acme.orders.1",
+            "[meta]private-cache-acme.orders.1",
+            "[meta]presence-cache-acme.orders.1",
+            "[meta]#server-to-user-alice",
+            "[meta]pub.orders#alice",
         ] {
             let matches = namespace.get_matching_channel_socket_ids_except(channel, None);
             for (pattern, socket) in &wildcard_sockets {
@@ -1113,6 +1124,12 @@ mod tests {
                 .get_matching_channel_socket_ids_except("private-acme.orders.1", None)
                 .contains(&exact_private),
             "exact authenticated members still receive the channel"
+        );
+        assert!(
+            namespace
+                .get_matching_channel_socket_ids_except("[meta]presence-acme.orders.1", None)
+                .contains(&exact_meta),
+            "exact authenticated meta subscribers still receive the metachannel"
         );
 
         let public = namespace.get_matching_channel_socket_ids_except("pub.orders.1", None);

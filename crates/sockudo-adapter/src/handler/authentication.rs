@@ -8,14 +8,25 @@ use sockudo_core::error::{Error, Result};
 use sockudo_core::websocket::SocketId;
 
 impl ConnectionHandler {
+    /// Verifies Pusher-compatible per-channel HMAC authentication for a subscription request.
+    ///
+    /// Returns `Ok(true)` when the channel is public or the signature matches, `Ok(false)` when
+    /// the signature is invalid (callers must fail closed and reject the subscription), and
+    /// `Err(Error::Auth(_))` when authentication is required but missing.
+    ///
+    /// For `[meta]<target>` subscriptions whose target is `private-*` or `presence-*`, the HMAC
+    /// binds to the exact `[meta]<target>` channel name (not `<target>`) so signatures cannot be
+    /// replayed across data and metadata channels. For `[meta]presence-*`, `channel_data` is
+    /// optional: omitting it signs `{socket_id}:[meta]presence-...`, while supplying it signs
+    /// `{socket_id}:[meta]presence-...:{channel_data}`.
     pub async fn verify_channel_authentication(
         &self,
         app_config: &App,
         socket_id: &SocketId,
         request: &SubscriptionRequest,
     ) -> Result<bool> {
-        // Public channels don't need authentication
-        if !request.channel.starts_with("presence-") && !request.channel.starts_with("private-") {
+        // Public channels (including [meta] of public channels) don't need authentication
+        if !sockudo_core::utils::channel_requires_authentication(&request.channel) {
             return Ok(true);
         }
 

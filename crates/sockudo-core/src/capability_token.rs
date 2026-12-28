@@ -170,6 +170,9 @@ fn parse_capability_grants(
                 "object-publish" | "object_publish" => {
                     add_capability_pattern(&mut capabilities.object_publish, &pattern)
                 }
+                "channel-metadata" | "channel_metadata" => {
+                    add_capability_pattern(&mut capabilities.channel_metadata, &pattern)
+                }
                 "presence" => add_capability_pattern(&mut capabilities.presence, &pattern),
                 "annotation-subscribe" | "annotation_subscribe" => {
                     add_capability_pattern(&mut capabilities.annotation_subscribe, &pattern)
@@ -393,6 +396,20 @@ mod tests {
 
         assert!(!capabilities.allows_annotation_publish("ai:session"));
         assert!(!capabilities.allows_annotation_subscribe("ai:session"));
+    }
+
+    #[test]
+    fn channel_metadata_capability_is_explicit_and_parsed_from_tokens() {
+        let without_meta = parse_capability_map(r#"{"*":["subscribe","publish"]}"#).unwrap();
+        assert!(!without_meta.allows_channel_metadata("chat:room"));
+
+        let with_meta = parse_capability_map(
+            r#"{"chat:*":["subscribe","channel-metadata"],"news:*":["channel_metadata"]}"#,
+        )
+        .unwrap();
+        assert!(with_meta.allows_channel_metadata("chat:room"));
+        assert!(with_meta.allows_channel_metadata("news:btc"));
+        assert!(!with_meta.allows_channel_metadata("private-secret"));
     }
 
     #[test]
