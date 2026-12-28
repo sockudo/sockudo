@@ -548,6 +548,160 @@ mod tests {
         assert_eq!(response.status(), axum::http::StatusCode::NOT_FOUND);
     }
 
+    fn signed_http_request(
+        app: &App,
+        method: &str,
+        path: &str,
+        body: &str,
+        body_md5: Option<&str>,
+    ) -> HttpRequest<Body> {
+        use sockudo_core::token::Token;
+
+        let timestamp = chrono::Utc::now().timestamp();
+        let mut params = BTreeMap::new();
+        params.insert("auth_key", app.key.clone());
+        params.insert("auth_timestamp", timestamp.to_string());
+        params.insert("auth_version", "1.0".to_string());
+        if let Some(md5_value) = body_md5 {
+            params.insert("body_md5", md5_value.to_string());
+        }
+
+        let query_for_sig = params
+            .iter()
+            .map(|(k, v)| format!("{k}={v}"))
+            .collect::<Vec<_>>()
+            .join("&");
+        let string_to_sign = format!("{method}\n{path}\n{query_for_sig}");
+        let signature = Token::new(app.key.clone(), app.secret.clone()).sign(&string_to_sign);
+        let query = format!("{query_for_sig}&auth_signature={signature}");
+
+        let mut builder = HttpRequest::builder()
+            .method(method)
+            .uri(format!("{path}?{query}"));
+        if !body.is_empty() {
+            builder = builder.header("content-type", "application/json");
+        }
+        builder.body(Body::from(body.to_string())).unwrap()
+    }
+
+    #[tokio::test]
+    async fn auth_middleware_handles_body_md5_on_get_and_empty_post_requests() {
+        use axum::body::to_bytes;
+        use axum::routing::{get, post};
+        use sockudo_core::app::AppManager;
+        use sonic_rs::JsonValueTrait as _;
+        use tower::ServiceExt;
+
+        let (handler, app_manager) =
+            crate::http_handler::test_support::test_realtime_handler_harness();
+        let mut app = app_with_limits(None, None);
+        app.key = "key".to_string();
+        app.secret = "secret".to_string();
+        app.enabled = true;
+        app_manager.create_app(app.clone()).await.unwrap();
+
+        let auth = |h: &Arc<ConnectionHandler>| {
+            axum::middleware::from_fn_with_state(h.clone(), pusher_api_auth_middleware)
+        };
+        let router = axum::Router::new()
+            .route(
+                "/apps/{appId}/channels",
+                get(crate::http_handler::channels).route_layer(auth(&handler)),
+            )
+            .route(
+                "/apps/{appId}/users/{userId}/terminate_connections",
+                post(crate::http_handler::terminate_user_connections).route_layer(auth(&handler)),
+            )
+            .with_state(handler);
+
+        let empty_md5 = "d41d8cd98f00b204e9800998ecf8427e";
+
+        // pusher-http-python signs `body_md5` of the empty body on GET requests.
+        let get_with_empty_md5 = router
+            .clone()
+            .oneshot(signed_http_request(
+                &app,
+                "GET",
+                "/apps/app-1/channels",
+                "",
+                Some(empty_md5),
+            ))
+            .await
+            .expect("infallible response");
+        assert_eq!(get_with_empty_md5.status(), axum::http::StatusCode::OK);
+        let body = to_bytes(get_with_empty_md5.into_body(), 4096)
+            .await
+            .unwrap();
+        let json: sonic_rs::Value = sonic_rs::from_slice(&body).unwrap();
+        assert!(json["channels"].is_object());
+
+        // GET with any non-empty-body digest or an empty `body_md5=` is rejected with 401.
+        for bad_md5 in ["fc820aa38714282f8300c2ca039cd034", ""] {
+            let rejected = router
+                .clone()
+                .oneshot(signed_http_request(
+                    &app,
+                    "GET",
+                    "/apps/app-1/channels",
+                    "",
+                    Some(bad_md5),
+                ))
+                .await
+                .expect("infallible response");
+            assert_eq!(
+                rejected.status(),
+                axum::http::StatusCode::UNAUTHORIZED,
+                "GET with body_md5={bad_md5:?} must be rejected"
+            );
+            let body = to_bytes(rejected.into_body(), 4096).await.unwrap();
+            let json: sonic_rs::Value = sonic_rs::from_slice(&body).unwrap();
+            assert_eq!(json["code"].as_str(), Some("auth_failed"));
+            assert!(
+                json["error"]
+                    .as_str()
+                    .is_some_and(|msg| msg.contains("body_md5 mismatch")),
+                "unexpected error body for body_md5={bad_md5:?}: {json}"
+            );
+        }
+
+        // Empty-body POST succeeds both without `body_md5` (Pusher spec / sockudo-mcp)
+        // and with the empty-body MD5 (pusher-http-python).
+        for md5_param in [None, Some(empty_md5)] {
+            let response = router
+                .clone()
+                .oneshot(signed_http_request(
+                    &app,
+                    "POST",
+                    "/apps/app-1/users/user-1/terminate_connections",
+                    "",
+                    md5_param,
+                ))
+                .await
+                .expect("infallible response");
+            assert_eq!(
+                response.status(),
+                axum::http::StatusCode::OK,
+                "empty-body POST with body_md5={md5_param:?} should succeed"
+            );
+        }
+
+        // Non-empty POST without `body_md5` is still rejected through the middleware.
+        let missing_md5 = router
+            .oneshot(signed_http_request(
+                &app,
+                "POST",
+                "/apps/app-1/users/user-1/terminate_connections",
+                "{}",
+                None,
+            ))
+            .await
+            .expect("infallible response");
+        assert_eq!(missing_md5.status(), axum::http::StatusCode::UNAUTHORIZED);
+        let body = to_bytes(missing_md5.into_body(), 4096).await.unwrap();
+        let json: sonic_rs::Value = sonic_rs::from_slice(&body).unwrap();
+        assert_eq!(json["code"].as_str(), Some("auth_failed"));
+    }
+
     #[test]
     fn signature_params_are_required_before_body_read() {
         assert!(!has_signature_params(None));

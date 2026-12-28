@@ -848,6 +848,96 @@ async fn test_api_auth_post_empty_body_with_wrong_body_md5_should_fail() {
 }
 
 #[tokio::test]
+async fn test_api_auth_get_with_empty_body_md5() {
+    let app_manager = create_test_app_manager().await;
+    let auth_validator = AuthValidator::new(app_manager);
+
+    let current_timestamp = Utc::now().timestamp().to_string();
+    let empty_body_md5 = "d41d8cd98f00b204e9800998ecf8427e";
+
+    let mut query_params = BTreeMap::new();
+    query_params.insert("auth_key".to_string(), "test-app-key".to_string());
+    query_params.insert("auth_timestamp".to_string(), current_timestamp.clone());
+    query_params.insert("body_md5".to_string(), empty_body_md5.to_string());
+
+    let signature = generate_valid_signature(
+        "test-app-key",
+        "test-app-secret",
+        "GET",
+        "/apps/test-app-id/channels",
+        &query_params,
+    );
+
+    let auth_query = EventQuery {
+        auth_key: "test-app-key".to_string(),
+        auth_timestamp: current_timestamp,
+        auth_version: "1.0".to_string(),
+        body_md5: empty_body_md5.to_string(),
+        auth_signature: signature,
+    };
+
+    let result = auth_validator
+        .validate_pusher_api_request(
+            &auth_query,
+            "GET",
+            "/apps/test-app-id/channels",
+            &query_params,
+            None,
+        )
+        .await;
+
+    assert!(
+        result.is_ok(),
+        "GET with empty-body MD5 should succeed, got {result:?}"
+    );
+    assert!(result.unwrap());
+}
+
+#[tokio::test]
+async fn test_api_auth_post_empty_body_without_body_md5() {
+    let app_manager = create_test_app_manager().await;
+    let auth_validator = AuthValidator::new(app_manager);
+
+    let current_timestamp = Utc::now().timestamp().to_string();
+
+    let mut query_params = BTreeMap::new();
+    query_params.insert("auth_key".to_string(), "test-app-key".to_string());
+    query_params.insert("auth_timestamp".to_string(), current_timestamp.clone());
+
+    let signature = generate_valid_signature(
+        "test-app-key",
+        "test-app-secret",
+        "POST",
+        "/apps/test-app-id/users/user-1/terminate_connections",
+        &query_params,
+    );
+
+    let auth_query = EventQuery {
+        auth_key: "test-app-key".to_string(),
+        auth_timestamp: current_timestamp,
+        auth_version: "1.0".to_string(),
+        body_md5: String::new(),
+        auth_signature: signature,
+    };
+
+    let result = auth_validator
+        .validate_pusher_api_request(
+            &auth_query,
+            "POST",
+            "/apps/test-app-id/users/user-1/terminate_connections",
+            &query_params,
+            Some(b""),
+        )
+        .await;
+
+    assert!(
+        result.is_ok(),
+        "POST with empty body and omitted body_md5 should succeed, got {result:?}"
+    );
+    assert!(result.unwrap());
+}
+
+#[tokio::test]
 async fn test_api_auth_get_with_body_md5_should_fail() {
     let app_manager = create_test_app_manager().await;
     let auth_validator = AuthValidator::new(app_manager);
@@ -857,7 +947,7 @@ async fn test_api_auth_get_with_body_md5_should_fail() {
     let mut query_params = BTreeMap::new();
     query_params.insert("auth_key".to_string(), "test-app-key".to_string());
     query_params.insert("auth_timestamp".to_string(), current_timestamp.clone());
-    query_params.insert("body_md5".to_string(), "some_hash".to_string()); // Should not be present for GET
+    query_params.insert("body_md5".to_string(), "some_hash".to_string());
 
     let auth_query = EventQuery {
         auth_key: "test-app-key".to_string(),
@@ -877,12 +967,18 @@ async fn test_api_auth_get_with_body_md5_should_fail() {
         )
         .await;
 
-    assert!(result.is_err(), "GET requests should not contain body_md5");
+    assert!(
+        result.is_err(),
+        "GET with non-matching body_md5 should fail"
+    );
     match result.unwrap_err() {
         Error::Auth(msg) => {
-            assert!(msg.contains("body_md5 must not be present"));
+            assert!(
+                msg.contains("body_md5 mismatch"),
+                "expected body_md5 mismatch, got {msg}"
+            );
         }
-        _ => panic!("Expected Auth error for body_md5 with GET request"),
+        other => panic!("Expected Auth error for body_md5 mismatch on GET, got {other:?}"),
     }
 }
 
@@ -896,7 +992,7 @@ async fn test_api_auth_post_no_body_with_body_md5_should_fail() {
     let mut query_params = BTreeMap::new();
     query_params.insert("auth_key".to_string(), "test-app-key".to_string());
     query_params.insert("auth_timestamp".to_string(), current_timestamp.clone());
-    query_params.insert("body_md5".to_string(), "some_hash".to_string()); // Should not be present when no body
+    query_params.insert("body_md5".to_string(), "some_hash".to_string());
 
     let auth_query = EventQuery {
         auth_key: "test-app-key".to_string(),
@@ -918,12 +1014,15 @@ async fn test_api_auth_post_no_body_with_body_md5_should_fail() {
 
     assert!(
         result.is_err(),
-        "POST with no body should not contain body_md5"
+        "POST with no body and non-matching body_md5 should fail"
     );
     match result.unwrap_err() {
         Error::Auth(msg) => {
-            assert!(msg.contains("body_md5 must not be present"));
+            assert!(
+                msg.contains("body_md5 mismatch"),
+                "expected body_md5 mismatch, got {msg}"
+            );
         }
-        _ => panic!("Expected Auth error for body_md5 with no body"),
+        other => panic!("Expected Auth error for body_md5 mismatch with no body, got {other:?}"),
     }
 }
