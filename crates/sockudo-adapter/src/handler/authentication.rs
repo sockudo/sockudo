@@ -4,6 +4,7 @@ use super::types::*;
 use crate::channel_manager::ChannelManager;
 use sockudo_core::app::App;
 use sockudo_core::auth::AuthValidator;
+use sockudo_core::channel::ChannelType;
 use sockudo_core::error::{Error, Result};
 use sockudo_core::websocket::SocketId;
 
@@ -15,7 +16,7 @@ impl ConnectionHandler {
         request: &SubscriptionRequest,
     ) -> Result<bool> {
         // Public channels don't need authentication
-        if !request.channel.starts_with("presence-") && !request.channel.starts_with("private-") {
+        if !ChannelType::from_name(&request.channel).requires_authentication() {
             return Ok(true);
         }
 
@@ -49,10 +50,13 @@ impl ConnectionHandler {
             delta_conflation_key: None,
         };
 
-        let is_valid =
-            ChannelManager::signature_is_valid(app_config, socket_id, signature, temp_message);
+        if !ChannelManager::signature_is_valid(app_config, socket_id, signature, temp_message) {
+            return Err(Error::Auth(
+                "Invalid authentication signature for this channel".into(),
+            ));
+        }
 
-        Ok(is_valid)
+        Ok(true)
     }
 
     pub async fn verify_signin_authentication(
