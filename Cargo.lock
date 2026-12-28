@@ -2370,9 +2370,9 @@ dependencies = [
 
 [[package]]
 name = "fanring"
-version = "0.3.15"
+version = "0.3.16"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a149a076f1459e62f46f016bc5b9d7acd9b88ceaadde59c7b4e181c7c8cf433b"
+checksum = "70feb5be6b313a093bfb3fc4ad78b6a95cd1f956d2e0dc61037e1c2ce06bc537"
 dependencies = [
  "arc-swap",
  "atomic-waker",
@@ -4625,9 +4625,9 @@ dependencies = [
 
 [[package]]
 name = "omq-proto"
-version = "0.46.0"
+version = "0.47.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "09e285b1bd93dc37de088177ee3455080f3d46995d5b1bd0cb05e86cf13f98b9"
+checksum = "ea3d959488a2f466e6e25933028dc8cac31435bc7f46aa45176b85520d7cfa53"
 dependencies = [
  "bytes",
  "concurrent-queue",
@@ -4640,9 +4640,9 @@ dependencies = [
 
 [[package]]
 name = "omq-shm"
-version = "0.14.0"
+version = "0.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "96459f270ef2d244b673aab6af961e7995617eddb90ceb2f362802e3e0cab2d6"
+checksum = "902452c3cc0fe03380d680d2eb974a680662c6e84fb0d67a8eecf7173ec483a3"
 dependencies = [
  "arc-swap",
  "bytes",
@@ -4654,9 +4654,9 @@ dependencies = [
 
 [[package]]
 name = "omq-tokio"
-version = "0.44.0"
+version = "0.45.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e2e2bdf41d5221d4e1cde9b571901df4654248b2e0eacfe2b6d691b8c29f0de1"
+checksum = "d46383048eebdb10d598470b99dbe9589708aae60572765e971be03e7f8991bb"
 dependencies = [
  "arc-swap",
  "bytes",
@@ -5491,7 +5491,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1ad9c5423459fa2f729b8d9235fab810aa29628b171467744fc86d21460ad70d"
 dependencies = [
  "anyhow",
- "itertools 0.13.0",
+ "itertools 0.15.0",
  "proc-macro2",
  "quote",
  "syn 2.0.119",
@@ -9754,9 +9754,9 @@ dependencies = [
 
 [[package]]
 name = "yring"
-version = "0.3.24"
+version = "0.3.25"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "df6c0e638031add76603dfc0b948fcf9f0c8698df753899eeb163f96563e1e9b"
+checksum = "24bb4c4f3d513f7bf34126f9162ddc83b3a13126462e2a8f183ef5cd36984216"
 
 [[package]]
 name = "zerocopy"
