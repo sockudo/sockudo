@@ -452,7 +452,7 @@ All `/apps/*` requests use Pusher-style query signing:
 | `auth_key` | App key. |
 | `auth_timestamp` | Unix timestamp used to reject stale requests. |
 | `auth_version` | Signing protocol version, usually `1.0`. |
-| `body_md5` | MD5 of the raw JSON body for body-bearing requests. |
+| `body_md5` | Lowercase hex MD5 of the raw request body. Required when the body is non-empty and optional when empty (when present on a bodyless request, must be `d41d8cd98f00b204e9800998ecf8427e`). |
 | `auth_signature` | HMAC-SHA256 over method, path, and sorted query string. |
 
 Use server SDKs for signing when possible. Custom signers must sign the canonical path exactly as
