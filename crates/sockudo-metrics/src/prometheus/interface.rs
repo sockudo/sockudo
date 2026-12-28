@@ -947,4 +947,48 @@ mod tests {
             "promise_test_horizontal_adapter_uncomplete_promises{app_id=\"test-app\",port=\"0\",request_type=\"SocketsCount\"} 1"
         ));
     }
+
+    #[tokio::test]
+    async fn channel_type_labels_distinguish_cache_from_auth_and_mid_name_channels() {
+        let metrics = PrometheusMetricsDriver::new(0, Some("ch_label_test_")).await;
+
+        let cases = [
+            ("cache-prices", "cache"),
+            ("my-cache-1", "public"),
+            ("private-cache-secret", "private"),
+            ("private-user-cache-1", "private"),
+            ("presence-cache-lobby", "presence"),
+            ("presence-user-cache-1", "presence"),
+            ("private-encrypted-cache-secret", "private_encrypted"),
+        ];
+
+        for (channel, _) in cases {
+            metrics.track_broadcast_latency("test-app", channel, 1, 1.5);
+            metrics.track_horizontal_delta_compression("test-app", channel, true);
+        }
+
+        let output = metrics.get_metrics_as_plaintext().await;
+        for (expected_label, expected_count) in [
+            ("cache", 1),
+            ("public", 1),
+            ("private", 2),
+            ("presence", 2),
+            ("private_encrypted", 1),
+        ] {
+            let delta_sample = format!(
+                "ch_label_test_horizontal_delta_compression_enabled_total{{app_id=\"test-app\",port=\"0\",channel_name=\"{expected_label}\"}} {expected_count}"
+            );
+            assert!(
+                output.lines().any(|line| line == delta_sample),
+                "missing delta metric sample `{delta_sample}` in:\n{output}"
+            );
+            let latency_count = format!(
+                "ch_label_test_broadcast_latency_ms_count{{app_id=\"test-app\",port=\"0\",channel_type=\"{expected_label}\",recipient_count_bucket=\"xs\"}} {expected_count}"
+            );
+            assert!(
+                output.lines().any(|line| line == latency_count),
+                "missing broadcast latency sample `{latency_count}` in:\n{output}"
+            );
+        }
+    }
 }

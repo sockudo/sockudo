@@ -189,6 +189,46 @@ mod client_event_validation_tests {
     }
 
     #[tokio::test]
+    async fn test_client_event_channel_type_rules_for_cache_and_encrypted_channels() {
+        let (handler, _app_manager) = create_test_connection_handler();
+        let app = setup_test_app();
+
+        for allowed_channel in [
+            "private-cache-room",
+            "presence-cache-lobby",
+            "private-user-cache-1",
+            "presence-user-cache-1",
+        ] {
+            let request = ClientEventRequest {
+                event: "client-typing".to_string(),
+                channel: allowed_channel.to_string(),
+                data: json!({"message": "test"}).into(),
+            };
+            assert!(
+                validate(&handler, &app, &request).await.is_ok(),
+                "expected client event allowed on {allowed_channel}"
+            );
+        }
+
+        for rejected_channel in [
+            "cache-prices",
+            "my-cache-1",
+            "private-encrypted-chat",
+            "private-encrypted-cache-secret",
+        ] {
+            let request = ClientEventRequest {
+                event: "client-typing".to_string(),
+                channel: rejected_channel.to_string(),
+                data: json!({"message": "test"}).into(),
+            };
+            assert!(
+                validate(&handler, &app, &request).await.is_err(),
+                "expected client event rejected on {rejected_channel}"
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn test_client_event_name_length_limit() {
         let (handler, _app_manager) = create_test_connection_handler();
         let mut app = setup_test_app();

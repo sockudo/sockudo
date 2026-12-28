@@ -7,20 +7,6 @@ use regex::Regex;
 use sonic_rs::prelude::*;
 use tracing::warn;
 
-// Compile regexes once using lazy_static
-static CACHING_CHANNEL_REGEXES: LazyLock<Vec<Regex>> = LazyLock::new(|| {
-    let patterns = vec![
-        "cache-*",
-        "private-cache-*",
-        "private-encrypted-cache-*",
-        "presence-cache-*",
-    ];
-    patterns
-        .into_iter()
-        .map(|pattern| Regex::new(&pattern.replace("*", ".*")).unwrap())
-        .collect()
-});
-
 // Matches ${VAR} and ${VAR:-default} placeholders.
 static ENV_VAR_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}").unwrap());
@@ -61,14 +47,14 @@ fn substitute_env_vars_with(
     }
 }
 
+/// Returns `true` if `channel` uses one of the anchored cache channel prefixes
+/// (`cache-`, `private-cache-`, `private-encrypted-cache-`, or `presence-cache-`).
+#[must_use]
 pub fn is_cache_channel(channel: &str) -> bool {
-    // Use the pre-compiled regexes
-    for regex in CACHING_CHANNEL_REGEXES.iter() {
-        if regex.is_match(channel) {
-            return true;
-        }
-    }
-    false
+    channel.starts_with("cache-")
+        || channel.starts_with("private-cache-")
+        || channel.starts_with("private-encrypted-cache-")
+        || channel.starts_with("presence-cache-")
 }
 
 std::thread_local! {
@@ -822,6 +808,39 @@ mod tests {
                 .await
                 .is_err()
         );
+    }
+
+    #[test]
+    fn is_cache_channel_matches_only_anchored_cache_prefixes() {
+        for channel in [
+            "cache-prices",
+            "private-cache-secret",
+            "presence-cache-lobby",
+            "private-encrypted-cache-secret",
+        ] {
+            assert!(
+                is_cache_channel(channel),
+                "expected cache channel: {channel}"
+            );
+        }
+
+        for channel in [
+            "public-channel",
+            "my-cache-1",
+            "private-room",
+            "private-user-cache-1",
+            "presence-lobby",
+            "presence-user-cache-1",
+            "private-encrypted-chat",
+            "private-encrypted-user-cache-1",
+            "[meta]cache-prices",
+            "[meta]private-cache-secret",
+        ] {
+            assert!(
+                !is_cache_channel(channel),
+                "did not expect cache channel: {channel}"
+            );
+        }
     }
 
     #[test]

@@ -283,8 +283,7 @@ impl ConnectionHandler {
         }
 
         // Check if authentication is required and provided
-        let requires_auth =
-            request.channel.starts_with("presence-") || request.channel.starts_with("private-");
+        let requires_auth = ChannelType::from_name(&request.channel).requires_authentication();
 
         if requires_auth && request.auth.is_none() {
             return Err(Error::Auth(
