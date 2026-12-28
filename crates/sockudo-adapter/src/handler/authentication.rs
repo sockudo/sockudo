@@ -10,9 +10,9 @@ use sockudo_core::websocket::SocketId;
 impl ConnectionHandler {
     /// Verifies Pusher-compatible per-channel HMAC authentication for a subscription request.
     ///
-    /// Returns `Ok(true)` when the channel is public or the signature matches, `Ok(false)` when
-    /// the signature is invalid (callers must fail closed and reject the subscription), and
-    /// `Err(Error::Auth(_))` when authentication is required but missing.
+    /// Returns `Ok(true)` when the channel is public or the signature matches, and
+    /// `Err(Error::Auth(_))` when authentication is required but missing or the signature is
+    /// invalid.
     ///
     /// For `[meta]<target>` subscriptions whose target is `private-*` or `presence-*`, the HMAC
     /// binds to the exact `[meta]<target>` channel name (not `<target>`) so signatures cannot be
@@ -60,10 +60,13 @@ impl ConnectionHandler {
             delta_conflation_key: None,
         };
 
-        let is_valid =
-            ChannelManager::signature_is_valid(app_config, socket_id, signature, temp_message);
+        if !ChannelManager::signature_is_valid(app_config, socket_id, signature, temp_message) {
+            return Err(Error::Auth(
+                "Invalid authentication signature for this channel".into(),
+            ));
+        }
 
-        Ok(is_valid)
+        Ok(true)
     }
 
     pub async fn verify_signin_authentication(

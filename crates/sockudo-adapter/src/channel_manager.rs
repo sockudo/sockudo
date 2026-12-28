@@ -1,6 +1,5 @@
 use crate::ConnectionManager;
 use ahash::AHashMap;
-use moka::future::Cache;
 use serde::{Deserialize, Serialize};
 use sockudo_core::app::App;
 use sockudo_core::channel::ChannelType;
@@ -64,27 +63,7 @@ pub struct LeaveResponse {
 
 pub struct ChannelManager;
 
-// Static cache for channel types to avoid repeated parsing
-// Using moka async cache for efficient concurrent access and proper LRU behavior
-static CHANNEL_TYPE_CACHE: std::sync::LazyLock<Cache<String, ChannelType>> =
-    std::sync::LazyLock::new(|| Cache::builder().max_capacity(1000).build());
-
 impl ChannelManager {
-    async fn get_channel_type(channel_name: &str) -> ChannelType {
-        // Try to get from cache, with proper LRU position update
-        if let Some(channel_type) = CHANNEL_TYPE_CACHE.get(channel_name).await {
-            return channel_type;
-        }
-
-        // Not found in cache, compute and insert
-        let channel_type = ChannelType::from_name(channel_name);
-        CHANNEL_TYPE_CACHE
-            .insert(channel_name.to_string(), channel_type)
-            .await;
-
-        channel_type
-    }
-
     fn create_success_join_response(
         channel_connections: usize,
         activated_locally: bool,
@@ -281,7 +260,7 @@ impl ChannelManager {
         user_id: Option<&str>,
     ) -> Result<LeaveResponse, Error> {
         let socket_id_owned = SocketId::from_string(socket_id).unwrap_or_else(|_| SocketId::new());
-        let channel_type = Self::get_channel_type(channel_name).await;
+        let channel_type = ChannelType::from_name(channel_name);
 
         // Get presence member info before removal if needed (separate lock scope)
         let member = if channel_type == ChannelType::Presence {

@@ -267,13 +267,7 @@ impl ConnectionHandler {
             .verify_channel_authentication(app_config, socket_id, &request)
             .await
         {
-            Ok(true) => true,
-            Ok(false) => {
-                if let Some(ref metrics) = self.metrics {
-                    metrics.mark_connection_error(&app_config.id, "authentication_failed");
-                }
-                return Err(Error::Auth("Invalid authentication signature".into()));
-            }
+            Ok(authenticated) => authenticated,
             Err(e) => {
                 // Track authentication failures
                 if let Some(ref metrics) = self.metrics {
