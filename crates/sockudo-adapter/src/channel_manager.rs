@@ -110,7 +110,10 @@ impl ChannelManager {
         let channel_type = ChannelType::from_name(channel_name);
         let t_after_channel_type = t_start.elapsed().as_micros();
 
-        if channel_type.requires_authentication() && !is_authenticated {
+        if (channel_type.requires_authentication()
+            || sockudo_core::utils::channel_requires_authentication(channel_name))
+            && !is_authenticated
+        {
             return Err(Error::Auth("Channel requires authentication".into()));
         }
 
@@ -417,7 +420,9 @@ impl ChannelManager {
             } => {
                 let channel = channel.unwrap();
                 let channel_data = channel_data.unwrap_or_default();
-                let is_presence = channel.starts_with("presence-");
+                let is_presence = sockudo_core::utils::meta_channel_target(&channel)
+                    .unwrap_or(&channel)
+                    .starts_with("presence-");
 
                 if is_presence && !channel_data.is_empty() {
                     // Pre-allocate with known capacity: socket_id + ":" + channel + ":" + channel_data
@@ -445,7 +450,9 @@ impl ChannelManager {
                     .get("channel_data")
                     .and_then(|v| v.as_str())
                     .unwrap_or("");
-                let is_presence = channel.starts_with("presence-");
+                let is_presence = sockudo_core::utils::meta_channel_target(channel)
+                    .unwrap_or(channel)
+                    .starts_with("presence-");
 
                 if is_presence && !channel_data.is_empty() {
                     let mut result = String::with_capacity(
@@ -475,7 +482,9 @@ impl ChannelManager {
                     .get("channel_data")
                     .and_then(|v| v.as_str())
                     .unwrap_or("");
-                let is_presence = channel.starts_with("presence-");
+                let is_presence = sockudo_core::utils::meta_channel_target(channel)
+                    .unwrap_or(channel)
+                    .starts_with("presence-");
 
                 if is_presence && !channel_data.is_empty() {
                     let mut result = String::with_capacity(

@@ -261,8 +261,8 @@ Token rules:
 - Header `kid` must equal the Sockudo app key and `alg` must be `HS256`.
 - `x-sockudo-capability` is a JSON map from channel pattern to operations; its stringified form is
   accepted for compatibility.
-- Operations include `publish`, `subscribe`, `history`, and `presence`; AI Transport also accepts
-  the explicit annotation, message-mutation, and push operations documented in
+- Operations include `publish`, `subscribe`, `history`, and `presence`; explicit `channel-metadata`,
+  LiveObjects, annotation, message-mutation, and push operations are also accepted as documented in
   [AI Transport authentication](/docs/server/ai-transport-authentication).
 - Patterns are exact names, namespace prefixes such as `orders:*`, or `*`; matching is case-sensitive.
 - `x-sockudo-client-id` is the verified identity used for presence and user-limited channels.

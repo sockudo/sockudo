@@ -417,35 +417,37 @@ impl PresenceManager {
                 )
                 .await?;
 
-                let _ = Self::broadcast_to_channel(
-                    Arc::clone(&connection_manager),
-                    &app_config.id,
-                    &format!("[meta]{channel}"),
-                    sockudo_protocol::messages::PusherMessage {
-                        event: Some("sockudo_internal:member_added".to_string()),
-                        channel: Some(format!("[meta]{channel}")),
-                        data: Some(sockudo_protocol::messages::MessageData::Json(
-                            sonic_rs::json!({
-                                "channel": channel,
-                                "user_id": user_id,
-                            }),
-                        )),
-                        name: None,
-                        user_id: None,
-                        tags: None,
-                        sequence: None,
-                        conflation_key: None,
-                        message_id: None,
-                        stream_id: None,
-                        serial: None,
-                        idempotency_key: None,
-                        extras: None,
-                        delta_sequence: None,
-                        delta_conflation_key: None,
-                    },
-                    None,
-                )
-                .await;
+                if let Some(meta_channel) = sockudo_core::utils::meta_channel_for(channel) {
+                    let _ = Self::broadcast_to_channel(
+                        Arc::clone(&connection_manager),
+                        &app_config.id,
+                        &meta_channel,
+                        sockudo_protocol::messages::PusherMessage {
+                            event: Some("sockudo_internal:member_added".to_string()),
+                            channel: Some(meta_channel.clone()),
+                            data: Some(sockudo_protocol::messages::MessageData::Json(
+                                sonic_rs::json!({
+                                    "channel": channel,
+                                    "user_id": user_id,
+                                }),
+                            )),
+                            name: None,
+                            user_id: None,
+                            tags: None,
+                            sequence: None,
+                            conflation_key: None,
+                            message_id: None,
+                            stream_id: None,
+                            serial: None,
+                            idempotency_key: None,
+                            extras: None,
+                            delta_sequence: None,
+                            delta_conflation_key: None,
+                        },
+                        None,
+                    )
+                    .await;
+                }
             }
 
             (
@@ -728,35 +730,37 @@ impl PresenceManager {
                 )
                 .await?;
 
-                let _ = Self::broadcast_to_channel(
-                    Arc::clone(connection_manager),
-                    &app_config.id,
-                    &format!("[meta]{channel}"),
-                    PusherMessage {
-                        event: Some("sockudo_internal:member_removed".to_string()),
-                        channel: Some(format!("[meta]{channel}")),
-                        data: Some(sockudo_protocol::messages::MessageData::Json(
-                            sonic_rs::json!({
-                                "channel": channel,
-                                "user_id": user_id,
-                            }),
-                        )),
-                        name: None,
-                        user_id: None,
-                        tags: None,
-                        sequence: None,
-                        conflation_key: None,
-                        message_id: None,
-                        stream_id: None,
-                        serial: None,
-                        idempotency_key: None,
-                        extras: None,
-                        delta_sequence: None,
-                        delta_conflation_key: None,
-                    },
-                    None,
-                )
-                .await;
+                if let Some(meta_channel) = sockudo_core::utils::meta_channel_for(channel) {
+                    let _ = Self::broadcast_to_channel(
+                        Arc::clone(connection_manager),
+                        &app_config.id,
+                        &meta_channel,
+                        PusherMessage {
+                            event: Some("sockudo_internal:member_removed".to_string()),
+                            channel: Some(meta_channel.clone()),
+                            data: Some(sockudo_protocol::messages::MessageData::Json(
+                                sonic_rs::json!({
+                                    "channel": channel,
+                                    "user_id": user_id,
+                                }),
+                            )),
+                            name: None,
+                            user_id: None,
+                            tags: None,
+                            sequence: None,
+                            conflation_key: None,
+                            message_id: None,
+                            stream_id: None,
+                            serial: None,
+                            idempotency_key: None,
+                            extras: None,
+                            delta_sequence: None,
+                            delta_conflation_key: None,
+                        },
+                        None,
+                    )
+                    .await;
+                }
 
                 true
             } else {
@@ -906,35 +910,36 @@ impl PresenceManager {
             )
             .await?;
 
-            if let Err(e) = Self::broadcast_to_channel(
-                Arc::clone(connection_manager),
-                &app_config.id,
-                &format!("[meta]{channel}"),
-                PusherMessage {
-                    event: Some("sockudo_internal:presence_update".to_string()),
-                    channel: Some(format!("[meta]{channel}")),
-                    data: Some(sockudo_protocol::messages::MessageData::Json(
-                        sonic_rs::json!({
-                            "channel": channel,
-                            "user_id": user_id,
-                        }),
-                    )),
-                    name: None,
-                    user_id: None,
-                    tags: None,
-                    sequence: None,
-                    conflation_key: None,
-                    message_id: None,
-                    stream_id: None,
-                    serial: None,
-                    idempotency_key: None,
-                    extras: None,
-                    delta_sequence: None,
-                    delta_conflation_key: None,
-                },
-                None,
-            )
-            .await
+            if let Some(meta_channel) = sockudo_core::utils::meta_channel_for(channel)
+                && let Err(e) = Self::broadcast_to_channel(
+                    Arc::clone(connection_manager),
+                    &app_config.id,
+                    &meta_channel,
+                    PusherMessage {
+                        event: Some("sockudo_internal:presence_update".to_string()),
+                        channel: Some(meta_channel.clone()),
+                        data: Some(sockudo_protocol::messages::MessageData::Json(
+                            sonic_rs::json!({
+                                "channel": channel,
+                                "user_id": user_id,
+                            }),
+                        )),
+                        name: None,
+                        user_id: None,
+                        tags: None,
+                        sequence: None,
+                        conflation_key: None,
+                        message_id: None,
+                        stream_id: None,
+                        serial: None,
+                        idempotency_key: None,
+                        extras: None,
+                        delta_sequence: None,
+                        delta_conflation_key: None,
+                    },
+                    None,
+                )
+                .await
             {
                 warn!(
                     app_id = %app_config.id,
@@ -1059,35 +1064,37 @@ impl PresenceManager {
         )
         .await?;
 
-        let _ = Self::broadcast_to_channel(
-            Arc::clone(connection_manager),
-            &app_config.id,
-            &format!("[meta]{channel}"),
-            PusherMessage {
-                event: Some("sockudo_internal:member_removed".to_string()),
-                channel: Some(format!("[meta]{channel}")),
-                data: Some(sockudo_protocol::messages::MessageData::Json(
-                    sonic_rs::json!({
-                        "channel": channel,
-                        "user_id": user_id,
-                    }),
-                )),
-                name: None,
-                user_id: None,
-                tags: None,
-                sequence: None,
-                conflation_key: None,
-                message_id: None,
-                stream_id: None,
-                serial: None,
-                idempotency_key: None,
-                extras: None,
-                delta_sequence: None,
-                delta_conflation_key: None,
-            },
-            None,
-        )
-        .await;
+        if let Some(meta_channel) = sockudo_core::utils::meta_channel_for(channel) {
+            let _ = Self::broadcast_to_channel(
+                Arc::clone(connection_manager),
+                &app_config.id,
+                &meta_channel,
+                PusherMessage {
+                    event: Some("sockudo_internal:member_removed".to_string()),
+                    channel: Some(meta_channel.clone()),
+                    data: Some(sockudo_protocol::messages::MessageData::Json(
+                        sonic_rs::json!({
+                            "channel": channel,
+                            "user_id": user_id,
+                        }),
+                    )),
+                    name: None,
+                    user_id: None,
+                    tags: None,
+                    sequence: None,
+                    conflation_key: None,
+                    message_id: None,
+                    stream_id: None,
+                    serial: None,
+                    idempotency_key: None,
+                    extras: None,
+                    delta_sequence: None,
+                    delta_conflation_key: None,
+                },
+                None,
+            )
+            .await;
+        }
 
         debug!(user_id = %user_id, channel = %channel, "successfully processed member_removed");
         Ok(())

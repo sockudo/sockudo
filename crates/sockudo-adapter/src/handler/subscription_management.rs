@@ -83,8 +83,10 @@ impl ConnectionHandler {
             let channel_type = ChannelType::from_name(&request.channel);
             let t_after_channel_type = t_start.elapsed().as_micros();
 
-            let can_use_fast_path = channel_type != ChannelType::Presence
-                && (!channel_type.requires_authentication() || is_authenticated);
+            let requires_auth = channel_type.requires_authentication()
+                || sockudo_core::utils::channel_requires_authentication(&request.channel);
+            let can_use_fast_path =
+                channel_type != ChannelType::Presence && (!requires_auth || is_authenticated);
 
             if can_use_fast_path {
                 let t_before_fast = t_start.elapsed().as_micros();
@@ -226,7 +228,8 @@ impl ConnectionHandler {
 
         // Private/presence channel auth satisfies the user auth timeout requirement.
         if subscription_result.success
-            && ChannelType::from_name(&request.channel).requires_authentication()
+            && (ChannelType::from_name(&request.channel).requires_authentication()
+                || sockudo_core::utils::channel_requires_authentication(&request.channel))
             && let Err(e) = self
                 .clear_user_authentication_timeout(&app_config.id, socket_id)
                 .await
@@ -386,7 +389,9 @@ impl ConnectionHandler {
         }
 
         // Handle cache channels
-        if is_cache_channel(&request.channel) {
+        if !sockudo_core::utils::is_meta_channel(&request.channel)
+            && is_cache_channel(&request.channel)
+        {
             self.send_missed_cache_if_exists(&app_config.id, socket_id, &request.channel)
                 .await?;
         }

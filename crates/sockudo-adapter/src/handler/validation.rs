@@ -27,6 +27,8 @@ fn validate_namespace_permission(
     channel: &str,
     action: &str,
 ) -> Result<()> {
+    let effective_channel = utils::meta_channel_target(channel).unwrap_or(channel);
+
     if action == "subscribe" && namespace.allow_subscribe_for_client == Some(false) {
         return Err(Error::Auth(format!(
             "Namespace '{}' does not allow client subscriptions",
@@ -42,7 +44,7 @@ fn validate_namespace_permission(
     }
 
     if action == "subscribe"
-        && channel.starts_with("presence-")
+        && effective_channel.starts_with("presence-")
         && namespace.allow_presence_for_client == Some(false)
     {
         return Err(Error::Auth(format!(
@@ -64,6 +66,7 @@ fn validate_capability_permission(
             capabilities.allows_subscribe(channel)
                 && capabilities.allows_annotation_subscribe(channel)
         }
+        "channel_metadata" => capabilities.allows_channel_metadata(channel),
         "history" => capabilities.allows_history(channel),
         "presence" => capabilities
             .presence
@@ -82,6 +85,42 @@ fn validate_capability_permission(
         Err(Error::Auth(format!(
             "Connection is not allowed to {} channel '{}'",
             action, channel
+        )))
+    }
+}
+
+fn validate_meta_capability_permission(
+    capabilities: &ConnectionCapabilities,
+    meta_channel: &str,
+    target_channel: &str,
+    action: &str,
+) -> Result<()> {
+    let allows = |check: &str| {
+        validate_capability_permission(capabilities, target_channel, check).is_ok()
+            || validate_capability_permission(capabilities, meta_channel, check).is_ok()
+    };
+
+    if !allows("channel_metadata") {
+        return Err(Error::Auth(format!(
+            "Connection is not allowed to access metadata for channel '{meta_channel}'"
+        )));
+    }
+
+    if action == "channel_metadata" {
+        return Ok(());
+    }
+
+    if target_channel.starts_with("presence-") && action != "presence" && !allows("presence") {
+        return Err(Error::Auth(format!(
+            "Connection is not allowed to presence channel '{meta_channel}'"
+        )));
+    }
+
+    if allows(action) {
+        Ok(())
+    } else {
+        Err(Error::Auth(format!(
+            "Connection is not allowed to {action} channel '{meta_channel}'"
         )))
     }
 }
@@ -215,24 +254,6 @@ impl ConnectionHandler {
             return Err(Error::ApplicationDisabled);
         }
 
-        if utils::is_meta_channel(&request.channel) {
-            let Some(connection) = self
-                .connection_manager
-                .get_connection(socket_id, &app_config.id)
-                .await
-            else {
-                return Err(Error::ConnectionNotFound);
-            };
-
-            if connection.protocol_version != ProtocolVersion::V2 {
-                return Err(Error::Channel(
-                    "Metachannel subscriptions are only supported on protocol V2".into(),
-                ));
-            }
-
-            return Ok(());
-        }
-
         let connection = self
             .connection_manager
             .get_connection(socket_id, &app_config.id)
@@ -242,27 +263,70 @@ impl ConnectionHandler {
             .as_ref()
             .is_some_and(|connection| connection.protocol_version == ProtocolVersion::V2);
 
-        let is_wildcard = utils::is_wildcard_subscription_pattern(&request.channel);
-        if is_wildcard {
+        let meta_target = utils::meta_channel_target(&request.channel);
+        let target_channel = if let Some(target) = meta_target {
             let Some(connection) = connection.as_ref() else {
                 return Err(Error::ConnectionNotFound);
             };
 
             if connection.protocol_version != ProtocolVersion::V2 {
                 return Err(Error::Channel(
-                    "Wildcard subscriptions are only supported on protocol V2".into(),
+                    "Metachannel subscriptions are only supported on protocol V2".into(),
                 ));
             }
 
-            utils::validate_wildcard_subscription_pattern(&request.channel)?;
+            if utils::is_meta_channel(target) {
+                return Err(Error::Channel(
+                    "Nested metachannel subscriptions are not supported".into(),
+                ));
+            }
+
+            if utils::is_wildcard_subscription_pattern(target) {
+                return Err(Error::Channel(
+                    "Metachannel subscriptions do not support wildcard patterns".into(),
+                ));
+            }
+
+            if target.starts_with('#') {
+                return Err(Error::Channel(format!(
+                    "Metachannel subscriptions are not supported for channel '{target}'"
+                )));
+            }
+
+            utils::validate_channel_name(app_config, target).await?;
+            let max_channel_length = utils::max_channel_name_length(app_config, target);
+            if request.channel.len() > max_channel_length {
+                return Err(Error::Channel(format!(
+                    "Channel name too long. Max length is {max_channel_length}"
+                )));
+            }
+
+            target
         } else {
-            utils::validate_channel_name(app_config, &request.channel).await?;
-        }
+            let is_wildcard = utils::is_wildcard_subscription_pattern(&request.channel);
+            if is_wildcard {
+                let Some(connection) = connection.as_ref() else {
+                    return Err(Error::ConnectionNotFound);
+                };
+
+                if connection.protocol_version != ProtocolVersion::V2 {
+                    return Err(Error::Channel(
+                        "Wildcard subscriptions are only supported on protocol V2".into(),
+                    ));
+                }
+
+                utils::validate_wildcard_subscription_pattern(&request.channel)?;
+            } else {
+                utils::validate_channel_name(app_config, &request.channel).await?;
+            }
+
+            request.channel.as_str()
+        };
 
         if request.rewind.is_some() {
             validate_rewind_request(
                 app_config,
-                &request.channel,
+                target_channel,
                 is_v2,
                 &self.server_options().history,
             )?;
@@ -274,7 +338,7 @@ impl ConnectionHandler {
                     request.channel
                 )));
             }
-            if !app_config.annotations_enabled_for_channel(&request.channel) {
+            if !app_config.annotations_enabled_for_channel(target_channel) {
                 return Err(Error::Channel(format!(
                     "Annotations are disabled by channel policy for channel '{}'",
                     request.channel
@@ -283,7 +347,7 @@ impl ConnectionHandler {
         }
 
         // Check if authentication is required and provided
-        let requires_auth = ChannelType::from_name(&request.channel).requires_authentication();
+        let requires_auth = utils::channel_requires_authentication(&request.channel);
 
         if requires_auth && request.auth.is_none() {
             return Err(Error::Auth(
@@ -292,11 +356,13 @@ impl ConnectionHandler {
         }
 
         if is_v2 {
-            self.validate_v2_namespace_permissions(app_config, &request.channel)
+            self.validate_v2_namespace_permissions(app_config, target_channel)
                 .await?;
+            // For `[meta]<target>` channels, `validate_v2_capability` enforces
+            // `channel_metadata` (and `presence` for `presence-*` targets) alongside `subscribe`.
             self.validate_v2_capability(socket_id, app_config, &request.channel, "subscribe")
                 .await?;
-            if request.channel.starts_with("presence-") {
+            if meta_target.is_none() && target_channel.starts_with("presence-") {
                 self.validate_v2_capability(socket_id, app_config, &request.channel, "presence")
                     .await?;
             }
@@ -315,7 +381,7 @@ impl ConnectionHandler {
             }
         }
 
-        self.validate_v2_channel_access(socket_id, app_config, &request.channel)
+        self.validate_v2_channel_access(socket_id, app_config, target_channel)
             .await?;
 
         Ok(())
@@ -576,7 +642,11 @@ impl ConnectionHandler {
             return Ok(());
         };
 
-        validate_capability_permission(&capabilities, channel, action)
+        if let Some(target) = utils::meta_channel_target(channel) {
+            validate_meta_capability_permission(&capabilities, channel, target, action)
+        } else {
+            validate_capability_permission(&capabilities, channel, action)
+        }
     }
 }
 
@@ -653,9 +723,108 @@ mod tests {
             validate_namespace_permission(&namespace, "presence-chat:room", "subscribe").is_err()
         );
         assert!(
+            validate_namespace_permission(&namespace, "[meta]presence-chat:room", "subscribe")
+                .is_err()
+        );
+        assert!(
             validate_namespace_permission(&namespace, "private-chat:room", "subscribe").is_ok()
         );
+        assert!(
+            validate_namespace_permission(&namespace, "[meta]private-chat:room", "subscribe")
+                .is_ok()
+        );
         assert!(validate_namespace_permission(&namespace, "presence-chat:room", "publish").is_ok());
+    }
+
+    #[test]
+    fn meta_capability_permission_requires_channel_metadata_and_action_grants() {
+        let subscribe_only = ConnectionCapabilities {
+            subscribe: Some(vec!["*".to_string()]),
+            ..Default::default()
+        };
+        assert!(
+            validate_meta_capability_permission(
+                &subscribe_only,
+                "[meta]chat:room",
+                "chat:room",
+                "subscribe",
+            )
+            .is_err(),
+            "subscribe alone must not grant metachannel access"
+        );
+
+        let metadata_without_subscribe = ConnectionCapabilities {
+            subscribe: Some(Vec::new()),
+            channel_metadata: Some(vec!["chat:*".to_string()]),
+            ..Default::default()
+        };
+        assert!(
+            validate_meta_capability_permission(
+                &metadata_without_subscribe,
+                "[meta]chat:room",
+                "chat:room",
+                "subscribe",
+            )
+            .is_err(),
+            "channel-metadata without subscribe must not satisfy subscribe"
+        );
+
+        let scoped_meta = ConnectionCapabilities {
+            subscribe: Some(vec!["chat:*".to_string()]),
+            channel_metadata: Some(vec!["chat:*".to_string()]),
+            ..Default::default()
+        };
+        assert!(
+            validate_meta_capability_permission(
+                &scoped_meta,
+                "[meta]chat:room",
+                "chat:room",
+                "subscribe",
+            )
+            .is_ok()
+        );
+        assert!(
+            validate_meta_capability_permission(
+                &scoped_meta,
+                "[meta]news:room",
+                "news:room",
+                "subscribe",
+            )
+            .is_err()
+        );
+
+        let presence_without_presence_cap = ConnectionCapabilities {
+            subscribe: Some(vec!["presence-chat:*".to_string()]),
+            channel_metadata: Some(vec!["presence-chat:*".to_string()]),
+            presence: Some(Vec::new()),
+            ..Default::default()
+        };
+        assert!(
+            validate_meta_capability_permission(
+                &presence_without_presence_cap,
+                "[meta]presence-chat:room",
+                "presence-chat:room",
+                "subscribe",
+            )
+            .is_err(),
+            "presence metachannels must require presence capability"
+        );
+
+        let presence_with_all_caps = ConnectionCapabilities {
+            subscribe: Some(vec!["presence-chat:*".to_string()]),
+            channel_metadata: Some(vec!["presence-chat:*".to_string()]),
+            presence: Some(vec!["presence-chat:*".to_string()]),
+            ..Default::default()
+        };
+        assert!(
+            validate_meta_capability_permission(
+                &presence_with_all_caps,
+                "[meta]presence-chat:room",
+                "presence-chat:room",
+                "subscribe",
+            )
+            .is_ok()
+        );
     }
 
     #[test]

@@ -14,11 +14,11 @@ use sockudo_adapter::channel_manager::ChannelManager;
 use sockudo_adapter::handler::ConnectionHandler;
 use sockudo_adapter::local_adapter::LocalAdapter;
 use sockudo_app::memory_app_manager::MemoryAppManager;
-use sockudo_core::app::{App, AppManager, AppPolicy};
+use sockudo_core::app::{App, AppHistoryConfig, AppManager, AppPolicy, ChannelNamespace};
 use sockudo_core::history::{HistoryStore, MemoryHistoryStore, MemoryHistoryStoreConfig};
 use sockudo_core::options::ServerOptions;
 use sockudo_core::version_store::{MemoryVersionStore, VersionStore};
-use sockudo_core::websocket::SocketId;
+use sockudo_core::websocket::{ConnectionCapabilities, SocketId, UserInfo};
 use sockudo_protocol::messages::{MessageData, PusherMessage};
 use sockudo_protocol::{AppendMode, ProtocolVersion, WireFormat};
 use sockudo_ws::axum_integration::WebSocket;
@@ -1023,4 +1023,409 @@ async fn expired_parked_resume_is_reported_without_further_traffic() {
     );
     assert_no_leak(&frames, &stream_id);
     client.assert_alive().await;
+}
+
+// ---------------------------------------------------------------------------
+// [meta] channel auth, capability, namespace, and wildcard isolation
+// ---------------------------------------------------------------------------
+
+async fn build_harness_with_app(options: ServerOptions, app: App) -> Harness {
+    let other_app = test_app("other-app");
+    let app_manager = Arc::new(MemoryAppManager::new());
+    app_manager.create_app(app.clone()).await.unwrap();
+    app_manager.create_app(other_app.clone()).await.unwrap();
+
+    let adapter = Arc::new(LocalAdapter::new());
+    adapter.init().await;
+    let handler = ConnectionHandler::builder(
+        app_manager as Arc<dyn AppManager + Send + Sync>,
+        adapter.clone() as Arc<dyn ConnectionManager + Send + Sync>,
+        Arc::new(MockCacheManager::new()),
+        options,
+    )
+    .local_adapter(adapter)
+    .history_store(Arc::new(MemoryHistoryStore::new(
+        MemoryHistoryStoreConfig::default(),
+    )))
+    .build();
+
+    Harness {
+        handler,
+        app,
+        other_app,
+    }
+}
+
+impl Client {
+    async fn expect_error(&mut self, context: &str) -> Value {
+        let frame = self
+            .recv()
+            .await
+            .unwrap_or_else(|| panic!("expected error frame for {context}, got nothing"));
+        assert!(
+            event_is(&frame, "error"),
+            "expected error frame for {context}, got {frame:?}"
+        );
+        frame
+    }
+}
+
+async fn set_user_and_capabilities(
+    harness: &Harness,
+    client: &Client,
+    user_id: &str,
+    capabilities: Option<ConnectionCapabilities>,
+) {
+    let socket_id = SocketId::from_string(&client.socket_id).unwrap();
+    harness
+        .handler
+        .update_connection_with_user_info(
+            &socket_id,
+            &harness.app,
+            &UserInfo {
+                id: user_id.to_string(),
+                watchlist: None,
+                info: Some(json!({ "id": user_id })),
+                capabilities,
+                meta: None,
+            },
+        )
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn wildcard_subscriber_never_receives_private_or_presence_meta_events() {
+    let harness = build_harness(ServerOptions::default()).await;
+
+    let mut wildcard_all = connect(&harness.handler, &harness.app, ProtocolVersion::V2).await;
+    wildcard_all.subscribe_public("*").await;
+
+    let mut wildcard_suffix = connect(&harness.handler, &harness.app, ProtocolVersion::V2).await;
+    wildcard_suffix.subscribe_public("*room").await;
+
+    let mut authorized_meta = connect(&harness.handler, &harness.app, ProtocolVersion::V2).await;
+    authorized_meta
+        .subscribe_private(&harness.app, "[meta]presence-room")
+        .await;
+    authorized_meta.drain().await;
+
+    // Member joins presence-room, triggers member_added on [meta]presence-room, then updates
+    // presence state and unsubscribes to trigger presence_update and member_removed.
+    let mut member = connect(&harness.handler, &harness.app, ProtocolVersion::V2).await;
+    member
+        .subscribe_private(&harness.app, "presence-room")
+        .await;
+    member.drain().await;
+    member
+        .send_prefixed(
+            "presence_update",
+            json!({ "channel": "presence-room", "data": { "status": "typing" } }),
+        )
+        .await;
+    member
+        .send_prefixed("unsubscribe", json!({ "channel": "presence-room" }))
+        .await;
+    member.drain().await;
+
+    // Private channel activity should also not leak metadata to wildcards.
+    let mut authorized_private_meta =
+        connect(&harness.handler, &harness.app, ProtocolVersion::V2).await;
+    authorized_private_meta
+        .subscribe_private(&harness.app, "[meta]private-room")
+        .await;
+    let mut private_member = connect(&harness.handler, &harness.app, ProtocolVersion::V2).await;
+    private_member
+        .subscribe_private(&harness.app, "private-room")
+        .await;
+
+    // Public channel metadata must also not leak to `*`.
+    let mut public_meta = connect(&harness.handler, &harness.app, ProtocolVersion::V2).await;
+    public_meta.subscribe_public("[meta]public-room").await;
+    let mut public_member = connect(&harness.handler, &harness.app, ProtocolVersion::V2).await;
+    public_member.subscribe_public("public-room").await;
+
+    // Authorized meta subscriber MUST receive member_added, presence_update, and member_removed.
+    let meta_frames = authorized_meta.drain().await;
+    for expected_event in ["member_added", "presence_update", "member_removed"] {
+        assert!(
+            meta_frames
+                .iter()
+                .any(|frame| event_is(frame, expected_event)
+                    && frame["channel"].as_str() == Some("[meta]presence-room")),
+            "authorized [meta]presence-room subscriber did not receive {expected_event}:\n{}",
+            render(&meta_frames)
+        );
+    }
+
+    // Authorized private meta subscriber MUST receive channel_occupied.
+    let private_meta_frames = authorized_private_meta.drain().await;
+    assert!(
+        private_meta_frames
+            .iter()
+            .any(|frame| event_is(frame, "channel_occupied")
+                && frame["channel"].as_str() == Some("[meta]private-room")),
+        "authorized [meta]private-room subscriber did not receive channel_occupied:\n{}",
+        render(&private_meta_frames)
+    );
+
+    // Neither wildcard subscriber may ever see ANY [meta] event.
+    for (label, frames) in [
+        ("*", wildcard_all.drain().await),
+        ("*room", wildcard_suffix.drain().await),
+    ] {
+        assert!(
+            frames.is_empty(),
+            "wildcard {label:?} leaked metachannel traffic:\n{}",
+            render(&frames)
+        );
+    }
+}
+
+#[tokio::test]
+async fn meta_channel_rejects_unauthenticated_bogus_auth_and_invalid_targets() {
+    let harness = build_harness(ServerOptions::default()).await;
+    let mut attacker = connect(&harness.handler, &harness.app, ProtocolVersion::V2).await;
+
+    // Unauthenticated restricted metachannels, wildcards, nested meta, internal user channels,
+    // malformed names, undeclared namespaces, and oversized names must all be rejected.
+    let oversized = format!("[meta]{}", "a".repeat(201));
+    let rejected_no_auth = [
+        "[meta]",
+        "[meta]*",
+        "[meta]news.*",
+        "[meta][meta]news",
+        "[meta]#server-to-user-victim",
+        "[meta]#other",
+        "[meta]private-secret",
+        "[meta]presence-secret",
+        "[meta]private-encrypted-secret",
+        "[meta]private-cache-secret",
+        "[meta]presence-cache-secret",
+        "[meta]private-encrypted-cache-secret",
+        "[meta]bad space",
+        "[meta]unknown:room",
+        oversized.as_str(),
+    ];
+    for channel in rejected_no_auth {
+        attacker
+            .send_prefixed("subscribe", json!({ "channel": channel }))
+            .await;
+        attacker.expect_error(channel).await;
+    }
+
+    // Bogus HMAC auth on private/presence/cache metachannels must be rejected.
+    for channel in [
+        "[meta]private-secret",
+        "[meta]presence-secret",
+        "[meta]private-cache-secret",
+        "[meta]presence-cache-secret",
+    ] {
+        attacker
+            .send_prefixed(
+                "subscribe",
+                json!({ "channel": channel, "auth": "app-key:deadbeef" }),
+            )
+            .await;
+        attacker.expect_error(channel).await;
+    }
+
+    // HMAC minted for the underlying private channel must not authorize its metachannel.
+    let target_auth = attacker.auth_for(&harness.app, "private-secret", None);
+    attacker
+        .send_prefixed(
+            "subscribe",
+            json!({ "channel": "[meta]private-secret", "auth": target_auth }),
+        )
+        .await;
+    attacker.expect_error("cross-channel auth").await;
+
+    // V1 clients must still be rejected from metachannels.
+    let mut v1 = connect(&harness.handler, &harness.app, ProtocolVersion::V1).await;
+    v1.send_prefixed("subscribe", json!({ "channel": "[meta]public" }))
+        .await;
+    v1.expect_error("v1 meta").await;
+
+    // Presence activity must not leak to the rejected attacker.
+    let mut member = connect(&harness.handler, &harness.app, ProtocolVersion::V2).await;
+    member
+        .subscribe_private(&harness.app, "presence-secret")
+        .await;
+    assert!(
+        attacker.drain().await.is_empty(),
+        "rejected attacker must never receive presence metadata"
+    );
+    attacker.assert_alive().await;
+}
+
+#[tokio::test]
+async fn meta_channel_enforces_namespace_rewind_annotation_and_user_limit_policies() {
+    let mut app = test_app("app");
+    app.policy.channels.channel_namespaces = Some(vec![
+        ChannelNamespace {
+            name: "locked".to_string(),
+            allow_subscribe_for_client: Some(false),
+            ..Default::default()
+        },
+        ChannelNamespace {
+            name: "nopres".to_string(),
+            allow_presence_for_client: Some(false),
+            ..Default::default()
+        },
+        ChannelNamespace {
+            name: "strict".to_string(),
+            channel_name_pattern: Some("^strict:[a-z]+$".to_string()),
+            max_channel_name_length: Some(20),
+            allow_user_limited_channels: Some(true),
+            ..Default::default()
+        },
+    ]);
+    app.policy.history = Some(AppHistoryConfig {
+        enabled: Some(true),
+        rewind_enabled: Some(false),
+        retention_window_seconds: None,
+        max_messages_per_channel: None,
+        max_bytes_per_channel: None,
+    });
+
+    let mut options = ServerOptions::default();
+    options.history.enabled = true;
+    options.annotations.enabled = false;
+
+    let harness = build_harness_with_app(options, app).await;
+    let mut client = connect(&harness.handler, &harness.app, ProtocolVersion::V2).await;
+
+    // Namespace disallows client subscribe.
+    client
+        .send_prefixed("subscribe", json!({ "channel": "[meta]locked:room" }))
+        .await;
+    client.expect_error("[meta]locked:room").await;
+
+    // Namespace disallows client presence subscriptions (even with valid HMAC auth).
+    client
+        .send_private_subscribe(&harness.app, "[meta]presence-nopres:room")
+        .await;
+    client.expect_error("[meta]presence-nopres:room").await;
+
+    // Namespace pattern and max length enforced.
+    client
+        .send_prefixed("subscribe", json!({ "channel": "[meta]strict:123" }))
+        .await;
+    client.expect_error("[meta]strict:123 pattern").await;
+
+    client
+        .send_prefixed(
+            "subscribe",
+            json!({ "channel": "[meta]strict:abcdefghijklmnop" }),
+        )
+        .await;
+    client.expect_error("[meta]strict oversized").await;
+
+    // Rewind policy enforced on metachannels.
+    client
+        .send_prefixed(
+            "subscribe",
+            json!({ "channel": "[meta]strict:abc", "rewind": 5 }),
+        )
+        .await;
+    client.expect_error("[meta]strict:abc rewind").await;
+
+    // Annotation policy enforced on metachannels.
+    client
+        .send_prefixed(
+            "subscribe",
+            json!({ "channel": "[meta]strict:abc", "modes": ["ANNOTATION_SUBSCRIBE"] }),
+        )
+        .await;
+    client
+        .expect_error("[meta]strict:abc annotation_subscribe")
+        .await;
+
+    // User-limited metachannel requires matching authenticated V2 user.
+    client
+        .send_prefixed("subscribe", json!({ "channel": "[meta]strict:a#alice" }))
+        .await;
+    client.expect_error("unauthenticated user-limited").await;
+
+    set_user_and_capabilities(&harness, &client, "bob", None).await;
+    client
+        .send_prefixed("subscribe", json!({ "channel": "[meta]strict:a#alice" }))
+        .await;
+    client.expect_error("wrong user-limited").await;
+
+    set_user_and_capabilities(&harness, &client, "alice", None).await;
+    client.subscribe_public("[meta]strict:a#alice").await;
+    client.assert_alive().await;
+}
+
+#[tokio::test]
+async fn meta_channel_enforces_connection_capabilities() {
+    let harness = build_harness(ServerOptions::default()).await;
+
+    // Connection with subscribe: ["*"] but NO channel-metadata grant must be denied.
+    let mut sub_only = connect(&harness.handler, &harness.app, ProtocolVersion::V2).await;
+    set_user_and_capabilities(
+        &harness,
+        &sub_only,
+        "user-sub-only",
+        Some(ConnectionCapabilities {
+            subscribe: Some(vec!["*".to_string()]),
+            publish: Some(Vec::new()),
+            history: Some(Vec::new()),
+            presence: Some(vec!["*".to_string()]),
+            ..Default::default()
+        }),
+    )
+    .await;
+    sub_only
+        .send_prefixed("subscribe", json!({ "channel": "[meta]public-room" }))
+        .await;
+    sub_only.expect_error("missing channel-metadata").await;
+
+    // Connection with channel-metadata + subscribe for presence-room, but NO presence grant,
+    // must be denied on [meta]presence-room even with valid HMAC auth.
+    let mut no_presence = connect(&harness.handler, &harness.app, ProtocolVersion::V2).await;
+    set_user_and_capabilities(
+        &harness,
+        &no_presence,
+        "user-no-presence",
+        Some(ConnectionCapabilities {
+            subscribe: Some(vec!["presence-room".to_string()]),
+            channel_metadata: Some(vec!["presence-room".to_string()]),
+            presence: Some(Vec::new()),
+            ..Default::default()
+        }),
+    )
+    .await;
+    no_presence
+        .send_private_subscribe(&harness.app, "[meta]presence-room")
+        .await;
+    no_presence
+        .expect_error("missing presence capability")
+        .await;
+
+    // Connection with subscribe + channel-metadata + presence for presence-room succeeds on
+    // [meta]presence-room (with valid HMAC auth), and is still denied on other channels.
+    let mut granted = connect(&harness.handler, &harness.app, ProtocolVersion::V2).await;
+    set_user_and_capabilities(
+        &harness,
+        &granted,
+        "user-granted",
+        Some(ConnectionCapabilities {
+            subscribe: Some(vec!["presence-room".to_string(), "allowed-*".to_string()]),
+            channel_metadata: Some(vec!["presence-room".to_string(), "allowed-*".to_string()]),
+            presence: Some(vec!["presence-room".to_string()]),
+            ..Default::default()
+        }),
+    )
+    .await;
+    granted.subscribe_public("[meta]allowed-room").await;
+    granted
+        .subscribe_private(&harness.app, "[meta]presence-room")
+        .await;
+    granted
+        .send_prefixed("subscribe", json!({ "channel": "[meta]denied-room" }))
+        .await;
+    granted.expect_error("out-of-scope meta channel").await;
+    granted.assert_alive().await;
 }
