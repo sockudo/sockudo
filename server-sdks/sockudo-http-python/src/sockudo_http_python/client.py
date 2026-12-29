@@ -239,6 +239,7 @@ class TriggerOptions:
     idempotency_key: Optional[Union[str, bool]] = None
     extras: Optional[MessageExtras] = None
     tags: Optional[Dict[str, str]] = None
+    message_id: Optional[str] = None
 
 
 @dataclass
@@ -716,7 +717,13 @@ class _BaseSockudo:
                 payload.pop("channel")
                 payload["channels"] = channel_list
         _apply_common_event_fields(
-            payload, opts.socket_id, opts.info, idempotency_key, opts.extras, opts.tags
+            payload,
+            opts.socket_id,
+            opts.info,
+            idempotency_key,
+            opts.extras,
+            opts.tags,
+            message_id=opts.message_id,
         )
         headers = {"X-Idempotency-Key": idempotency_key} if idempotency_key else {}
         return payload, headers
@@ -1961,6 +1968,7 @@ def _apply_common_event_fields(
     idempotency_key: Optional[str],
     extras: Optional[MessageExtras],
     tags: Optional[Dict[str, str]],
+    message_id: Optional[str] = None,
 ) -> None:
     if socket_id is not None:
         payload["socket_id"] = socket_id
@@ -1975,6 +1983,8 @@ def _apply_common_event_fields(
             payload["extras"] = extras_payload
     if tags is not None:
         payload["tags"] = tags
+    if message_id is not None:
+        payload["message_id"] = message_id
 
 
 def _mutation_payload(

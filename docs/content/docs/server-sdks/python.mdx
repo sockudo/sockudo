@@ -173,6 +173,8 @@ JSON-encoded.
 - `info`: a string or list of attributes, such as `["subscription_count"]`, to include in the response.
 - `idempotency_key`: a string, or `True` to generate a UUID for this call.
 - `tags`: a `dict[str, str]` used by Protocol V2 tag filtering.
+- `message_id`: a stable message identity sent as the body field `message_id`. The server uses
+  it to deduplicate retries, as described below.
 - `extras`: a `MessageExtras` with `headers`, `ephemeral`, `idempotency_key`, `echo`, and `tags`
   for Protocol V2 message extras.
 
@@ -180,6 +182,42 @@ Pass `socket_id` when a browser action triggered the publish. The user who click
 already updated their own UI optimistically; excluding their connection prevents the server from
 echoing the same event back and applying it twice. Take the value from the request the client sent
 you (for example `sockudo.connection.socket_id` in the JavaScript client).
+
+While server idempotency (`[idempotency]`, enabled by default) is on, the server deduplicates
+publishes per channel on `message_id`, on any channel type. A retry with the same `message_id` and
+the same payload returns the original receipt instead of publishing again. The server treats the
+value as an idempotency key, so it must be non-empty and at most `idempotency.max_key_length` bytes
+(default `128`), or the publish fails with `400`. When idempotency is disabled, `message_id` does
+not deduplicate. On AI Transport channels, the server also rejects an empty `message_id` or one
+longer than 64 bytes with `400`, whether or not idempotency is enabled.
+
+Sending `message_id` changes the success body from `{"ok": true}` to a per-channel map, even
+without `info`. Each channel entry has an `acknowledgement_id`. On a channel without versioned
+messages, the `acknowledgement_id` is the `message_id`:
+
+```json
+{ "channels": { "orders": { "acknowledgement_id": "msg_01HX" } } }
+```
+
+For non-ephemeral publishes when versioned messages and history are enabled for the channel, the
+`acknowledgement_id` is the `message_serial`, and the entry also carries `message_serial`,
+`history_serial`, `delivery_serial`, and `version_serial`. Retries return the original serials. See
+[Idempotency](/docs/server/http-api#idempotency) in the HTTP API reference.
+
+For per-channel deduplication, `message_id` takes precedence over `extras.idempotency_key`, which
+takes precedence over `idempotency_key`. The request-level `idempotency_key` (also sent as the
+`X-Idempotency-Key` header) is checked first and returns the cached response without comparing
+payloads. Reusing an `idempotency_key` with a different `message_id` therefore returns the earlier
+response and publishes nothing. With `connection_recovery.enabled` (default off), the server assigns
+a random `message_id` to publishes that lack one, so `extras.idempotency_key` and `idempotency_key`
+no longer deduplicate per channel and only the request-level cache catches retries. Set
+`message_id` explicitly in that case.
+
+On `private-encrypted-` channels, every `trigger` call encrypts with a fresh nonce. Calling
+`trigger` again with the same `message_id` sends a different payload, and the server rejects it with
+`400` ("idempotency key was already used with a different payload") unless the request also
+reuses the same `idempotency_key`. The SDK's built-in retries resend the same body and are not
+affected.
 
 To deliver to one authenticated user on all of their connections, use `send_to_user`, which
 publishes to the user's `#server-to-user-{user_id}` channel:
