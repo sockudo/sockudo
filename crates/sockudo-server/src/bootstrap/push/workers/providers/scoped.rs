@@ -1,0 +1,285 @@
+use super::super::spawn_supervised_worker;
+use sockudo_core::options::ServerOptions;
+use sockudo_push::{
+    DeliveryBatch, DeliveryOutcome, DeliveryResult, DynPushStore, HealthStatus, ProviderCredential,
+    ProviderDispatchWorker, ProviderError, ProviderFailureClass, PushDispatcher, PushProviderKind,
+    PushRecipient,
+};
+use std::{
+    collections::VecDeque,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+
+type Dispatcher = Arc<dyn PushDispatcher + Send + Sync>;
+type Factory = Arc<dyn Fn(ProviderCredential) -> Option<Dispatcher> + Send + Sync>;
+const CACHE_CAPACITY: usize = 64;
+
+struct Scoped {
+    provider: PushProviderKind,
+    id: &'static str,
+    store: DynPushStore,
+    factory: Factory,
+    cache: Mutex<VecDeque<(ProviderCredential, Dispatcher)>>,
+}
+
+impl Scoped {
+    // Always read through the store. Version numbers can be reused on replacement.
+    // Only the expensive provider clients and their token refresh state are cached.
+    fn resolve(&self, app_id: &str, credential: ProviderCredential) -> Option<Dispatcher> {
+        if credential.app_id != app_id
+            || credential.credential_id != self.id
+            || credential.provider != self.provider
+            || credential.validate().is_err()
+        {
+            return None;
+        }
+        {
+            let cache = self.cache.lock().ok()?;
+            if let Some((_, dispatcher)) = cache.iter().find(|(key, _)| key == &credential) {
+                return Some(dispatcher.clone());
+            }
+        }
+        let dispatcher = (self.factory)(credential.clone())?;
+        let mut cache = self.cache.lock().ok()?;
+        cache.retain(|(key, _)| key.app_id != app_id);
+        cache.push_front((credential, dispatcher.clone()));
+        cache.truncate(CACHE_CAPACITY);
+        Some(dispatcher)
+    }
+}
+
+#[async_trait::async_trait]
+impl PushDispatcher for Scoped {
+    fn provider(&self) -> PushProviderKind {
+        self.provider
+    }
+
+    async fn dispatch(&self, batch: DeliveryBatch) -> Vec<DeliveryResult> {
+        if batch.provider != self.provider
+            || batch.jobs.iter().any(|job| {
+                job.app_id != batch.app_id
+                    || job.provider != self.provider
+                    || job.recipient.provider() != self.provider
+                    || job.batch_id != batch.batch_id
+                    || job.publish_id != batch.publish_id
+                    || !matches!(
+                        job.recipient,
+                        PushRecipient::Fcm { .. } | PushRecipient::Apns { .. }
+                    )
+            })
+        {
+            return failed(batch, ProviderFailureClass::CallerPayload);
+        }
+        let lookup = self.store.get_credential(&batch.app_id, self.id).await;
+        let credential = match lookup {
+            Ok(credential) => credential,
+            Err(error) => return unavailable(batch, error),
+        };
+        match credential.and_then(|c| self.resolve(&batch.app_id, c)) {
+            Some(dispatcher) => dispatcher.dispatch(batch).await,
+            None => failed(batch, ProviderFailureClass::CredentialAuth),
+        }
+    }
+
+    async fn health_check(&self) -> HealthStatus {
+        HealthStatus {
+            provider: self.provider,
+            healthy: true,
+            details: "credentials resolved per app at dispatch".into(),
+        }
+    }
+}
+
+fn failed(batch: DeliveryBatch, class: ProviderFailureClass) -> Vec<DeliveryResult> {
+    batch
+        .jobs
+        .into_iter()
+        .map(|job| DeliveryResult {
+            app_id: job.app_id,
+            publish_id: job.publish_id,
+            batch_id: job.batch_id,
+            provider: job.provider,
+            device_id: job.device_id,
+            attempt: job.attempt,
+            provider_message_id: None,
+            outcome: if class == ProviderFailureClass::ProviderTransient {
+                DeliveryOutcome::Retryable
+            } else {
+                DeliveryOutcome::Rejected
+            },
+            error: Some(ProviderError {
+                class: class.label().into(),
+                failure_class: class,
+                reason: None,
+                retry_after_ms: None,
+            }),
+        })
+        .collect()
+}
+
+pub(super) fn start(
+    config: &ServerOptions,
+    store: DynPushStore,
+    queue: sockudo_push::DynPushQueue,
+    provider: PushProviderKind,
+    id: &'static str,
+    factory: Factory,
+) -> Vec<tokio::task::JoinHandle<()>> {
+    let max_outbound = config.push.dispatch_max_outbound_requests;
+    let scoped = Arc::new(Scoped {
+        provider,
+        id,
+        store,
+        factory,
+        cache: Mutex::default(),
+    });
+    (0..config.push.dispatch_worker_count).map(|index|{
+        let scoped=scoped.clone();
+        let queue=queue.clone();
+        spawn_supervised_worker("provider",format!("sockudo-monolith-{id}-{index}"), move |group|{
+            let mut worker=ProviderDispatchWorker::new(provider,queue.clone(),scoped.clone()).with_max_outbound_requests(max_outbound);
+            async move {
+                tracing::info!(worker_id=%group,"started provider worker with app credentials");
+                loop {
+                    if worker.run_once(&group).await.is_err() {
+                        tracing::warn!(worker_id=%group,"provider worker tick failed");
+                    }
+                    tokio::time::sleep(Duration::from_millis(200)).await;
+                }
+            }
+        })
+    }).collect()
+}
+
+// Backend diagnostics may include sensitive query values.
+fn unavailable(
+    batch: DeliveryBatch,
+    _error: sockudo_push::PushStorageError,
+) -> Vec<DeliveryResult> {
+    tracing::warn!(app_id=%batch.app_id,provider=?batch.provider,"push credential lookup failed");
+    failed(batch, ProviderFailureClass::ProviderTransient)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sockudo_push::{
+        AcceptAllDispatcher, DeliveryJob, EncryptedSecret, MemoryPushStore,
+        ProviderCredentialMaterial, PushPayload, SecretString,
+    };
+    const FCM: PushProviderKind = PushProviderKind::Fcm;
+    fn batch(app: &str) -> DeliveryBatch {
+        DeliveryBatch {
+            app_id: app.into(),
+            provider: FCM,
+            publish_id: "pub".into(),
+            batch_id: "b".into(),
+            jobs: vec![DeliveryJob {
+                app_id: app.into(),
+                provider: FCM,
+                publish_id: "pub".into(),
+                batch_id: "b".into(),
+                device_id: Some("d".into()),
+                recipient: PushRecipient::Fcm {
+                    registration_token: SecretString::new("mock").unwrap(),
+                },
+                payload: Arc::new(PushPayload {
+                    title: Some("hello".into()),
+                    ..Default::default()
+                }),
+                rendered_payload: None,
+                attempt: 1,
+                first_attempt_at_ms: None,
+                not_before_ms: None,
+                expires_at_ms: None,
+            }],
+        }
+    }
+    fn credential(app: &str, secret: &str) -> ProviderCredential {
+        ProviderCredential {
+            app_id: app.into(),
+            credential_id: "fcm".into(),
+            provider: FCM,
+            version: 1,
+            material: ProviderCredentialMaterial::Fcm {
+                service_account_json: EncryptedSecret::new(secret).unwrap(),
+            },
+        }
+    }
+
+    #[tokio::test]
+    async fn rotation_and_isolation_at_dispatch() {
+        let store: DynPushStore = Arc::new(MemoryPushStore::new());
+        let builds = Arc::new(Mutex::new(Vec::new()));
+        let record = builds.clone();
+        let dispatcher = Scoped {
+            provider: FCM,
+            id: "fcm",
+            store: store.clone(),
+            cache: Mutex::default(),
+            factory: Arc::new(move |cred| {
+                record.lock().unwrap().push(cred);
+                Some(Arc::new(AcceptAllDispatcher::new(FCM)))
+            }),
+        };
+        assert!(dispatcher.resolve("a", credential("b", "one")).is_none());
+        store.put_credential(credential("a", "one")).await.unwrap();
+        let mut mixed = batch("a");
+        mixed.jobs.extend(batch("b").jobs);
+        let rejected = dispatcher.dispatch(mixed).await;
+        assert_eq!(rejected.len(), 2);
+        assert!(
+            rejected
+                .iter()
+                .all(|result| result.outcome == DeliveryOutcome::Rejected)
+        );
+        assert_eq!(
+            dispatcher.dispatch(batch("b")).await[0]
+                .error
+                .as_ref()
+                .unwrap()
+                .failure_class,
+            ProviderFailureClass::CredentialAuth
+        );
+        assert!(builds.lock().unwrap().is_empty());
+        for app in ["a", "b"] {
+            store.put_credential(credential(app, "one")).await.unwrap();
+            for _ in 0..2 {
+                assert_eq!(
+                    dispatcher.dispatch(batch(app)).await[0].outcome,
+                    DeliveryOutcome::Accepted
+                );
+            }
+        }
+        store.put_credential(credential("a", "two")).await.unwrap();
+        dispatcher.dispatch(batch("a")).await;
+        assert_eq!(
+            *builds.lock().unwrap(),
+            [
+                credential("a", "one"),
+                credential("b", "one"),
+                credential("a", "two")
+            ]
+        );
+        let mut invalid = credential("a", "three");
+        invalid.provider = PushProviderKind::Apns;
+        store.put_credential(invalid).await.unwrap();
+        assert_eq!(
+            dispatcher.dispatch(batch("a")).await[0].outcome,
+            DeliveryOutcome::Rejected
+        );
+    }
+
+    #[test]
+    fn unavailable_store_is_retryable_and_redacted() {
+        let results = unavailable(
+            batch("a"),
+            sockudo_push::PushStorageError::Backend("sensitive".into()),
+        );
+        assert_eq!(results[0].outcome, DeliveryOutcome::Retryable);
+        let error = results[0].error.as_ref().unwrap();
+        assert_eq!(error.failure_class, ProviderFailureClass::ProviderTransient);
+        assert!(error.reason.is_none());
+    }
+}

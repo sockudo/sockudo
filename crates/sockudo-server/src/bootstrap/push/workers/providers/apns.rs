@@ -16,6 +16,46 @@ pub(in crate::bootstrap::push::workers) fn start_apns_provider_workers(
     store: sockudo_push::DynPushStore,
     queue: sockudo_push::DynPushQueue,
 ) -> Vec<tokio::task::JoinHandle<()>> {
+    match crate::bootstrap::push::scope::apns(&config.push.apns) {
+        Ok(Some(topics)) => {
+            let apns = config.push.apns.clone();
+            return super::scoped::start(
+                config,
+                store,
+                queue,
+                sockudo_push::PushProviderKind::Apns,
+                "apns",
+                Arc::new(move |credential| {
+                    let topic = topics.get(&credential.app_id)?;
+                    let sockudo_push::ProviderCredentialMaterial::Apns {
+                        private_key: Some(secret),
+                        team_id: Some(_),
+                        key_id: Some(_),
+                        pem: None,
+                        p12: None,
+                        p12_password: None,
+                    } = &credential.material
+                    else {
+                        return None;
+                    };
+                    if !secret
+                        .ciphertext()
+                        .starts_with(crate::push_http::CREDENTIAL_SECRET_AES_PREFIX)
+                    {
+                        return None;
+                    }
+                    Some(Arc::new(
+                        build_apns(credential, topic, &apns.endpoint, &apns).ok()?,
+                    ))
+                }),
+            );
+        }
+        Ok(None) => {}
+        Err(error) => {
+            warn!(error, "invalid apns credential scope");
+            return Vec::new();
+        }
+    }
     let topic = config.push.apns.topic.clone();
     if topic.trim().is_empty() {
         warn!("apns topic is empty; apns dispatch worker not started");
@@ -175,6 +215,17 @@ async fn create_stored_apns_dispatcher(
                 "APNs credential {credential_id:?} was not found for app {app_id:?}"
             ))
         })?;
+    build_apns(credential, topic, endpoint, apns_config)
+}
+
+fn build_apns(
+    credential: sockudo_push::ProviderCredential,
+    topic: &str,
+    endpoint: &str,
+    apns_config: &sockudo_core::options::PushApnsConfig,
+) -> Result<sockudo_push::ApnsDispatcher> {
+    let app_id = &credential.app_id;
+    let credential_id = &credential.credential_id;
     if credential.provider != sockudo_push::PushProviderKind::Apns {
         return Err(Error::Internal(format!(
             "stored credential {credential_id:?} for app {app_id:?} is {:?}, not APNs",

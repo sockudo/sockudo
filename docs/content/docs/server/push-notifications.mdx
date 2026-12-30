@@ -156,6 +156,35 @@ PUSH_WEBPUSH_VAPID_PRIVATE_KEY=...
 PUSH_WEBPUSH_VAPID_CONTACT=mailto:ops@example.com
 ```
 
+### Resolve credentials per app
+
+By default each provider worker uses one global identity, even when it loads that identity
+from a stored credential selected by app ID. Use app scope for queues shared by independent apps.
+Drain global workers first. Every node consuming the same provider queue must use the same scope,
+credential encryption key and APNs mapping. Set `PUSH_CREDENTIAL_ENCRYPTION_KEY` through your secret manager.
+
+```bash
+PUSH_FCM_ENABLED=true
+PUSH_FCM_CREDENTIAL_SCOPE=app
+PUSH_APNS_ENABLED=true
+PUSH_APNS_CREDENTIAL_SCOPE=app
+PUSH_APNS_TOPIC=com.example.first
+PUSH_APNS_APP_TOPICS='{"app-1":"com.example.first","app-2":"com.example.second"}'
+```
+
+Upload credentials through the signed API for each app, using the default credential IDs.
+FCM reads `fcm` and uses the service account's project ID and Google's OAuth endpoint.
+APNs reads `apns` with `teamId`, `keyId` and a P8 `privateKey`. Existing APNs validation requires
+a nonempty global topic. App scope uses only the explicit mapping for device notifications.
+Live Activities, broadcast and certificate authentication are unavailable in this mode.
+Restart workers after changing the mapping.
+
+Admission checks worker configuration. Each dispatch chunk checks the app's encrypted credential,
+including on retries. Missing, mismatched or invalid credentials produce `credential_auth` failures
+without falling back to global credentials. A storage outage produces retryable failures.
+A rotation takes effect on the next lookup, including when a version number is reused.
+Requests already in flight can complete with the old identity.
+
 ### Store a credential through the API
 
 Credential endpoints require the `push-admin` capability. Secret fields are encrypted before they

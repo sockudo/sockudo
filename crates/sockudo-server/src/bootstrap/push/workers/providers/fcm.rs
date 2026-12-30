@@ -12,6 +12,25 @@ pub(in crate::bootstrap::push::workers) fn start_fcm_provider_workers(
     store: sockudo_push::DynPushStore,
     queue: sockudo_push::DynPushQueue,
 ) -> Vec<tokio::task::JoinHandle<()>> {
+    match crate::bootstrap::push::scope::fcm() {
+        Ok(true) => {
+            return super::scoped::start(
+                config,
+                store,
+                queue,
+                sockudo_push::PushProviderKind::Fcm,
+                "fcm",
+                Arc::new(|credential| {
+                    Some(Arc::new(build_fcm(credential, None, None, true).ok()?))
+                }),
+            );
+        }
+        Ok(false) => {}
+        Err(error) => {
+            warn!(error, "invalid fcm credential scope");
+            return Vec::new();
+        }
+    }
     let configured_project_id = match optional_env("FCM_PROJECT_ID", "PUSH_FCM_PROJECT_ID") {
         Ok(value) => value,
         Err(error) => {
@@ -251,6 +270,17 @@ async fn create_stored_fcm_dispatcher(
                 "FCM credential {credential_id:?} was not found for app {app_id:?}"
             ))
         })?;
+    build_fcm(credential, configured_project_id, endpoint, false)
+}
+
+fn build_fcm(
+    credential: sockudo_push::ProviderCredential,
+    configured_project_id: Option<&str>,
+    endpoint: Option<&str>,
+    scoped: bool,
+) -> Result<sockudo_push::FcmDispatcher> {
+    let app_id = &credential.app_id;
+    let credential_id = &credential.credential_id;
     if credential.provider != sockudo_push::PushProviderKind::Fcm {
         return Err(Error::Internal(format!(
             "stored credential {credential_id:?} for app {app_id:?} is {:?}, not FCM",
@@ -267,12 +297,24 @@ async fn create_stored_fcm_dispatcher(
         ));
     };
 
+    if scoped
+        && !service_account_json
+            .ciphertext()
+            .starts_with(crate::push_http::CREDENTIAL_SECRET_AES_PREFIX)
+    {
+        return Err(Error::Internal("app credentials require encryption".into()));
+    }
     let service_account_json =
         decrypt_credential_secret(&service_account_json).map_err(|error| {
             Error::Internal(format!(
                 "failed to decrypt FCM service account JSON: {error}"
             ))
         })?;
+    if scoped && !valid_account_destination(&service_account_json) {
+        return Err(Error::Internal(
+            "invalid service account destination".into(),
+        ));
+    }
     let http = Arc::new(
         sockudo_push::ReqwestProviderHttpClient::new().map_err(|error| {
             Error::Internal(format!("failed to create FCM HTTP client: {error}"))
@@ -298,4 +340,33 @@ async fn create_stored_fcm_dispatcher(
         dispatcher = dispatcher.with_base_url(endpoint.to_owned());
     }
     Ok(dispatcher)
+}
+
+fn valid_account_destination(raw: &str) -> bool {
+    #[derive(serde::Deserialize)]
+    struct Account {
+        token_uri: Option<String>,
+        project_id: String,
+    }
+    let Ok(account) = sonic_rs::from_str::<Account>(raw) else {
+        return false;
+    };
+    account
+        .token_uri
+        .as_deref()
+        .is_none_or(|uri| uri == "https://oauth2.googleapis.com/token")
+        && (1..=63).contains(&account.project_id.len())
+        && account
+            .project_id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+}
+
+#[test]
+fn app_credentials_cannot_change_google_endpoints() {
+    assert!(valid_account_destination(r#"{"project_id":"example-123"}"#));
+    assert!(!valid_account_destination(
+        r#"{"project_id":"example-123","token_uri":"https://example.invalid"}"#
+    ));
+    assert!(!valid_account_destination(r#"{"project_id":"../v2"}"#));
 }

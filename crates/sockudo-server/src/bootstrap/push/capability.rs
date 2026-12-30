@@ -397,6 +397,11 @@ fn missing_provider_feature(provider: PushProviderKind) -> Option<&'static str> 
 }
 
 async fn fcm_status(store: &DynPushStore) -> PushProviderStatus {
+    match super::scope::fcm() {
+        Ok(true) => return PushProviderStatus::Active,
+        Ok(false) => {}
+        Err(reason) => return PushProviderStatus::MissingCredentials(reason.to_owned()),
+    }
     let configured_project_id = match optional_env_value(&["FCM_PROJECT_ID", "PUSH_FCM_PROJECT_ID"])
     {
         Ok(value) => value,
@@ -479,6 +484,11 @@ fn fcm_stored_credential_status(
 }
 
 async fn apns_status(config: &ServerOptions, store: &DynPushStore) -> PushProviderStatus {
+    match super::scope::apns(&config.push.apns) {
+        Ok(Some(_)) => return PushProviderStatus::Active,
+        Ok(None) => {}
+        Err(reason) => return PushProviderStatus::MissingCredentials(reason.to_owned()),
+    }
     if config.push.apns.topic.trim().is_empty() {
         return PushProviderStatus::MissingCredentials(
             "push.apns.topic or PUSH_APNS_TOPIC is required".to_owned(),

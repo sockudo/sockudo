@@ -51,7 +51,7 @@ const QUOTA_OVERRIDE_HEADER: &str = "x-sockudo-push-quota-override";
 const PUSH_CAPABILITY_HEADER: &str = "x-sockudo-push-capability";
 const DEVICE_TOKEN_HEADER: &str = "x-sockudo-device-identity-token";
 const CREDENTIAL_SECRET_LOCAL_PREFIX: &str = "envelope:v1:local:";
-const CREDENTIAL_SECRET_AES_PREFIX: &str = "envelope:v1:aes256gcm:";
+pub(crate) const CREDENTIAL_SECRET_AES_PREFIX: &str = "envelope:v1:aes256gcm:";
 const CREDENTIAL_SECRET_LEGACY_HASH_PREFIX: &str = "envelope:v1:sha256:";
 
 static PUSH_DEVICE_RATE_WINDOWS: LazyLock<Mutex<BTreeMap<String, RateWindow>>> =
@@ -2334,7 +2334,7 @@ pub(crate) fn decrypt_credential_secret(secret: &EncryptedSecret) -> Result<Stri
     Err("unsupported credential envelope".to_owned())
 }
 
-fn credential_encryption_key() -> Option<[u8; 32]> {
+pub(crate) fn credential_encryption_key() -> Option<[u8; 32]> {
     env::var("PUSH_CREDENTIAL_ENCRYPTION_KEY")
         .ok()
         .map(|value| value.trim().to_owned())
