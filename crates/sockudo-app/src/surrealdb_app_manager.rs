@@ -283,6 +283,7 @@ impl From<&App> for StoredApp {
 struct SurrealAppRecord {
     id: RecordId,
     #[serde(flatten)]
+    #[surreal(flatten)]
     app: StoredApp,
 }
 
@@ -354,5 +355,30 @@ impl Clone for SurrealDbAppManager {
             db: self.db.clone(),
             app_cache: self.app_cache.clone(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use surrealdb_types::Value;
+
+    #[test]
+    fn reads_flat_app_after_database_assigns_record_id() {
+        let app = App {
+            id: "stored-id".into(),
+            key: "test-key".into(),
+            enabled: true,
+            ..App::default()
+        };
+        let Value::Object(mut fields) = StoredApp::from(&app).into_value() else {
+            panic!("expected an object");
+        };
+        fields.insert("id", RecordId::new("applications", "db-id").into_value());
+        let record = SurrealAppRecord::from_value(Value::Object(fields)).unwrap();
+        let decoded = App::try_from(record).unwrap();
+        assert_eq!(decoded.id, "db-id");
+        assert_eq!(decoded.key, app.key);
+        assert!(decoded.enabled);
     }
 }
