@@ -34,6 +34,7 @@ pub struct Publish<'a> {
     socket_id: Option<String>,
     tags: HashMap<String, String>,
     idempotency_key: Option<String>,
+    message_id: Option<String>,
     extras: MessageExtras,
 }
 
@@ -51,6 +52,7 @@ impl<'a> Publish<'a> {
             socket_id: None,
             tags: HashMap::new(),
             idempotency_key: None,
+            message_id: None,
             extras: MessageExtras::default(),
         }
     }
@@ -110,6 +112,12 @@ impl<'a> Publish<'a> {
         self
     }
 
+    /// Sets a stable message identity for per-channel publish deduplication.
+    pub fn message_id(mut self, message_id: impl Into<String>) -> Self {
+        self.message_id = Some(message_id.into());
+        self
+    }
+
     /// The channels this publish targets.
     pub fn channels(&self) -> &[String] {
         &self.channels
@@ -127,6 +135,9 @@ impl<'a> Publish<'a> {
         }
         if let Some(key) = &self.idempotency_key {
             params = params.idempotency_key(key.clone());
+        }
+        if let Some(message_id) = &self.message_id {
+            params = params.message_id(message_id.clone());
         }
         if self.extras.headers.is_some()
             || self.extras.ephemeral.is_some()

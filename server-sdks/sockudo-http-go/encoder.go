@@ -16,6 +16,7 @@ type batchEvent struct {
 	SocketID       *string        `json:"socket_id,omitempty"`
 	Info           *string        `json:"info,omitempty"`
 	IdempotencyKey *string        `json:"idempotency_key,omitempty"`
+	MessageID      *string        `json:"message_id,omitempty"`
 	Extras         *MessageExtras `json:"extras,omitempty"`
 }
 type batchPayload struct {
@@ -101,6 +102,7 @@ func encodeTriggerBatchBody(
 			SocketID:       e.SocketID,
 			Info:           e.Info,
 			IdempotencyKey: e.IdempotencyKey,
+			MessageID:      e.MessageID,
 			Extras:         e.Extras,
 		}
 		batchEvents[idx] = newBatchEvent

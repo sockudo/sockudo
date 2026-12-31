@@ -207,6 +207,29 @@ func TestTriggerWithIdempotencyKey(t *testing.T) {
 	assert.NoError(t, err)
 }
 
+func TestTriggerWithMessageID(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(res http.ResponseWriter, req *http.Request) {
+		res.WriteHeader(200)
+		fmt.Fprintf(res, "{}")
+		assert.Equal(t, "POST", req.Method)
+
+		bodyDecoder := json.NewDecoder(req.Body)
+		var actualBody map[string]interface{}
+		err := bodyDecoder.Decode(&actualBody)
+		assert.NoError(t, err)
+		assert.Equal(t, "msg-01HX", actualBody["message_id"])
+		assert.NotContains(t, actualBody, "idempotency_key")
+		assert.Empty(t, req.Header.Get("X-Idempotency-Key"))
+	}))
+	defer server.Close()
+
+	u, _ := url.Parse(server.URL)
+	client := Client{AppID: "id", Key: "key", Secret: "secret", Host: u.Host, AutoIdempotencyKey: boolPtr(false)}
+	messageID := "msg-01HX"
+	_, err := client.TriggerWithParams("test_channel", "test", "yolo", TriggerParams{MessageID: &messageID})
+	assert.NoError(t, err)
+}
+
 func TestTriggerWithoutIdempotencyKeyNoHeader(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(res http.ResponseWriter, req *http.Request) {
 		res.WriteHeader(200)
@@ -430,6 +453,35 @@ func TestTriggerBatchSuccess(t *testing.T) {
 
 	assert.NoError(t, err)
 	assert.Equal(t, &TriggerBatchChannelsList{}, response)
+}
+
+func TestTriggerBatchWithMessageID(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(res http.ResponseWriter, req *http.Request) {
+		res.WriteHeader(200)
+		fmt.Fprintf(res, "{}")
+		assert.Equal(t, "POST", req.Method)
+
+		bodyDecoder := json.NewDecoder(req.Body)
+		var actualBody struct {
+			Batch []map[string]interface{} `json:"batch"`
+		}
+		err := bodyDecoder.Decode(&actualBody)
+		assert.NoError(t, err)
+		assert.Len(t, actualBody.Batch, 2)
+		assert.Equal(t, "msg-01", actualBody.Batch[0]["message_id"])
+		assert.Equal(t, "msg-02", actualBody.Batch[1]["message_id"])
+	}))
+	defer server.Close()
+
+	u, _ := url.Parse(server.URL)
+	client := Client{AppID: "appid", Key: "key", Secret: "secret", Host: u.Host, AutoIdempotencyKey: boolPtr(false)}
+	messageID1 := "msg-01"
+	messageID2 := "msg-02"
+	_, err := client.TriggerBatch([]Event{
+		{Channel: "test_channel", Name: "test", Data: "yolo1", MessageID: &messageID1},
+		{Channel: "test_channel", Name: "test", Data: "yolo2", MessageID: &messageID2},
+	})
+	assert.NoError(t, err)
 }
 
 func TestTriggerBatchWithIdempotencyKey(t *testing.T) {

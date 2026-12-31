@@ -166,7 +166,7 @@ $sockudo->trigger('orders', 'order.updated', ['id' => 'ord_123', 'status' => 'pa
 
 The SDK validates the socket ID format (`digits.digits`) and channel names before sending and
 throws `SockudoException` for invalid values. Any other keys in the parameters array, such as
-Protocol V2 `extras`, are merged into the request body unchanged.
+`message_id` or Protocol V2 `extras`, are merged into the request body unchanged.
 
 `triggerAsync` takes the same arguments and returns a Guzzle promise. Call `wait()` to block, or
 compose promises when your runtime supports it.
@@ -204,7 +204,7 @@ $sockudo->triggerBatch([
 ```
 
 Each batch item accepts `channel`, `name`, `data`, and optionally `socket_id`, `idempotency_key`,
-`extras`, and `info`. `triggerBatch` returns an empty object, or a `batch` array of per-event
+`message_id`, `extras`, and `info`. `triggerBatch` returns an empty object, or a `batch` array of per-event
 channel info when any item requests `info`. `triggerBatchAsync` is the promise-based variant.
 
 The SDK rejects more than 100 channels per `trigger` call before sending. The server enforces the
@@ -242,6 +242,9 @@ How this SDK sets keys:
 - `trigger` and `triggerAsync` accept `idempotency_key` in the parameters array and send it as both
   the body field and the `X-Idempotency-Key` header. Pass `true` to have the SDK generate a random
   16-character key for that call (`Sockudo::generateIdempotencyKey()` does the same).
+- Pass `message_id` in the parameters array or a batch item to deduplicate retries per channel.
+  The server checks it before `extras.idempotency_key` and `idempotency_key` for per-channel
+  deduplication. See [Idempotency](/docs/server/http-api#idempotency).
 - Batch items accept their own `idempotency_key` (a string or `true`). `triggerBatch` does not send
   a batch-level `X-Idempotency-Key` header.
 - With `auto_idempotency_key` enabled (the default), publishes without a key get a generated one:

@@ -242,8 +242,8 @@ sockudo.trigger(
 ```
 
 Use `trigger_batch` for different events that can share one HTTP request. Each `Event` takes a
-`channel`, `name`, and `data`, plus optional `socket_id`, `info`, `idempotency_key`, `extras`, and
-`tags`:
+`channel`, `name`, and `data`, plus optional `socket_id`, `info`, `idempotency_key`, `message_id`,
+`extras`, and `tags`:
 
 ```python title="batch.py"
 from sockudo_http_python import Event

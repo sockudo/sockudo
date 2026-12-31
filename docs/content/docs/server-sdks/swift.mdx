@@ -172,6 +172,7 @@ when creating the event. Any non-2xx response is delivered as a `.failure`.
 
 `Channel(name:type:)` adds the prefix for you: `Channel(name: "lobby", type: .presence)` is
 `presence-lobby`. Use `Channel(fullName:)` when you already have the full name. `Event` also accepts
+`messageId: "msg_01HX"` for per-channel publish deduplication and
 `extras: MessageExtras(headers:ephemeral:idempotencyKey:echo:)` for Protocol V2 extras.
 
 When a user action both changes your data and is published back to the same user, pass that user's
@@ -258,6 +259,9 @@ How the Swift SDK applies keys:
 
 - `Event(..., idempotencyKey:)` on a single or multi-channel publish is sent as both the body field
   and the `X-Idempotency-Key` header. In a batch it is the per-item key.
+- `Event(..., messageId:)` is sent as `message_id` for per-channel publish deduplication. The server
+  checks it before `extras.idempotency_key` and `idempotency_key`. See
+  [Idempotency](/docs/server/http-api#idempotency).
 - The `idempotencyKey:` argument of `trigger(events:idempotencyKey:)` is sent as the batch-level
   `X-Idempotency-Key` header.
 - With `autoIdempotencyKey = true` (the default), an event without a key gets

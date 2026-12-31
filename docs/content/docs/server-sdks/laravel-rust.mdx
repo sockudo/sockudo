@@ -115,6 +115,7 @@ pub async fn ship(sockudo: Inject<Sockudo>) -> laravel::Result<()> {
         .tag("region", "eu")
         .header("trace_id", "abc")
         .idempotency_key("order.shipped:42:v1")
+        .message_id("msg_01HX")
         .send()
         .await?;
 
@@ -131,6 +132,7 @@ pub async fn ship(sockudo: Inject<Sockudo>) -> laravel::Result<()> {
 | `ephemeral()` | `extras.ephemeral` |
 | `echo(bool)` | `extras.echo` |
 | `idempotency_key(key)` | `idempotency_key` |
+| `message_id(id)` | `message_id`; stable message identity for per-channel publish deduplication |
 
 The payload must be a JSON object and a publish may target at most 100 channels. `send()` returns
 `sockudo_laravel::Error`, which converts into `laravel::Error` with `?`. Sockudo strips tags and

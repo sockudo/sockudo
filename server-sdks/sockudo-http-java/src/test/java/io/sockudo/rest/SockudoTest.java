@@ -553,6 +553,27 @@ public class SockudoTest {
     }
 
     @Test
+    public void triggerWithMessageIdSetsBodyField() throws IOException {
+        final String messageId = "msg-01HX";
+        context.checking(new Expectations() {{
+            oneOf(httpClient).execute(with(field("message_id", messageId)));
+        }});
+
+        p.trigger("my-channel", "event", Collections.singletonMap("name", "value"), null, null, messageId);
+    }
+
+    @Test
+    public void triggerWithMessageIdOnMultipleChannels() throws IOException {
+        final String messageId = "msg-01HX";
+        final List<String> channels = Arrays.asList("channel-1", "channel-2");
+        context.checking(new Expectations() {{
+            oneOf(httpClient).execute(with(field("message_id", messageId)));
+        }});
+
+        p.trigger(channels, "event", Collections.singletonMap("name", "value"), null, null, messageId);
+    }
+
+    @Test
     public void triggerWithoutIdempotencyKeyDoesNotIncludeField() throws IOException {
         context.checking(new Expectations() {{
             oneOf(httpClient).execute(with(field("data", "{\"name\":\"value\"}")));
@@ -599,6 +620,37 @@ public class SockudoTest {
         List<Event> batch = new ArrayList<>();
         batch.add(new Event("my-channel", "event-name", new MyPojo("value1", 42), null, "key-1"));
         batch.add(new Event("my-channel", "event-name", new MyPojo("value2", 43), null, "key-2"));
+
+        p.trigger(batch);
+    }
+
+    @Test
+    public void batchEventsWithMessageIds() throws IOException {
+        final List<Map<String, Object>> res = new ArrayList<Map<String, Object>>() {{
+            add(new HashMap<String, Object>() {{
+                put("channel", "my-channel");
+                put("name", "event-name");
+                put("data", "{\"aString\":\"value1\",\"aNumber\":42}");
+                put("message_id", "msg-01");
+            }});
+
+            add(new HashMap<String, Object>() {{
+                put("channel", "my-channel");
+                put("name", "event-name");
+                put("data", "{\"aString\":\"value2\",\"aNumber\":43}");
+                put("message_id", "msg-02");
+            }});
+        }};
+
+        context.checking(new Expectations() {{
+            oneOf(httpClient).execute(
+                with(field("batch", res))
+            );
+        }});
+
+        List<Event> batch = new ArrayList<>();
+        batch.add(new Event("my-channel", "event-name", new MyPojo("value1", 42), null, null, null, "msg-01"));
+        batch.add(new Event("my-channel", "event-name", new MyPojo("value2", 43), null, null, null, "msg-02"));
 
         p.trigger(batch);
     }

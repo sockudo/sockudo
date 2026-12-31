@@ -27,6 +27,42 @@ class IdempotencyKeyTest extends TestCase
         $this->assertNotEquals($key1, $key2);
     }
 
+    public function testTriggerPassesMessageIdInBody(): void
+    {
+        $container = [];
+        $history = Middleware::history($container);
+
+        $mock = new MockHandler([new Response(200, [], "{}")]);
+        $handlerStack = HandlerStack::create($mock);
+        $handlerStack->push($history);
+        $client = new Client(["handler" => $handlerStack]);
+
+        $sockudo = new Sockudo(
+            "authkey",
+            "secret",
+            "1",
+            [
+                "host" => "localhost",
+                "auto_idempotency_key" => false,
+            ],
+            $client,
+        );
+
+        $sockudo->trigger(
+            "test-channel",
+            "test-event",
+            ["hello" => "world"],
+            [
+                "message_id" => "msg_01HX",
+            ],
+        );
+
+        $this->assertCount(1, $container);
+        $request = $container[0]["request"];
+        $body = json_decode((string) $request->getBody(), true);
+        $this->assertEquals("msg_01HX", $body["message_id"]);
+    }
+
     public function testTriggerWithStringIdempotencyKeySendsHeaderAndBody(): void
     {
         $container = [];
@@ -191,6 +227,49 @@ class IdempotencyKeyTest extends TestCase
             '/^[A-Za-z0-9_-]{16}$/',
             $batch[2]["idempotency_key"],
         );
+    }
+
+    public function testTriggerBatchPassesMessageIdInBody(): void
+    {
+        $container = [];
+        $history = Middleware::history($container);
+
+        $mock = new MockHandler([new Response(200, [], "{}")]);
+        $handlerStack = HandlerStack::create($mock);
+        $handlerStack->push($history);
+        $client = new Client(["handler" => $handlerStack]);
+
+        $sockudo = new Sockudo(
+            "authkey",
+            "secret",
+            "1",
+            [
+                "host" => "localhost",
+                "auto_idempotency_key" => false,
+            ],
+            $client,
+        );
+
+        $sockudo->triggerBatch([
+            [
+                "channel" => "channel-1",
+                "name" => "event-1",
+                "data" => ["msg" => "hello"],
+                "message_id" => "msg-01",
+            ],
+            [
+                "channel" => "channel-2",
+                "name" => "event-2",
+                "data" => ["msg" => "world"],
+                "message_id" => "msg-02",
+            ],
+        ]);
+
+        $this->assertCount(1, $container);
+        $request = $container[0]["request"];
+        $body = json_decode((string) $request->getBody(), true);
+        $this->assertEquals("msg-01", $body["batch"][0]["message_id"]);
+        $this->assertEquals("msg-02", $body["batch"][1]["message_id"]);
     }
 
     public function testTriggerAsyncWithIdempotencyKeySendsHeaderAndBody(): void

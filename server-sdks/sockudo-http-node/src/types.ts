@@ -31,6 +31,7 @@ export interface TriggerParams {
   socket_id?: string;
   info?: string;
   idempotency_key?: IdempotencyKey;
+  message_id?: string;
 }
 
 export interface BatchEvent extends TriggerParams {

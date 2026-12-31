@@ -37,6 +37,9 @@ public struct Event: EventInfoRecord, Encodable {
   /// A connection to which the event will not be sent.
   public let socketId: String?
 
+  /// An optional stable message identity for per-channel publish deduplication.
+  public let messageId: String?
+
   /// The channel attributes to fetch that will be present in the API response.
   let attributeOptions: ChannelAttributeFetchOptions
 
@@ -48,6 +51,7 @@ public struct Event: EventInfoRecord, Encodable {
     case name
     case data
     case socketId = "socket_id"
+    case messageId = "message_id"
     case attributeOptions = "info"
   }
 
@@ -66,6 +70,7 @@ public struct Event: EventInfoRecord, Encodable {
     data: EventData,
     channel: Channel,
     socketId: String? = nil,
+    messageId: String? = nil,
     attributeOptions: ChannelAttributeFetchOptions = []
   ) throws {
 
@@ -74,6 +79,7 @@ public struct Event: EventInfoRecord, Encodable {
     self.name = name
     self.data = try Self.encodeEventData(data)
     self.socketId = socketId
+    self.messageId = messageId
     self.attributeOptions = attributeOptions
   }
 
@@ -91,6 +97,7 @@ public struct Event: EventInfoRecord, Encodable {
     data: EventData,
     channels: [Channel],
     socketId: String? = nil,
+    messageId: String? = nil,
     attributeOptions: ChannelAttributeFetchOptions = []
   ) throws {
 
@@ -106,6 +113,7 @@ public struct Event: EventInfoRecord, Encodable {
     self.name = name
     self.data = try Self.encodeEventData(data)
     self.socketId = socketId
+    self.messageId = messageId
     self.attributeOptions = attributeOptions
   }
 
@@ -124,6 +132,7 @@ public struct Event: EventInfoRecord, Encodable {
     try container.encode(channels?.map { $0.fullName }, forKey: .channels)
     try container.encode(channel?.fullName, forKey: .channel)
     try container.encode(socketId, forKey: .socketId)
+    try container.encode(messageId, forKey: .messageId)
     if !attributeOptions.description.isEmpty {
       try container.encode(attributeOptions.description, forKey: .attributeOptions)
     }
@@ -162,7 +171,11 @@ public struct Event: EventInfoRecord, Encodable {
         ciphertextData: eventCiphertext)
       let encryptedEventData = try Self.encodeEventData(encryptedEvent)
 
-      return try Event(name: name, data: encryptedEventData, channel: channel)
+      return try Event(
+        name: name,
+        data: encryptedEventData,
+        channel: channel,
+        messageId: messageId)
     } catch {
       throw PusherError(from: error)
     }

@@ -129,7 +129,8 @@ check `StatusCode` before treating the publish as accepted.
 
 To get per-channel counts in the response, set `TriggerOptions.Info`, for example
 `Info = new List<string> { "subscription_count" }`. `TriggerOptions.Extras` takes a `MessageExtras`
-(`Headers`, `Ephemeral`, `IdempotencyKey`, `Echo`) for Protocol V2 extras.
+(`Headers`, `Ephemeral`, `IdempotencyKey`, `Echo`) for Protocol V2 extras. `TriggerOptions.MessageId`
+sets `message_id` for per-channel publish deduplication.
 
 When a user action both changes your database and is published back to the same user, pass that
 user's socket ID so the originating connection does not receive its own echo:
@@ -166,6 +167,7 @@ ITriggerResult result = await sockudo.TriggerAsync(new[]
         EventName = "order.created",
         Data = new { id = "ord_124" },
         IdempotencyKey = "order.created:ord_124:v1",
+        MessageId = "msg_01HX",
     },
     new Event
     {
@@ -217,6 +219,9 @@ How the .NET SDK applies keys:
 
 - `TriggerOptions.IdempotencyKey` is sent both as the body field and as the `X-Idempotency-Key`
   header for single and multi-channel publishes.
+- `TriggerOptions.MessageId` (or `Event.MessageId` in a batch) is sent as `message_id` for
+  per-channel publish deduplication. The server checks it before `extras.idempotency_key` and
+  `idempotency_key`. See [Idempotency](/docs/server/http-api#idempotency).
 - `Event.IdempotencyKey` sets the per-item key in a batch. The SDK does not send a batch-level
   `X-Idempotency-Key` header.
 - With `AutoIdempotencyKey = true` (the default), a publish without a key gets

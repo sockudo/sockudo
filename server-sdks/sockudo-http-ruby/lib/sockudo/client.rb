@@ -585,7 +585,7 @@ module Sockudo
     # @param data [Object] Event data to be triggered in javascript.
     #   Objects other than strings will be converted to JSON
     # @param params [Hash] Additional parameters to send to api, e.g socket_id.
-    #   May include :extras => { headers: Hash, ephemeral: Boolean, idempotency_key: String, echo: Boolean }
+    #   May include :message_id, :tags, and :extras => { headers: Hash, ephemeral: Boolean, idempotency_key: String, echo: Boolean }
     #
     # @return [Hash] See Sockudo API docs
     #

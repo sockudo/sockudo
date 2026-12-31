@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Added `message_id` to `Event`, `BatchEvent`, and `TriggerParams` for per-channel publish deduplication.
 - Added `terminate_channel_connections` for `POST /channels/{channelName}/terminate_connections`.
   It closes every connection subscribed to the channel (close code `4009`) and returns a typed
   `TerminateChannelConnectionsResponse`.

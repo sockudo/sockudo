@@ -357,7 +357,22 @@ public abstract class SockudoAbstract<T> {
      * @return a {@link Result} object encapsulating the success state and response to the request
      */
     public T trigger(final String channel, final String eventName, final Object data, final String socketId, final String idempotencyKey) {
-        return trigger(Collections.singletonList(channel), eventName, data, socketId, idempotencyKey);
+        return trigger(Collections.singletonList(channel), eventName, data, socketId, idempotencyKey, null);
+    }
+
+    /**
+     * Publish a message to a single channel with an idempotency key and message identity.
+     *
+     * @param channel        the channel name on which to trigger the event
+     * @param eventName      the name given to the event
+     * @param data           an object which will be serialised to create the event body
+     * @param socketId       a socket id which should be excluded from receiving the event, or null
+     * @param idempotencyKey a unique key to ensure idempotent event delivery, or null
+     * @param messageId      a stable message identity for per-channel deduplication, or null
+     * @return a {@link Result} object encapsulating the success state and response to the request
+     */
+    public T trigger(final String channel, final String eventName, final Object data, final String socketId, final String idempotencyKey, final String messageId) {
+        return trigger(Collections.singletonList(channel), eventName, data, socketId, idempotencyKey, messageId);
     }
 
     /**
@@ -375,6 +390,26 @@ public abstract class SockudoAbstract<T> {
      * @return a {@link Result} object encapsulating the success state and response to the request
      */
     public T trigger(final List<String> channels, final String eventName, final Object data, final String socketId, final String idempotencyKey) {
+        return trigger(channels, eventName, data, socketId, idempotencyKey, null);
+    }
+
+    /**
+     * Publish identical messages to multiple channels with an idempotency key and message identity.
+     * <p>
+     * When an idempotency key is provided, it is included in the JSON request body as
+     * {@code idempotency_key} and sent as the {@code X-Idempotency-Key} HTTP header.
+     * When a message identity is provided, it is included in the JSON request body as
+     * {@code message_id} and the server deduplicates publishes per channel on it.
+     *
+     * @param channels       the channel names on which to trigger the event
+     * @param eventName      the name given to the event
+     * @param data           an object which will be serialised to create the event body
+     * @param socketId       a socket id which should be excluded from receiving the event, or null
+     * @param idempotencyKey a unique key to ensure idempotent event delivery, or null
+     * @param messageId      a stable message identity for per-channel deduplication, or null
+     * @return a {@link Result} object encapsulating the success state and response to the request
+     */
+    public T trigger(final List<String> channels, final String eventName, final Object data, final String socketId, final String idempotencyKey, final String messageId) {
         Prerequisites.nonNull("channels", channels);
         Prerequisites.nonNull("eventName", eventName);
         Prerequisites.nonNull("data", data);
@@ -410,7 +445,7 @@ public abstract class SockudoAbstract<T> {
             eventBody = encryptPayload(encryptedChannel, serialise(data));
         }
 
-        final String body = BODY_SERIALISER.toJson(new TriggerData(channels, eventName, eventBody, socketId, effectiveKey));
+        final String body = BODY_SERIALISER.toJson(new TriggerData(channels, eventName, eventBody, socketId, effectiveKey, null, messageId));
 
         if (effectiveKey != null) {
             final Map<String, String> headers = new HashMap<>();
@@ -466,7 +501,8 @@ public abstract class SockudoAbstract<T> {
                             eventData,
                             e.getSocketId(),
                             effectiveKey,
-                            e.getExtras()
+                            e.getExtras(),
+                            e.getMessageId()
                     )
             );
         }

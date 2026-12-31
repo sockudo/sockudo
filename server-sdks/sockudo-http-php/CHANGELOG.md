@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+* [ADDED] Pass `message_id` through batch items for per-channel publish deduplication.
 * [ADDED] Add synchronous and asynchronous `terminateChannelConnections` helpers for `POST /channels/{channelName}/terminate_connections`, which closes every connection subscribed to the channel on every node with close code `4009`.
 * [ADDED] Add `getConnectionCount` for `GET /connections`, returning `{"connections": <int>}`.
 

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- [ADDED] Add `messageId` to `trigger` overloads and batch `Event` for per-channel publish deduplication.
 - [ADDED] Add `terminateChannelConnections`, which closes every connection subscribed to a channel (close code `4009`).
 - [ADDED] Add `getConnectionCount`, which returns the app's current connection count across the cluster.
 

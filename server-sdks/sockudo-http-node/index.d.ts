@@ -246,6 +246,7 @@ declare namespace Sockudo {
     socket_id?: string;
     info?: string;
     idempotency_key?: string | true;
+    message_id?: string;
   }
 
   export interface BatchEvent {
@@ -255,6 +256,7 @@ declare namespace Sockudo {
     socket_id?: string;
     info?: string;
     idempotency_key?: string | true;
+    message_id?: string;
   }
 
   type ReservedParams =

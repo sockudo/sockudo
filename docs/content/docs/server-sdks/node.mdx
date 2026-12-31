@@ -139,6 +139,7 @@ names throw before any request is made.
 | `socket_id` | Exclude this connection from delivery. Must look like `123.456`. |
 | `info` | Comma-separated attributes to return, such as `subscription_count` or `user_count`. |
 | `idempotency_key` | Stable key for this logical publish, or `true` for a random UUID. |
+| `message_id` | Stable message identity for per-channel publish deduplication. The server checks it before `extras.idempotency_key` and `idempotency_key` while `[idempotency]` is enabled. |
 
 Pass `socket_id` when the sender has already applied the change optimistically. The server delivers
 to every subscriber except that connection, so the originating client does not process its own
@@ -202,6 +203,9 @@ Server semantics:
 
 - The key can be sent as the body field `idempotency_key` or the `X-Idempotency-Key` header; the
   body field wins when both are present. `trigger` sends the key in both.
+- Pass `message_id` on `trigger` or a batch item to deduplicate retries per channel on a stable
+  message identity. The server checks it before `extras.idempotency_key` and `idempotency_key` for
+  per-channel deduplication. See [Idempotency](/docs/server/http-api#idempotency).
 - `[idempotency]` defaults: `enabled = true`, `ttl_seconds = 120`, `max_key_length = 128`. Empty
   keys are rejected.
 - A duplicate inside the TTL returns the original cached `200` response without publishing again.

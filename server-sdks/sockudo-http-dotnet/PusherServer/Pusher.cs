@@ -189,6 +189,11 @@ namespace PusherServer
                 bodyData.info = string.Join(",", options.Info);
             }
 
+            if (options is IMessageIdTriggerOptions messageIdOptions && !string.IsNullOrEmpty(messageIdOptions.MessageId))
+            {
+                bodyData.message_id = messageIdOptions.MessageId;
+            }
+
             return bodyData;
         }
 
@@ -205,6 +210,7 @@ namespace PusherServer
                     name = item.EventName,
                     channel = item.Channel,
                     socket_id = item.SocketId,
+                    message_id = item.MessageId,
                     data = SerializeData(item.Channel, item.Data),
                 };
                 ValidationHelper.ValidateBatchEventData(batchEvent.data, batchEvent.channel, batchEvent.name, _options);

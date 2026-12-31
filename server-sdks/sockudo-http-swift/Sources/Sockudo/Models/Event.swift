@@ -82,6 +82,9 @@ public struct Event: EventInfoRecord, Encodable {
   /// An optional idempotency key to prevent duplicate event processing.
   public let idempotencyKey: String?
 
+  /// An optional stable message identity for per-channel publish deduplication.
+  public let messageId: String?
+
   /// Optional V2 extras for the event.
   public let extras: MessageExtras?
 
@@ -97,6 +100,7 @@ public struct Event: EventInfoRecord, Encodable {
     case data
     case socketId = "socket_id"
     case idempotencyKey = "idempotency_key"
+    case messageId = "message_id"
     case extras
     case attributeOptions = "info"
   }
@@ -117,6 +121,7 @@ public struct Event: EventInfoRecord, Encodable {
     channel: Channel,
     socketId: String? = nil,
     idempotencyKey: String? = nil,
+    messageId: String? = nil,
     extras: MessageExtras? = nil,
     attributeOptions: ChannelAttributeFetchOptions = []
   ) throws {
@@ -127,6 +132,7 @@ public struct Event: EventInfoRecord, Encodable {
     self.data = try Self.encodeEventData(data)
     self.socketId = socketId
     self.idempotencyKey = idempotencyKey
+    self.messageId = messageId
     self.extras = extras
     self.attributeOptions = attributeOptions
   }
@@ -146,6 +152,7 @@ public struct Event: EventInfoRecord, Encodable {
     channels: [Channel],
     socketId: String? = nil,
     idempotencyKey: String? = nil,
+    messageId: String? = nil,
     extras: MessageExtras? = nil,
     attributeOptions: ChannelAttributeFetchOptions = []
   ) throws {
@@ -163,6 +170,7 @@ public struct Event: EventInfoRecord, Encodable {
     self.data = try Self.encodeEventData(data)
     self.socketId = socketId
     self.idempotencyKey = idempotencyKey
+    self.messageId = messageId
     self.extras = extras
     self.attributeOptions = attributeOptions
   }
@@ -183,6 +191,7 @@ public struct Event: EventInfoRecord, Encodable {
     try container.encode(channel?.fullName, forKey: .channel)
     try container.encode(socketId, forKey: .socketId)
     try container.encode(idempotencyKey, forKey: .idempotencyKey)
+    try container.encode(messageId, forKey: .messageId)
     try container.encodeIfPresent(extras, forKey: .extras)
     if !attributeOptions.description.isEmpty {
       try container.encode(attributeOptions.description, forKey: .attributeOptions)
@@ -227,6 +236,7 @@ public struct Event: EventInfoRecord, Encodable {
         data: encryptedEventData,
         channel: channel,
         idempotencyKey: idempotencyKey,
+        messageId: messageId,
         extras: extras)
     } catch {
       throw SockudoError(from: error)
@@ -247,6 +257,7 @@ public struct Event: EventInfoRecord, Encodable {
         channel: channel,
         socketId: socketId,
         idempotencyKey: key,
+        messageId: messageId,
         extras: extras,
         attributeOptions: attributeOptions)
     } else if let channels = channels {
@@ -256,6 +267,7 @@ public struct Event: EventInfoRecord, Encodable {
         channels: channels,
         socketId: socketId,
         idempotencyKey: key,
+        messageId: messageId,
         extras: extras,
         attributeOptions: attributeOptions)
     }

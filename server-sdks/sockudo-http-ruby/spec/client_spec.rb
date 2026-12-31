@@ -730,6 +730,16 @@ describe Sockudo do
           end)
         end
 
+        it 'should include message_id in the body when provided' do
+          @client.trigger('mychannel', 'event', { 'some' => 'data' }, {
+                            message_id: 'msg-01HX'
+                          })
+          expect(WebMock).to(have_requested(:post, @api_path).with do |req|
+            parsed = MultiJson.load(req.body)
+            expect(parsed['message_id']).to eq('msg-01HX')
+          end)
+        end
+
         it 'should include idempotency_key in body and header when provided' do
           @client.trigger('mychannel', 'event', { 'some' => 'data' }, {
                             idempotency_key: 'test-key-123'
@@ -830,6 +840,18 @@ describe Sockudo do
             expect(batch[1]['channel']).to eq('mychannel')
             expect(batch[1]['name']).to eq('event')
             expect(batch[1]['data']).to eq('already encoded')
+          end)
+        end
+
+        it 'should include message_id in batch events when provided' do
+          @client.trigger_batch(
+            { channel: 'mychannel', name: 'event', data: 'foo', message_id: 'msg-01' },
+            { channel: 'mychannel', name: 'event2', data: 'bar', message_id: 'msg-02' }
+          )
+          expect(WebMock).to(have_requested(:post, @api_path).with do |req|
+            batch = MultiJson.load(req.body)['batch']
+            expect(batch[0]['message_id']).to eq('msg-01')
+            expect(batch[1]['message_id']).to eq('msg-02')
           end)
         end
 

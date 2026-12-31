@@ -293,6 +293,11 @@ namespace SockudoServer
                 bodyData.idempotency_key = options.IdempotencyKey;
             }
 
+            if (options is IMessageIdTriggerOptions messageIdOptions && !string.IsNullOrEmpty(messageIdOptions.MessageId))
+            {
+                bodyData.message_id = messageIdOptions.MessageId;
+            }
+
             if (options.Extras != null)
             {
                 bodyData.extras = options.Extras;
@@ -316,6 +321,7 @@ namespace SockudoServer
                     socket_id = item.SocketId,
                     data = SerializeData(item.Channel, item.Data),
                     idempotency_key = item.IdempotencyKey,
+                    message_id = item.MessageId,
                     extras = item.Extras,
                 };
                 ValidationHelper.ValidateBatchEventData(batchEvent.data, batchEvent.channel, batchEvent.name, _options);

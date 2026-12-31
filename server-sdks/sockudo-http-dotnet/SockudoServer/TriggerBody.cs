@@ -38,6 +38,11 @@ namespace SockudoServer
         public string idempotency_key { get; set; }
 
         /// <summary>
+        /// An optional stable message identity for per-channel publish deduplication.
+        /// </summary>
+        public string message_id { get; set; }
+
+        /// <summary>
         /// Optional V2 extras for the event.
         /// </summary>
         public MessageExtras extras { get; set; }

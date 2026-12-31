@@ -367,6 +367,32 @@ describe("Sockudo", function () {
         .catch(done);
     });
 
+    it("should include message_id in the event body when provided", function (done) {
+      nock("http://localhost")
+        .filteringPath(function (path) {
+          return path
+            .replace(/auth_timestamp=[0-9]+/, "auth_timestamp=X")
+            .replace(/auth_signature=[0-9a-f]{64}/, "auth_signature=Y")
+            .replace(/body_md5=[0-9a-f]{32}/, "body_md5=Z");
+        })
+        .post(
+          "/apps/1234/events?auth_key=f00d&auth_timestamp=X&auth_version=1.0&body_md5=Z&auth_signature=Y",
+          function (body) {
+            return (
+              body.name === "my_event" &&
+              body.channels[0] === "test_channel" &&
+              body.message_id === "msg_01HX"
+            );
+          },
+        )
+        .reply(200, "{}");
+
+      sockudo
+        .trigger("test_channel", "my_event", { some: "data " }, { message_id: "msg_01HX" })
+        .then(() => done())
+        .catch(done);
+    });
+
     it("should auto-generate a UUID v4 idempotency_key when set to true", function (done) {
       nock("http://localhost")
         .filteringPath(function (path) {
@@ -535,6 +561,45 @@ describe("Sockudo", function () {
             name: "event2",
             data: "test2",
             idempotency_key: "key-2",
+          },
+        ])
+        .then(() => done())
+        .catch(done);
+    });
+
+    it("should include message_id per event in batch", function (done) {
+      nock("http://localhost")
+        .filteringPath(function (path) {
+          return path
+            .replace(/auth_timestamp=[0-9]+/, "auth_timestamp=X")
+            .replace(/auth_signature=[0-9a-f]{64}/, "auth_signature=Y")
+            .replace(/body_md5=[0-9a-f]{32}/, "body_md5=Z");
+        })
+        .post(
+          "/apps/1234/batch_events?auth_key=f00d&auth_timestamp=X&auth_version=1.0&body_md5=Z&auth_signature=Y",
+          function (body) {
+            return (
+              body.batch.length === 2 &&
+              body.batch[0].message_id === "msg-01" &&
+              body.batch[1].message_id === "msg-02"
+            );
+          },
+        )
+        .reply(200, "{}");
+
+      sockudo
+        .triggerBatch([
+          {
+            channel: "integration",
+            name: "event",
+            data: "test",
+            message_id: "msg-01",
+          },
+          {
+            channel: "integration2",
+            name: "event2",
+            data: "test2",
+            message_id: "msg-02",
           },
         ])
         .then(() => done())

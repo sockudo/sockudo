@@ -45,6 +45,7 @@ pub async fn ship(sockudo: Inject<Sockudo>) -> laravel::Result<()> {
         .private("orders.42")
         .tag("region", "eu")
         .idempotency_key("order.shipped:42:v1")
+        .message_id("msg_01HX")
         .send()
         .await?;
 

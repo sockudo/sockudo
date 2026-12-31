@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- Add `message_id` to `TriggerParams` and `BatchEvent`, sent as the top-level `message_id` field for per-channel publish deduplication.
+
 ## 3.1.0 - 2026-12-22
 
 ### Added
