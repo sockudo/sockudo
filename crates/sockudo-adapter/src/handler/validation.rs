@@ -249,9 +249,12 @@ impl ConnectionHandler {
         socket_id: &sockudo_core::websocket::SocketId,
         app_config: &App,
         request: &SubscriptionRequest,
-    ) -> Result<()> {
+    ) -> std::result::Result<(), SubscriptionError> {
         if !app_config.enabled {
-            return Err(Error::ApplicationDisabled);
+            // A disabled app administratively denies subscription access.
+            return Err(SubscriptionError::authorization_denied(
+                Error::ApplicationDisabled,
+            ));
         }
 
         let connection = self
@@ -266,38 +269,42 @@ impl ConnectionHandler {
         let meta_target = utils::meta_channel_target(&request.channel);
         let target_channel = if let Some(target) = meta_target {
             let Some(connection) = connection.as_ref() else {
-                return Err(Error::ConnectionNotFound);
+                return Err(SubscriptionError::subscription_failed(
+                    Error::ConnectionNotFound,
+                ));
             };
 
             if connection.protocol_version != ProtocolVersion::V2 {
-                return Err(Error::Channel(
+                return Err(SubscriptionError::validation_failed(Error::Channel(
                     "Metachannel subscriptions are only supported on protocol V2".into(),
-                ));
-            }
-
-            if utils::is_meta_channel(target) {
-                return Err(Error::Channel(
-                    "Nested metachannel subscriptions are not supported".into(),
-                ));
-            }
-
-            if utils::is_wildcard_subscription_pattern(target) {
-                return Err(Error::Channel(
-                    "Metachannel subscriptions do not support wildcard patterns".into(),
-                ));
-            }
-
-            if target.starts_with('#') {
-                return Err(Error::Channel(format!(
-                    "Metachannel subscriptions are not supported for channel '{target}'"
                 )));
             }
 
-            utils::validate_channel_name(app_config, target).await?;
+            if utils::is_meta_channel(target) {
+                return Err(SubscriptionError::validation_failed(Error::Channel(
+                    "Nested metachannel subscriptions are not supported".into(),
+                )));
+            }
+
+            if utils::is_wildcard_subscription_pattern(target) {
+                return Err(SubscriptionError::validation_failed(Error::Channel(
+                    "Metachannel subscriptions do not support wildcard patterns".into(),
+                )));
+            }
+
+            if target.starts_with('#') {
+                return Err(SubscriptionError::validation_failed(Error::Channel(
+                    format!("Metachannel subscriptions are not supported for channel '{target}'"),
+                )));
+            }
+
+            utils::validate_channel_name(app_config, target)
+                .await
+                .map_err(SubscriptionError::validation_failed)?;
             let max_channel_length = utils::max_channel_name_length(app_config, target);
             if request.channel.len() > max_channel_length {
-                return Err(Error::Channel(format!(
-                    "Channel name too long. Max length is {max_channel_length}"
+                return Err(SubscriptionError::validation_failed(Error::Channel(
+                    format!("Channel name too long. Max length is {max_channel_length}"),
                 )));
             }
 
@@ -306,18 +313,23 @@ impl ConnectionHandler {
             let is_wildcard = utils::is_wildcard_subscription_pattern(&request.channel);
             if is_wildcard {
                 let Some(connection) = connection.as_ref() else {
-                    return Err(Error::ConnectionNotFound);
+                    return Err(SubscriptionError::subscription_failed(
+                        Error::ConnectionNotFound,
+                    ));
                 };
 
                 if connection.protocol_version != ProtocolVersion::V2 {
-                    return Err(Error::Channel(
+                    return Err(SubscriptionError::validation_failed(Error::Channel(
                         "Wildcard subscriptions are only supported on protocol V2".into(),
-                    ));
+                    )));
                 }
 
-                utils::validate_wildcard_subscription_pattern(&request.channel)?;
+                utils::validate_wildcard_subscription_pattern(&request.channel)
+                    .map_err(SubscriptionError::validation_failed)?;
             } else {
-                utils::validate_channel_name(app_config, &request.channel).await?;
+                utils::validate_channel_name(app_config, &request.channel)
+                    .await
+                    .map_err(SubscriptionError::validation_failed)?;
             }
 
             request.channel.as_str()
@@ -329,19 +341,24 @@ impl ConnectionHandler {
                 target_channel,
                 is_v2,
                 &self.server_options().history,
-            )?;
+            )
+            .map_err(SubscriptionError::validation_failed)?;
         }
         if request.annotation_subscribe {
             if !self.server_options().annotations.enabled {
-                return Err(Error::Channel(format!(
-                    "Annotations are disabled globally for channel '{}'",
-                    request.channel
+                return Err(SubscriptionError::validation_failed(Error::Channel(
+                    format!(
+                        "Annotations are disabled globally for channel '{}'",
+                        request.channel
+                    ),
                 )));
             }
             if !app_config.annotations_enabled_for_channel(target_channel) {
-                return Err(Error::Channel(format!(
-                    "Annotations are disabled by channel policy for channel '{}'",
-                    request.channel
+                return Err(SubscriptionError::validation_failed(Error::Channel(
+                    format!(
+                        "Annotations are disabled by channel policy for channel '{}'",
+                        request.channel
+                    ),
                 )));
             }
         }
@@ -350,9 +367,9 @@ impl ConnectionHandler {
         let requires_auth = utils::channel_requires_authentication(&request.channel);
 
         if requires_auth && request.auth.is_none() {
-            return Err(Error::Auth(
+            return Err(SubscriptionError::authentication_required(Error::Auth(
                 "Authentication signature required for this channel".into(),
-            ));
+            )));
         }
 
         if is_v2 {
@@ -361,14 +378,17 @@ impl ConnectionHandler {
             // For `[meta]<target>` channels, `validate_v2_capability` enforces
             // `channel_metadata` (and `presence` for `presence-*` targets) alongside `subscribe`.
             self.validate_v2_capability(socket_id, app_config, &request.channel, "subscribe")
-                .await?;
+                .await
+                .map_err(SubscriptionError::authorization_denied)?;
             if meta_target.is_none() && target_channel.starts_with("presence-") {
                 self.validate_v2_capability(socket_id, app_config, &request.channel, "presence")
-                    .await?;
+                    .await
+                    .map_err(SubscriptionError::authorization_denied)?;
             }
             if request.rewind.is_some() {
                 self.validate_v2_capability(socket_id, app_config, &request.channel, "history")
-                    .await?;
+                    .await
+                    .map_err(SubscriptionError::authorization_denied)?;
             }
             if request.annotation_subscribe {
                 self.validate_v2_capability(
@@ -377,7 +397,8 @@ impl ConnectionHandler {
                     &request.channel,
                     "annotation_subscribe",
                 )
-                .await?;
+                .await
+                .map_err(SubscriptionError::authorization_denied)?;
             }
         }
 
@@ -391,14 +412,18 @@ impl ConnectionHandler {
         &self,
         app_config: &App,
         request: &SubscriptionRequest,
-    ) -> Result<()> {
+    ) -> std::result::Result<(), SubscriptionError> {
         let channel_data = request.channel_data.as_ref().ok_or_else(|| {
-            Error::InvalidMessageFormat("Missing channel_data for presence channel".into())
+            SubscriptionError::validation_failed(Error::InvalidMessageFormat(
+                "Missing channel_data for presence channel".into(),
+            ))
         })?;
 
         // Parse and validate user info size
         let user_info_payload: Value = sonic_rs::from_str(channel_data).map_err(|_| {
-            Error::InvalidMessageFormat("Invalid channel_data JSON for presence".into())
+            SubscriptionError::validation_failed(Error::InvalidMessageFormat(
+                "Invalid channel_data JSON for presence".into(),
+            ))
         })?;
 
         let user_info = user_info_payload
@@ -410,8 +435,10 @@ impl ConnectionHandler {
         if let Some(max_size) = app_config.max_presence_member_size_limit_kb()
             && user_info_size_kb > max_size as usize
         {
-            return Err(Error::Channel(format!(
-                "Presence member data size ({user_info_size_kb}KB) exceeds limit ({max_size}KB)"
+            return Err(SubscriptionError::validation_failed(Error::Channel(
+                format!(
+                    "Presence member data size ({user_info_size_kb}KB) exceeds limit ({max_size}KB)"
+                ),
             )));
         }
 
@@ -419,9 +446,10 @@ impl ConnectionHandler {
         if let Some(max_members) = app_config.max_presence_members_limit() {
             let current_count = self
                 .get_channel_member_count(app_config, &request.channel)
-                .await?;
+                .await
+                .map_err(SubscriptionError::subscription_failed)?;
             if current_count >= max_members as usize {
-                return Err(Error::OverCapacity);
+                return Err(SubscriptionError::validation_failed(Error::OverCapacity));
             }
         }
 
@@ -545,7 +573,7 @@ impl ConnectionHandler {
         socket_id: &sockudo_core::websocket::SocketId,
         app_config: &App,
         channel: &str,
-    ) -> Result<()> {
+    ) -> std::result::Result<(), SubscriptionError> {
         let Some(target_user_id) = utils::server_to_user_channel_id(channel) else {
             return Ok(());
         };
@@ -555,21 +583,23 @@ impl ConnectionHandler {
             .get_connection(socket_id, &app_config.id)
             .await
         else {
-            return Err(Error::Auth(
+            return Err(SubscriptionError::authentication_required(Error::Auth(
                 "Server-to-user channel requires an authenticated connection".into(),
-            ));
+            )));
         };
 
         let Some(authenticated_user_id) = connection.get_authenticated_user_id().await else {
-            return Err(Error::Auth(
+            return Err(SubscriptionError::authentication_required(Error::Auth(
                 "Server-to-user channel requires an authenticated user".into(),
-            ));
+            )));
         };
 
         if authenticated_user_id != target_user_id {
-            return Err(Error::Auth(format!(
-                "User '{}' is not allowed to access server-to-user channel '{}'",
-                authenticated_user_id, channel
+            return Err(SubscriptionError::authorization_denied(Error::Auth(
+                format!(
+                    "User '{}' is not allowed to access server-to-user channel '{}'",
+                    authenticated_user_id, channel
+                ),
             )));
         }
 
@@ -581,10 +611,9 @@ impl ConnectionHandler {
         socket_id: &sockudo_core::websocket::SocketId,
         app_config: &App,
         channel: &str,
-    ) -> Result<()> {
+    ) -> std::result::Result<(), SubscriptionError> {
         self.validate_server_to_user_channel_access(socket_id, app_config, channel)
             .await?;
-
         let Some(connection) = self
             .connection_manager
             .get_connection(socket_id, &app_config.id)
@@ -604,35 +633,44 @@ impl ConnectionHandler {
             return Ok(());
         }
 
-        let Some(allowed_users) = utils::channel_user_limit_ids(channel)? else {
+        let Some(allowed_users) =
+            utils::channel_user_limit_ids(channel).map_err(SubscriptionError::validation_failed)?
+        else {
             return Ok(());
         };
 
-        let namespace =
-            utils::resolve_channel_namespace(app_config, channel)?.ok_or_else(|| {
-                Error::Channel("User-limited channels require a defined namespace".into())
+        let namespace = utils::resolve_channel_namespace(app_config, channel)
+            .map_err(SubscriptionError::validation_failed)?
+            .ok_or_else(|| {
+                SubscriptionError::validation_failed(Error::Channel(
+                    "User-limited channels require a defined namespace".into(),
+                ))
             })?;
 
         if !namespace.allow_user_limited_channels.unwrap_or(false) {
-            return Err(Error::Channel(format!(
-                "Namespace '{}' does not allow user-limited channels",
-                namespace.name
+            return Err(SubscriptionError::authorization_denied(Error::Channel(
+                format!(
+                    "Namespace '{}' does not allow user-limited channels",
+                    namespace.name
+                ),
             )));
         }
 
         let Some(user_id) = connection.get_user_id().await else {
-            return Err(Error::Auth(
+            return Err(SubscriptionError::authentication_required(Error::Auth(
                 "User-limited channels require an authenticated V2 user".into(),
-            ));
+            )));
         };
 
         if allowed_users.iter().any(|allowed| *allowed == user_id) {
             return Ok(());
         }
 
-        Err(Error::Auth(format!(
-            "User '{}' is not allowed to access channel '{}'",
-            user_id, channel
+        Err(SubscriptionError::authorization_denied(Error::Auth(
+            format!(
+                "User '{}' is not allowed to access channel '{}'",
+                user_id, channel
+            ),
         )))
     }
 
@@ -640,12 +678,15 @@ impl ConnectionHandler {
         &self,
         app_config: &App,
         channel: &str,
-    ) -> Result<()> {
-        let Some(namespace) = utils::resolve_channel_namespace(app_config, channel)? else {
+    ) -> std::result::Result<(), SubscriptionError> {
+        let Some(namespace) = utils::resolve_channel_namespace(app_config, channel)
+            .map_err(SubscriptionError::validation_failed)?
+        else {
             return Ok(());
         };
 
         validate_namespace_permission(namespace, channel, "subscribe")
+            .map_err(SubscriptionError::authorization_denied)
     }
 
     pub(super) async fn validate_v2_namespace_publish_permissions(

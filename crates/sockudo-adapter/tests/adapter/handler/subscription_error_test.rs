@@ -3,14 +3,16 @@
 //! Every test drives a real WebSocket through [`ConnectionHandler::handle_socket`] so frames pass
 //! through `run_message_loop`, `handle_message`, `send_error`, and V1/V2 wire adaptation.
 
-use crate::mocks::connection_handler_mock::MockCacheManager;
+use crate::mocks::connection_handler_mock::{MockCacheManager, MockMetricsInterface};
 use futures_util::{SinkExt, StreamExt};
 use sockudo_adapter::ConnectionManager;
 use sockudo_adapter::handler::ConnectionHandler;
 use sockudo_adapter::local_adapter::LocalAdapter;
 use sockudo_app::memory_app_manager::MemoryAppManager;
-use sockudo_core::app::{App, AppManager, AppPolicy};
+use sockudo_core::app::{App, AppManager, AppPolicy, ChannelNamespace};
+use sockudo_core::metrics::MetricsInterface;
 use sockudo_core::options::ServerOptions;
+use sockudo_core::token::Token;
 use sockudo_protocol::{AppendMode, ProtocolVersion, WireFormat};
 use sockudo_ws::axum_integration::WebSocket;
 use sockudo_ws::client::WebSocketClient;
@@ -38,27 +40,67 @@ fn test_app(id: &str, policy: AppPolicy) -> App {
 }
 
 async fn build_harness(policy: AppPolicy) -> Harness {
+    build_harness_with_metrics(policy, None).await
+}
+
+async fn build_harness_with_metrics(
+    policy: AppPolicy,
+    metrics: Option<Arc<dyn MetricsInterface + Send + Sync>>,
+) -> Harness {
     let app = test_app("app", policy);
     let app_manager = Arc::new(MemoryAppManager::new());
     app_manager.create_app(app.clone()).await.unwrap();
 
     let adapter = Arc::new(LocalAdapter::new());
     adapter.init().await;
-    let handler = ConnectionHandler::builder(
+    let mut builder = ConnectionHandler::builder(
         app_manager as Arc<dyn AppManager + Send + Sync>,
         adapter.clone() as Arc<dyn ConnectionManager + Send + Sync>,
         Arc::new(MockCacheManager::new()),
         ServerOptions::default(),
     )
-    .local_adapter(adapter)
-    .build();
+    .local_adapter(adapter);
+    if let Some(metrics) = metrics {
+        builder = builder.metrics(metrics);
+    }
 
-    Harness { handler, app }
+    Harness {
+        handler: builder.build(),
+        app,
+    }
 }
 
 struct Client {
     ws: TestClient,
     prefix: &'static str,
+    socket_id: String,
+}
+
+fn sign_channel_auth(
+    app: &App,
+    socket_id: &str,
+    channel: &str,
+    channel_data: Option<&str>,
+) -> String {
+    let token = Token::new(app.key.clone(), app.secret.clone());
+    let payload = match channel_data {
+        Some(data) if channel.starts_with("presence-") && !data.is_empty() => {
+            format!("{socket_id}:{channel}:{data}")
+        }
+        _ => format!("{socket_id}:{channel}"),
+    };
+    format!("{}:{}", app.key, token.sign(&payload))
+}
+
+fn parse_data_json(frame: &Value) -> Value {
+    let Some(data) = frame.get("data") else {
+        return Value::new_null();
+    };
+    if let Some(raw) = data.as_str() {
+        sonic_rs::from_str(raw).unwrap_or_else(|_| data.clone())
+    } else {
+        data.clone()
+    }
 }
 
 fn prefix_for(version: ProtocolVersion) -> &'static str {
@@ -115,6 +157,7 @@ async fn connect(handler: &ConnectionHandler, app: &App, version: ProtocolVersio
     let mut client = Client {
         ws,
         prefix: prefix_for(version),
+        socket_id: String::new(),
     };
     let established = client.recv().await.expect("connection_established");
     assert_eq!(
@@ -122,6 +165,10 @@ async fn connect(handler: &ConnectionHandler, app: &App, version: ProtocolVersio
         Some(format!("{}:connection_established", client.prefix).as_str()),
         "expected connection_established, got {established:?}"
     );
+    client.socket_id = parse_data_json(&established)["socket_id"]
+        .as_str()
+        .expect("socket_id in connection_established")
+        .to_string();
     client
 }
 
@@ -170,6 +217,18 @@ impl Client {
             frame["event"].as_str(),
             Some(format!("{}:pong", self.prefix).as_str()),
             "expected pong, got {frame:?}"
+        );
+    }
+    async fn expect_subscribe_error(&mut self, data: Value, expected_code: u64, context: &str) {
+        self.send_prefixed("subscribe", data).await;
+        let frame = self
+            .recv()
+            .await
+            .unwrap_or_else(|| panic!("{context}: expected error frame"));
+        assert_eq!(
+            error_code(&frame),
+            Some(expected_code),
+            "{context}: unexpected error frame {frame:?}"
         );
     }
 }
@@ -231,7 +290,12 @@ async fn rejected_private_and_presence_subscribe_includes_channel_and_keeps_conn
 
 #[tokio::test]
 async fn subscribe_parse_error_after_channel_extraction_includes_channel() {
-    let harness = build_harness(AppPolicy::default()).await;
+    let metrics = Arc::new(MockMetricsInterface::new());
+    let harness = build_harness_with_metrics(
+        AppPolicy::default(),
+        Some(metrics.clone() as Arc<dyn MetricsInterface + Send + Sync>),
+    )
+    .await;
 
     for version in [ProtocolVersion::V1, ProtocolVersion::V2] {
         let expected_event = format!("{}:error", prefix_for(version));
@@ -268,8 +332,52 @@ async fn subscribe_parse_error_after_channel_extraction_includes_channel() {
             );
         }
 
+        client
+            .expect_subscribe_error(json!({}), 4000, "missing channel field")
+            .await;
+
         client.assert_alive().await;
     }
+
+    assert!(
+        metrics.connection_errors().is_empty(),
+        "subscribe parse errors must not increment connection_errors_total"
+    );
+    assert_eq!(
+        metrics.channel_subscription_errors(),
+        vec![
+            (
+                "app".to_string(),
+                "private".to_string(),
+                "validation_failed".to_string(),
+            ),
+            (
+                "app".to_string(),
+                "private".to_string(),
+                "validation_failed".to_string(),
+            ),
+            (
+                "app".to_string(),
+                "unknown".to_string(),
+                "validation_failed".to_string(),
+            ),
+            (
+                "app".to_string(),
+                "private".to_string(),
+                "validation_failed".to_string(),
+            ),
+            (
+                "app".to_string(),
+                "private".to_string(),
+                "validation_failed".to_string(),
+            ),
+            (
+                "app".to_string(),
+                "unknown".to_string(),
+                "validation_failed".to_string(),
+            ),
+        ]
+    );
 }
 
 #[tokio::test]
@@ -369,4 +477,115 @@ async fn fatal_connection_4009_omits_channel_and_closes_socket() {
             "{version:?}: expected WebSocket close code 4009"
         );
     }
+}
+
+#[tokio::test]
+async fn rejected_subscriptions_record_channel_subscription_error_metric() {
+    let metrics = Arc::new(MockMetricsInterface::new());
+    let mut policy = AppPolicy::default();
+    policy.channels.channel_namespaces = Some(vec![ChannelNamespace {
+        name: "restricted".to_string(),
+        allow_subscribe_for_client: Some(false),
+        ..ChannelNamespace::default()
+    }]);
+    let harness = build_harness_with_metrics(
+        policy,
+        Some(metrics.clone() as Arc<dyn MetricsInterface + Send + Sync>),
+    )
+    .await;
+
+    let mut v1_client = connect(&harness.handler, &harness.app, ProtocolVersion::V1).await;
+    let bad_presence_auth = sign_channel_auth(
+        &harness.app,
+        &v1_client.socket_id,
+        "presence-room",
+        Some("not-json"),
+    );
+    let missing_user_id_auth = sign_channel_auth(
+        &harness.app,
+        &v1_client.socket_id,
+        "presence-room",
+        Some("{}"),
+    );
+
+    let v1_cases = [
+        (
+            "missing auth",
+            json!({ "channel": "private-room" }),
+            4009_u64,
+        ),
+        (
+            "invalid signature",
+            json!({ "channel": "private-room", "auth": "app-key:deadbeef" }),
+            4009_u64,
+        ),
+        (
+            "presence validation",
+            json!({
+                "channel": "presence-room",
+                "auth": bad_presence_auth,
+                "channel_data": "not-json"
+            }),
+            4000_u64,
+        ),
+        (
+            "execute_subscription failure",
+            json!({
+                "channel": "presence-room",
+                "auth": missing_user_id_auth,
+                "channel_data": "{}"
+            }),
+            4300_u64,
+        ),
+    ];
+
+    for (context, payload, expected_code) in v1_cases {
+        v1_client
+            .expect_subscribe_error(payload, expected_code, context)
+            .await;
+    }
+
+    let mut v2_client = connect(&harness.handler, &harness.app, ProtocolVersion::V2).await;
+    v2_client
+        .expect_subscribe_error(
+            json!({ "channel": "restricted:room" }),
+            4009,
+            "v2 namespace denial",
+        )
+        .await;
+
+    assert!(
+        metrics.connection_errors().is_empty(),
+        "subscription rejections must not increment connection_errors_total"
+    );
+    assert_eq!(
+        metrics.channel_subscription_errors(),
+        vec![
+            (
+                "app".to_string(),
+                "private".to_string(),
+                "authentication_required".to_string(),
+            ),
+            (
+                "app".to_string(),
+                "private".to_string(),
+                "authentication_failed".to_string(),
+            ),
+            (
+                "app".to_string(),
+                "presence".to_string(),
+                "validation_failed".to_string(),
+            ),
+            (
+                "app".to_string(),
+                "presence".to_string(),
+                "subscription_failed".to_string(),
+            ),
+            (
+                "app".to_string(),
+                "public".to_string(),
+                "authorization_denied".to_string(),
+            ),
+        ]
+    );
 }

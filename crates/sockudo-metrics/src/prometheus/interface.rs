@@ -159,6 +159,18 @@ impl MetricsInterface for PrometheusMetricsDriver {
         debug!(app_id, channel_type, "metrics: channel unsubscription");
     }
 
+    fn mark_channel_subscription_error(&self, app_id: &str, channel_type: &str, error_type: &str) {
+        let port = self.port.to_string();
+        self.channel_subscription_errors_total
+            .with_label_values(&[app_id, &port, channel_type, error_type])
+            .inc();
+
+        debug!(
+            app_id,
+            channel_type, error_type, "metrics: channel subscription error"
+        );
+    }
+
     fn mark_channel_activated(&self, app_id: &str, channel_type: &str) {
         let port = self.port.to_string();
         self.active_channels
@@ -990,5 +1002,19 @@ mod tests {
                 "missing broadcast latency sample `{latency_count}` in:\n{output}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn channel_subscription_error_exports_expected_labels() {
+        let metrics = PrometheusMetricsDriver::new(0, Some("sub_err_test_")).await;
+
+        metrics.mark_channel_subscription_error("test-app", "private", "authentication_failed");
+        let output = metrics.get_metrics_as_plaintext().await;
+
+        let expected = "sub_err_test_channel_subscription_errors_total{app_id=\"test-app\",port=\"0\",channel_type=\"private\",error_type=\"authentication_failed\"} 1";
+        assert!(
+            output.lines().any(|line| line == expected),
+            "missing sample `{expected}` in:\n{output}"
+        );
     }
 }

@@ -11,8 +11,8 @@ use sockudo_core::metrics::MetricsInterface;
 use sockudo_core::options::ServerOptions;
 use sockudo_core::websocket::SocketId;
 use sonic_rs::Value;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 pub struct MockAdapter;
@@ -152,6 +152,8 @@ pub struct MockMetricsInterface {
     channel_unsubscriptions: Arc<AtomicUsize>,
     channel_activations: Arc<AtomicUsize>,
     channel_deactivations: Arc<AtomicUsize>,
+    connection_errors: Arc<Mutex<Vec<(String, String)>>>,
+    channel_subscription_errors: Arc<Mutex<Vec<(String, String, String)>>>,
 }
 impl Default for MockMetricsInterface {
     fn default() -> Self {
@@ -170,6 +172,8 @@ impl MockMetricsInterface {
             channel_unsubscriptions: Arc::new(AtomicUsize::new(0)),
             channel_activations: Arc::new(AtomicUsize::new(0)),
             channel_deactivations: Arc::new(AtomicUsize::new(0)),
+            connection_errors: Arc::new(Mutex::new(Vec::new())),
+            channel_subscription_errors: Arc::new(Mutex::new(Vec::new())),
         }
     }
 
@@ -205,6 +209,20 @@ impl MockMetricsInterface {
     pub fn channel_deactivations(&self) -> usize {
         self.channel_deactivations.load(Ordering::Relaxed)
     }
+
+    pub fn connection_errors(&self) -> Vec<(String, String)> {
+        self.connection_errors
+            .lock()
+            .expect("mock metrics lock poisoned")
+            .clone()
+    }
+
+    pub fn channel_subscription_errors(&self) -> Vec<(String, String, String)> {
+        self.channel_subscription_errors
+            .lock()
+            .expect("mock metrics lock poisoned")
+            .clone()
+    }
 }
 
 #[async_trait]
@@ -214,7 +232,12 @@ impl MetricsInterface for MockMetricsInterface {
     }
     fn mark_new_connection(&self, _app_id: &str, _socket_id: &SocketId) {}
     fn mark_disconnection(&self, _app_id: &str, _socket_id: &SocketId) {}
-    fn mark_connection_error(&self, _app_id: &str, _error_type: &str) {}
+    fn mark_connection_error(&self, app_id: &str, error_type: &str) {
+        self.connection_errors
+            .lock()
+            .expect("mock metrics lock poisoned")
+            .push((app_id.to_string(), error_type.to_string()));
+    }
     fn mark_ws_quota_lookup_fallback(&self) {
         self.ws_quota_lookup_fallbacks
             .fetch_add(1, Ordering::Relaxed);
@@ -244,6 +267,16 @@ impl MetricsInterface for MockMetricsInterface {
     }
     fn mark_channel_deactivated(&self, _app_id: &str, _channel_type: &str) {
         self.channel_deactivations.fetch_add(1, Ordering::Relaxed);
+    }
+    fn mark_channel_subscription_error(&self, app_id: &str, channel_type: &str, error_type: &str) {
+        self.channel_subscription_errors
+            .lock()
+            .expect("mock metrics lock poisoned")
+            .push((
+                app_id.to_string(),
+                channel_type.to_string(),
+                error_type.to_string(),
+            ));
     }
 
     fn mark_api_message(

@@ -140,6 +140,7 @@ pub struct PrometheusMetricsDriver {
     pub(super) rate_limit_triggered_total: CounterVec,
     pub(super) channel_subscriptions_total: CounterVec,
     pub(super) channel_unsubscriptions_total: CounterVec,
+    pub(super) channel_subscription_errors_total: CounterVec,
     pub(super) active_channels: GaugeVec,
     pub(super) broadcast_latency_ms: HistogramVec,
     // Delta compression metrics
@@ -620,6 +621,15 @@ impl PrometheusMetricsDriver {
                 "Total number of channel unsubscriptions"
             ),
             &["app_id", "port", "channel_type"]
+        )
+        .unwrap();
+
+        let channel_subscription_errors_total = register_counter_vec!(
+            Opts::new(
+                format!("{prefix}channel_subscription_errors_total"),
+                "Total number of rejected channel subscription attempts"
+            ),
+            &["app_id", "port", "channel_type", "error_type"]
         )
         .unwrap();
 
@@ -1343,6 +1353,7 @@ impl PrometheusMetricsDriver {
             rate_limit_triggered_total,
             channel_subscriptions_total,
             channel_unsubscriptions_total,
+            channel_subscription_errors_total,
             active_channels,
             broadcast_latency_ms,
             horizontal_delta_compression_enabled,

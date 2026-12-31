@@ -78,7 +78,7 @@ The TCP exporter has bounded buffering by default. When buffers fill, event samp
 | `sockudo_connected` | gauge | | Sockets currently connected to this node. Compare across `instance` to spot imbalance. |
 | `sockudo_new_connections_total` | counter | | Connection attempts. A spike after a deploy is normal reconnect churn. |
 | `sockudo_new_disconnections_total` | counter | | Disconnects. Rising faster than connections means clients are leaving. |
-| `sockudo_connection_errors_total` | counter | `error_type` | Failed connections, for example `origin_not_allowed`. |
+| `sockudo_connection_errors_total` | counter | `error_type` | Failed connections and message parsing errors, for example `origin_not_allowed` or `invalid_message_format`. Subscription rejections are counted separately in `sockudo_channel_subscription_errors_total`. |
 | `sockudo_memory_pressure_rejections_total` | counter | `port` only | New sockets refused by memory-pressure admission. |
 | `sockudo_ws_admission_rejections_total` | counter | `reason` only | Native V1/V2 admission rejections, such as `node_capacity`, `app_quota`, `app_not_found`, and `draining`. `memory_pressure` also includes Ably compatibility sockets. |
 | `sockudo_ws_session_ends_total` | counter | `reason` only | One outcome per completed native V1/V2 socket message loop, recorded before disconnect cleanup. Excludes Ably compatibility sockets. |
@@ -104,6 +104,7 @@ per-outcome counts) or push the metrics through OpenTelemetry; `0` from a scrape
 | Metric | Type | Labels | What it tells you |
 | --- | --- | --- | --- |
 | `sockudo_channel_subscriptions_total`, `sockudo_channel_unsubscriptions_total` | counter | `channel_type` | Subscription churn by channel type. |
+| `sockudo_channel_subscription_errors_total` | counter | `channel_type`, `error_type` | Rejected channel subscription attempts by channel type and error type: `authentication_required` (missing auth or V2 user), `authentication_failed` (invalid signature), `authorization_denied` (disabled app or V2 namespace, capability, or user-limit denial), `validation_failed` (invalid channel, rewind, annotation, or presence payload/limits), and `subscription_failed` (post-validation execution failure). |
 | `sockudo_active_channels` | gauge | `channel_type` | Channels with at least one local subscriber. |
 | `sockudo_broadcast_latency_ms` | histogram | `channel_type`, `recipient_count_bucket` | End-to-end broadcast latency. Your main fanout SLI. |
 | `sockudo_horizontal_adapter_resolve_time` | histogram | | Time for peers to answer cross-node requests such as counts and presence. |

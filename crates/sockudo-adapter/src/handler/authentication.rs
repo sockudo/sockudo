@@ -12,7 +12,9 @@ impl ConnectionHandler {
     ///
     /// Returns `Ok(true)` when the channel is public, when `#server-to-user-<user_id>` matches
     /// the connection's authenticated user ID, or when the per-channel HMAC signature matches;
-    /// returns `Err(Error::Auth(_))` when authentication is required but missing or invalid.
+    /// returns `Err(SubscriptionError)` wrapping `Error::Auth(_)` when authentication is required
+    /// but missing (`error_type() == "authentication_required"`) or the signature is invalid
+    /// (`error_type() == "authentication_failed"`).
     ///
     /// For `[meta]<target>` subscriptions whose target is `private-*` or `presence-*`, the HMAC
     /// binds to the exact `[meta]<target>` channel name (not `<target>`) so signatures cannot be
@@ -24,13 +26,12 @@ impl ConnectionHandler {
         app_config: &App,
         socket_id: &SocketId,
         request: &SubscriptionRequest,
-    ) -> Result<bool> {
+    ) -> std::result::Result<bool, SubscriptionError> {
         if sockudo_core::utils::is_server_to_user_channel(&request.channel) {
             self.validate_server_to_user_channel_access(socket_id, app_config, &request.channel)
                 .await?;
             return Ok(true);
         }
-
         // Public channels (including [meta] of public channels) don't need authentication
         if !sockudo_core::utils::channel_requires_authentication(&request.channel) {
             return Ok(true);
@@ -38,7 +39,9 @@ impl ConnectionHandler {
 
         // Private/presence channels require authentication
         let signature = request.auth.as_ref().ok_or_else(|| {
-            Error::Auth("Authentication signature required for this channel".into())
+            SubscriptionError::authentication_required(Error::Auth(
+                "Authentication signature required for this channel".into(),
+            ))
         })?;
 
         // Create a temporary PusherMessage for signature validation
@@ -67,9 +70,9 @@ impl ConnectionHandler {
         };
 
         if !ChannelManager::signature_is_valid(app_config, socket_id, signature, temp_message) {
-            return Err(Error::Auth(
+            return Err(SubscriptionError::authentication_failed(Error::Auth(
                 "Invalid authentication signature for this channel".into(),
-            ));
+            )));
         }
 
         Ok(true)

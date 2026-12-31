@@ -7,9 +7,111 @@ use sockudo_filter::{FilterNode, MessagePredicate, SubscriptionView};
 use sockudo_protocol::messages::{ANNOTATION_SUBSCRIBE_MODE, MessageData, PusherMessage};
 use sonic_rs::Value;
 use sonic_rs::prelude::*;
+use std::fmt;
 use std::option::Option;
 #[cfg(feature = "tag-filtering")]
 use std::sync::Arc;
+
+/// Internal bounded classification for rejected channel subscription attempts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) enum SubscriptionErrorKind {
+    AuthenticationRequired,
+    AuthenticationFailed,
+    AuthorizationDenied,
+    ValidationFailed,
+    SubscriptionFailed,
+}
+
+impl SubscriptionErrorKind {
+    /// Returns the bounded Prometheus `error_type` label value for this rejection kind.
+    #[must_use]
+    pub(super) const fn as_str(self) -> &'static str {
+        match self {
+            Self::AuthenticationRequired => "authentication_required",
+            Self::AuthenticationFailed => "authentication_failed",
+            Self::AuthorizationDenied => "authorization_denied",
+            Self::ValidationFailed => "validation_failed",
+            Self::SubscriptionFailed => "subscription_failed",
+        }
+    }
+}
+
+impl fmt::Display for SubscriptionErrorKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// Subscription failure pairing a bounded metric `error_type` label with the underlying error.
+#[derive(Debug)]
+#[must_use]
+pub struct SubscriptionError {
+    kind: SubscriptionErrorKind,
+    error: sockudo_core::error::Error,
+}
+
+impl SubscriptionError {
+    fn new(kind: SubscriptionErrorKind, error: sockudo_core::error::Error) -> Self {
+        Self { kind, error }
+    }
+
+    pub(super) fn validation_failed(error: sockudo_core::error::Error) -> Self {
+        Self::new(SubscriptionErrorKind::ValidationFailed, error)
+    }
+
+    pub(super) fn authentication_required(error: sockudo_core::error::Error) -> Self {
+        Self::new(SubscriptionErrorKind::AuthenticationRequired, error)
+    }
+
+    pub(super) fn authentication_failed(error: sockudo_core::error::Error) -> Self {
+        Self::new(SubscriptionErrorKind::AuthenticationFailed, error)
+    }
+
+    pub(super) fn authorization_denied(error: sockudo_core::error::Error) -> Self {
+        Self::new(SubscriptionErrorKind::AuthorizationDenied, error)
+    }
+
+    pub(super) fn subscription_failed(error: sockudo_core::error::Error) -> Self {
+        Self::new(SubscriptionErrorKind::SubscriptionFailed, error)
+    }
+
+    /// Returns the internal classification for this subscription rejection.
+    #[cfg(test)]
+    #[must_use]
+    pub(super) const fn kind(&self) -> SubscriptionErrorKind {
+        self.kind
+    }
+
+    /// Returns the bounded Prometheus `error_type` label for this subscription rejection.
+    #[must_use]
+    pub const fn error_type(&self) -> &'static str {
+        self.kind.as_str()
+    }
+
+    /// Consumes this rejection and returns the underlying protocol error.
+    #[must_use]
+    pub fn into_error(self) -> sockudo_core::error::Error {
+        self.error
+    }
+}
+
+impl fmt::Display for SubscriptionError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.error.fmt(f)
+    }
+}
+
+impl std::error::Error for SubscriptionError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.error)
+    }
+}
+
+impl From<SubscriptionError> for sockudo_core::error::Error {
+    fn from(rejection: SubscriptionError) -> Self {
+        rejection.into_error()
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SubscriptionRewind {

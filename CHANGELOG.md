@@ -69,6 +69,10 @@ Security); and LiveObjects requires shared object storage across nodes (see Adde
 
 ### Changed
 
+- Rejected channel subscription attempts no longer increment `sockudo_connection_errors_total`;
+  they are now counted by `sockudo_channel_subscription_errors_total` labeled by `channel_type`
+  and `error_type` (`authentication_required`, `authentication_failed`, `authorization_denied`,
+  `validation_failed`, `subscription_failed`).
 - JSON float output is stable for extreme values: `-0.0` is preserved instead of being rewritten
   to `0.0`, values at 2^53 (`9007199254740993.0`) round ties-to-even the same way in every JSON
   parser, and subnormal or extreme literals parse the same on ingest and egress. Ordinary values
