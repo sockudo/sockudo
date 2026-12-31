@@ -149,10 +149,7 @@ impl ConnectionHandler {
         {
             return deny(403, "Object operation not permitted");
         }
-        if let Err(error) = self
-            .validate_v2_channel_access(socket_id, app, channel)
-            .await
-        {
+        if let Err(error) = self.validate_channel_access(socket_id, app, channel).await {
             warn!(%socket_id, channel, %error, "live object channel access denied");
             return deny(403, "Channel access denied");
         }

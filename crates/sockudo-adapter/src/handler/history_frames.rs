@@ -56,7 +56,7 @@ impl ConnectionHandler {
 
         self.verify_channel_subscription(socket_id, app_config, &request.channel)
             .await?;
-        self.validate_v2_channel_access(socket_id, app_config, &request.channel)
+        self.validate_channel_access(socket_id, app_config, &request.channel)
             .await?;
         self.validate_v2_capability(socket_id, app_config, &request.channel, "history")
             .await?;

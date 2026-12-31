@@ -495,3 +495,212 @@ async fn append_message_accepts_empty_terminal_ai_append_and_retains_fragment() 
     );
     assert_eq!(latest.message.append_fragment.as_deref(), Some(""));
 }
+
+#[tokio::test]
+async fn update_message_enforces_server_to_user_channel_actor_auth() {
+    let store = Arc::new(MemoryVersionStore::new());
+    let (handler, _adapter, app_manager) = test_versioned_handler_harness(100, store.clone());
+    let app = test_app();
+    let channel = "#server-to-user-alice";
+
+    store
+        .append_version(test_versioned_record_on_channel(
+            channel,
+            "alice",
+            "msg:stu-1",
+            "00000000000000000001:test:00000000000000000001",
+            10,
+            1,
+            "hello alice",
+        ))
+        .await
+        .unwrap();
+
+    // Wrong signed-in user must be rejected even with message-update-any capability.
+    let wrong_user_socket = SocketId::from_string("41.41").unwrap();
+    attach_signed_in_mutation_actor(
+        &handler,
+        app_manager.clone(),
+        &app,
+        wrong_user_socket,
+        "bob",
+        ConnectionCapabilities {
+            message_update_any: Some(vec![channel.to_string()]),
+            ..Default::default()
+        },
+    )
+    .await;
+
+    let wrong_user_response = match update_message(
+        Path(VersionMutationPath {
+            app_id: "app-1".to_string(),
+            channel_name: channel.to_string(),
+            message_serial: "msg:stu-1".to_string(),
+        }),
+        Extension(app.clone()),
+        State(handler.clone()),
+        Json(UpdateMessageRequest {
+            name: None,
+            data: Some(MessageData::String("{\"text\":\"hijacked\"}".to_string())),
+            extras: None,
+            clear_fields: Vec::new(),
+            client_id: Some("bob".to_string()),
+            socket_id: Some(wrong_user_socket.to_string()),
+            description: Some("wrong user".to_string()),
+            metadata: None,
+            op_id: None,
+        }),
+    )
+    .await
+    {
+        Err(err) => err.into_response(),
+        Ok(_) => panic!("expected wrong-user socket to be rejected on server-to-user channel"),
+    };
+    assert_eq!(wrong_user_response.status(), StatusCode::UNAUTHORIZED);
+    let wrong_user_body = String::from_utf8(
+        axum::body::to_bytes(wrong_user_response.into_body(), usize::MAX)
+            .await
+            .unwrap()
+            .to_vec(),
+    )
+    .unwrap();
+    assert!(
+        wrong_user_body.contains("not authorized for server-to-user channel"),
+        "unexpected body: {wrong_user_body}"
+    );
+
+    // Presence-only socket carrying fallback user_id = "alice" must be rejected.
+    let presence_socket = SocketId::from_string("42.42").unwrap();
+    attach_presence_only_actor(
+        &handler,
+        app_manager.clone(),
+        &app,
+        presence_socket,
+        "alice",
+        ConnectionCapabilities {
+            message_update_own: Some(vec![channel.to_string()]),
+            message_update_any: Some(vec![channel.to_string()]),
+            ..Default::default()
+        },
+    )
+    .await;
+
+    let presence_response = match update_message(
+        Path(VersionMutationPath {
+            app_id: "app-1".to_string(),
+            channel_name: channel.to_string(),
+            message_serial: "msg:stu-1".to_string(),
+        }),
+        Extension(app.clone()),
+        State(handler.clone()),
+        Json(UpdateMessageRequest {
+            name: None,
+            data: Some(MessageData::String(
+                "{\"text\":\"presence-only\"}".to_string(),
+            )),
+            extras: None,
+            clear_fields: Vec::new(),
+            client_id: Some("alice".to_string()),
+            socket_id: Some(presence_socket.to_string()),
+            description: Some("presence only".to_string()),
+            metadata: None,
+            op_id: None,
+        }),
+    )
+    .await
+    {
+        Err(err) => err.into_response(),
+        Ok(_) => panic!("expected presence-only socket to be rejected on server-to-user channel"),
+    };
+    assert_eq!(presence_response.status(), StatusCode::UNAUTHORIZED);
+    let presence_body = String::from_utf8(
+        axum::body::to_bytes(presence_response.into_body(), usize::MAX)
+            .await
+            .unwrap()
+            .to_vec(),
+    )
+    .unwrap();
+    assert!(
+        presence_body.contains("not authorized for server-to-user channel"),
+        "unexpected body: {presence_body}"
+    );
+
+    // Matching signed-in owner succeeds.
+    let owner_socket = SocketId::from_string("43.43").unwrap();
+    attach_signed_in_mutation_actor(
+        &handler,
+        app_manager,
+        &app,
+        owner_socket,
+        "alice",
+        ConnectionCapabilities {
+            message_update_own: Some(vec![channel.to_string()]),
+            ..Default::default()
+        },
+    )
+    .await;
+
+    let owner_response = update_message(
+        Path(VersionMutationPath {
+            app_id: "app-1".to_string(),
+            channel_name: channel.to_string(),
+            message_serial: "msg:stu-1".to_string(),
+        }),
+        Extension(app.clone()),
+        State(handler.clone()),
+        Json(UpdateMessageRequest {
+            name: None,
+            data: Some(MessageData::String("{\"text\":\"owner edit\"}".to_string())),
+            extras: None,
+            clear_fields: Vec::new(),
+            client_id: Some("alice".to_string()),
+            socket_id: Some(owner_socket.to_string()),
+            description: Some("owner update".to_string()),
+            metadata: None,
+            op_id: None,
+        }),
+    )
+    .await
+    .unwrap()
+    .into_response();
+    assert_eq!(owner_response.status(), StatusCode::OK);
+
+    // Trusted server request without socket_id still succeeds.
+    let trusted_response = update_message(
+        Path(VersionMutationPath {
+            app_id: "app-1".to_string(),
+            channel_name: channel.to_string(),
+            message_serial: "msg:stu-1".to_string(),
+        }),
+        Extension(app),
+        State(handler.clone()),
+        Json(UpdateMessageRequest {
+            name: None,
+            data: Some(MessageData::String(
+                "{\"text\":\"server edit\"}".to_string(),
+            )),
+            extras: None,
+            clear_fields: Vec::new(),
+            client_id: None,
+            socket_id: None,
+            description: Some("trusted update".to_string()),
+            metadata: None,
+            op_id: None,
+        }),
+    )
+    .await
+    .unwrap()
+    .into_response();
+    assert_eq!(trusted_response.status(), StatusCode::OK);
+
+    let latest = handler
+        .version_store()
+        .get_latest("app-1", channel, &MessageSerial::new("msg:stu-1").unwrap())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        latest.message.data.unwrap().into_string().as_deref(),
+        Some("{\"text\":\"server edit\"}")
+    );
+}

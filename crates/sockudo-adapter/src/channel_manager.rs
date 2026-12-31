@@ -111,7 +111,8 @@ impl ChannelManager {
         let t_after_channel_type = t_start.elapsed().as_micros();
 
         if (channel_type.requires_authentication()
-            || sockudo_core::utils::channel_requires_authentication(channel_name))
+            || sockudo_core::utils::channel_requires_authentication(channel_name)
+            || sockudo_core::utils::is_server_to_user_channel(channel_name))
             && !is_authenticated
         {
             return Err(Error::Auth("Channel requires authentication".into()));

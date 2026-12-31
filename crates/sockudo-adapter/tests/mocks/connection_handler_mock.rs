@@ -149,6 +149,9 @@ pub struct MockMetricsInterface {
     horizontal_resolved_promises: Arc<AtomicUsize>,
     horizontal_uncomplete_promises: Arc<AtomicUsize>,
     ws_quota_lookup_fallbacks: Arc<AtomicUsize>,
+    channel_unsubscriptions: Arc<AtomicUsize>,
+    channel_activations: Arc<AtomicUsize>,
+    channel_deactivations: Arc<AtomicUsize>,
 }
 impl Default for MockMetricsInterface {
     fn default() -> Self {
@@ -164,6 +167,9 @@ impl MockMetricsInterface {
             horizontal_resolved_promises: Arc::new(AtomicUsize::new(0)),
             horizontal_uncomplete_promises: Arc::new(AtomicUsize::new(0)),
             ws_quota_lookup_fallbacks: Arc::new(AtomicUsize::new(0)),
+            channel_unsubscriptions: Arc::new(AtomicUsize::new(0)),
+            channel_activations: Arc::new(AtomicUsize::new(0)),
+            channel_deactivations: Arc::new(AtomicUsize::new(0)),
         }
     }
 
@@ -186,6 +192,18 @@ impl MockMetricsInterface {
 
     pub fn ws_quota_lookup_fallbacks(&self) -> usize {
         self.ws_quota_lookup_fallbacks.load(Ordering::Relaxed)
+    }
+
+    pub fn channel_unsubscriptions(&self) -> usize {
+        self.channel_unsubscriptions.load(Ordering::Relaxed)
+    }
+
+    pub fn channel_activations(&self) -> usize {
+        self.channel_activations.load(Ordering::Relaxed)
+    }
+
+    pub fn channel_deactivations(&self) -> usize {
+        self.channel_deactivations.load(Ordering::Relaxed)
     }
 }
 
@@ -218,7 +236,15 @@ impl MetricsInterface for MockMetricsInterface {
     ) {
     }
     fn mark_channel_subscription(&self, _app_id: &str, _channel_type: &str) {}
-    fn mark_channel_unsubscription(&self, _app_id: &str, _channel_type: &str) {}
+    fn mark_channel_unsubscription(&self, _app_id: &str, _channel_type: &str) {
+        self.channel_unsubscriptions.fetch_add(1, Ordering::Relaxed);
+    }
+    fn mark_channel_activated(&self, _app_id: &str, _channel_type: &str) {
+        self.channel_activations.fetch_add(1, Ordering::Relaxed);
+    }
+    fn mark_channel_deactivated(&self, _app_id: &str, _channel_type: &str) {
+        self.channel_deactivations.fetch_add(1, Ordering::Relaxed);
+    }
 
     fn mark_api_message(
         &self,

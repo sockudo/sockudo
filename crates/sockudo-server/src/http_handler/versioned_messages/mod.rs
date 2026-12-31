@@ -187,6 +187,16 @@ async fn resolve_mutation_actor(
         }
 
         let actor_client_id = connection.get_user_id().await;
+        if let Some(target_user_id) = sockudo_core::utils::server_to_user_channel_id(channel)
+            && connection.get_authenticated_user_id().await.as_deref() != Some(target_user_id)
+        {
+            if let Some(metrics) = handler.metrics() {
+                metrics.mark_versioned_message_mutation(app_id, &action_metric, "auth_failed");
+            }
+            return Err(AppError::ApiAuthFailed(format!(
+                "Mutation actor socket is not authorized for server-to-user channel '{channel}'"
+            )));
+        }
         if let Some(requested_client_id) = requested_client_id {
             let authenticated_client_id = actor_client_id.as_deref().ok_or_else(|| {
                 if let Some(metrics) = handler.metrics() {

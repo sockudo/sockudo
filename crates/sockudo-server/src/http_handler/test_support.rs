@@ -386,16 +386,36 @@ pub(crate) fn test_versioned_record(
     delivery_serial: u64,
     text: &str,
 ) -> StoredVersionRecord {
+    test_versioned_record_on_channel(
+        "versioned-room",
+        "user-1",
+        message_serial,
+        version_serial,
+        history_serial,
+        delivery_serial,
+        text,
+    )
+}
+
+pub(crate) fn test_versioned_record_on_channel(
+    channel: &str,
+    owner_client_id: &str,
+    message_serial: &str,
+    version_serial: &str,
+    history_serial: u64,
+    delivery_serial: u64,
+    text: &str,
+) -> StoredVersionRecord {
     StoredVersionRecord {
         app_id: "app-1".to_string(),
-        channel: "versioned-room".to_string(),
-        original_client_id: Some("user-1".to_string()),
+        channel: channel.to_string(),
+        original_client_id: Some(owner_client_id.to_string()),
         envelope: None,
         message: VersionedMessage::new_create(
             MessageSerial::new(message_serial.to_string()).unwrap(),
             VersionMetadata {
                 serial: VersionSerial::new(version_serial.to_string()).unwrap(),
-                client_id: Some("user-1".to_string()),
+                client_id: Some(owner_client_id.to_string()),
                 timestamp_ms: 1,
                 description: None,
                 metadata: None,
@@ -589,6 +609,54 @@ pub(crate) async fn attach_signed_in_mutation_actor(
         )
         .await
         .unwrap();
+}
+
+pub(crate) async fn attach_presence_only_actor(
+    handler: &Arc<ConnectionHandler>,
+    app_manager: Arc<MemoryAppManager>,
+    app: &App,
+    socket_id: SocketId,
+    user_id: &str,
+    capabilities: ConnectionCapabilities,
+) {
+    app_manager.create_app(app.clone()).await.unwrap();
+
+    handler
+        .connection_manager()
+        .add_socket(
+            socket_id,
+            test_websocket_writer().await,
+            &app.id,
+            app_manager as Arc<dyn AppManager + Send + Sync>,
+            WebSocketBufferConfig::default(),
+            ProtocolVersion::V2,
+            WireFormat::Json,
+            true,
+            sockudo_protocol::AppendMode::Delta,
+        )
+        .await
+        .unwrap();
+
+    let connection = handler
+        .connection_manager()
+        .get_connection(&socket_id, &app.id)
+        .await
+        .expect("presence-only socket must be registered");
+    {
+        let mut conn_locked = connection.inner.lock().await;
+        conn_locked.state.user_id = Some(user_id.to_string());
+        conn_locked.state.connection_capabilities = Some(capabilities);
+        conn_locked.add_presence_info(
+            "presence-lobby".to_string(),
+            sockudo_core::channel::PresenceMemberInfo {
+                user_id: user_id.to_string(),
+                user_info: None,
+            },
+        );
+    }
+
+    assert_eq!(connection.get_user_id().await.as_deref(), Some(user_id));
+    assert_eq!(connection.get_authenticated_user_id().await, None);
 }
 
 pub(crate) async fn seed_presence_history(

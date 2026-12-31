@@ -315,3 +315,173 @@ async fn test_verify_channel_authentication_meta_channels_enforce_underlying_aut
             .unwrap()
     );
 }
+
+#[tokio::test]
+async fn test_verify_channel_authentication_server_to_user_requires_matching_identity() {
+    use sockudo_adapter::ConnectionManager;
+    use sockudo_adapter::channel_manager::ChannelManager;
+    use sockudo_adapter::handler::ConnectionHandler;
+    use sockudo_adapter::local_adapter::LocalAdapter;
+    use sockudo_app::memory_app_manager::MemoryAppManager;
+    use sockudo_core::app::AppManager;
+    use sockudo_core::options::ServerOptions;
+    use sockudo_core::websocket::{UserInfo, WebSocketBufferConfig};
+    use sockudo_protocol::{AppendMode, ProtocolVersion, WireFormat};
+    use sockudo_ws::client::WebSocketClient;
+    use sockudo_ws::{Config as WsConfig, Http1, WebSocketStream, axum_integration};
+    use std::sync::Arc;
+    use tokio::net::{TcpListener, TcpStream};
+
+    let (mock_handler, _) = create_test_connection_handler();
+    let app_config = App::default();
+    let unregistered_socket = SocketId::new();
+    let request = make_request("#server-to-user-victim", None, None);
+    assert!(
+        matches!(
+            mock_handler
+                .verify_channel_authentication(&app_config, &unregistered_socket, &request)
+                .await,
+            Err(Error::Auth(_))
+        ),
+        "unregistered socket must be denied on #server-to-user-*"
+    );
+
+    let app_manager = Arc::new(MemoryAppManager::new());
+    app_manager.create_app(app_config.clone()).await.unwrap();
+    let adapter = Arc::new(LocalAdapter::new());
+    adapter.init().await;
+    let handler = ConnectionHandler::builder(
+        app_manager.clone() as Arc<dyn AppManager + Send + Sync>,
+        adapter.clone() as Arc<dyn ConnectionManager + Send + Sync>,
+        Arc::new(crate::mocks::connection_handler_mock::MockCacheManager::new()),
+        ServerOptions::default(),
+    )
+    .local_adapter(adapter.clone())
+    .build();
+
+    for version in [ProtocolVersion::V1, ProtocolVersion::V2] {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            sockudo_ws::handshake::server_handshake(&mut stream)
+                .await
+                .unwrap();
+            let ws = axum_integration::WebSocket::from_tcp(stream, WsConfig::default());
+            let (mut reader, writer) = ws.split();
+            tokio::spawn(async move {
+                while let Some(res) = reader.next().await {
+                    if res.is_err() {
+                        break;
+                    }
+                }
+            });
+            writer
+        });
+        let client_stream = TcpStream::connect(addr).await.unwrap();
+        let (_client_ws, _): (WebSocketStream<sockudo_ws::Stream<Http1>>, _) =
+            WebSocketClient::<Http1>::new(WsConfig::default())
+                .connect(client_stream, &addr.to_string(), "/", None)
+                .await
+                .unwrap();
+        let writer = server.await.unwrap();
+
+        let socket_id = SocketId::new();
+        adapter
+            .add_socket(
+                socket_id,
+                writer,
+                &app_config.id,
+                app_manager.clone() as Arc<dyn AppManager + Send + Sync>,
+                WebSocketBufferConfig::default(),
+                version,
+                WireFormat::Json,
+                true,
+                AppendMode::Full,
+            )
+            .await
+            .unwrap();
+
+        // Unauthenticated socket must fail closed on both V1 and V2.
+        assert!(matches!(
+            handler
+                .verify_channel_authentication(&app_config, &socket_id, &request)
+                .await,
+            Err(Error::Auth(_))
+        ));
+
+        // Direct ChannelManager::subscribe_local with is_authenticated=false must also fail.
+        let sub_msg =
+            PusherMessage::channel_event("pusher:subscribe", "#server-to-user-victim", json!({}));
+        let cm: Arc<dyn ConnectionManager + Send + Sync> = adapter.clone();
+        assert!(matches!(
+            ChannelManager::subscribe_local(
+                &cm,
+                &socket_id.to_string(),
+                &sub_msg,
+                "#server-to-user-victim",
+                false,
+                &app_config.id,
+            )
+            .await,
+            Err(Error::Auth(_))
+        ));
+
+        // Presence-derived user_id fallback without signin/token auth must fail closed.
+        let conn = adapter
+            .get_connection(&socket_id, &app_config.id)
+            .await
+            .unwrap();
+        conn.inner.lock().await.state.user_id = Some("victim".to_string());
+        assert!(matches!(
+            handler
+                .verify_channel_authentication(&app_config, &socket_id, &request)
+                .await,
+            Err(Error::Auth(_))
+        ));
+
+        // Wrong authenticated user must fail closed.
+        handler
+            .update_connection_with_user_info(
+                &socket_id,
+                &app_config,
+                &UserInfo {
+                    id: "attacker".to_string(),
+                    watchlist: None,
+                    info: Some(json!({ "id": "attacker" })),
+                    capabilities: None,
+                    meta: None,
+                },
+            )
+            .await
+            .unwrap();
+        assert!(matches!(
+            handler
+                .verify_channel_authentication(&app_config, &socket_id, &request)
+                .await,
+            Err(Error::Auth(_))
+        ));
+
+        // Matching authenticated user succeeds without a per-channel HMAC auth signature.
+        handler
+            .update_connection_with_user_info(
+                &socket_id,
+                &app_config,
+                &UserInfo {
+                    id: "victim".to_string(),
+                    watchlist: None,
+                    info: Some(json!({ "id": "victim" })),
+                    capabilities: None,
+                    meta: None,
+                },
+            )
+            .await
+            .unwrap();
+        assert!(
+            handler
+                .verify_channel_authentication(&app_config, &socket_id, &request)
+                .await
+                .unwrap()
+        );
+    }
+}

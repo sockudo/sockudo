@@ -454,6 +454,13 @@ impl WebSocketRef {
         ws.state.user_id.clone()
     }
 
+    /// Returns the user ID authenticated via `signin` or V2 capability token auth,
+    /// excluding presence-derived `user_id` fallbacks.
+    pub async fn get_authenticated_user_id(&self) -> Option<String> {
+        let ws = self.inner.lock().await;
+        ws.state.authenticated_user_id().map(str::to_string)
+    }
+
     pub async fn get_connection_capabilities(&self) -> Option<ConnectionCapabilities> {
         let ws = self.inner.lock().await;
         ws.state.connection_capabilities.clone()

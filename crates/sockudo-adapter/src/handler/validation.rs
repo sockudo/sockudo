@@ -234,7 +234,7 @@ impl ConnectionHandler {
             .await?;
         self.validate_v2_capability(socket_id, app_config, channel, "publish")
             .await?;
-        self.validate_v2_channel_access(socket_id, app_config, channel)
+        self.validate_channel_access(socket_id, app_config, channel)
             .await?;
 
         if let Some(metrics) = self.metrics() {
@@ -381,7 +381,7 @@ impl ConnectionHandler {
             }
         }
 
-        self.validate_v2_channel_access(socket_id, app_config, target_channel)
+        self.validate_channel_access(socket_id, app_config, target_channel)
             .await?;
 
         Ok(())
@@ -527,18 +527,64 @@ impl ConnectionHandler {
                 .await?;
         }
 
-        self.validate_v2_channel_access(socket_id, app_config, &request.channel)
+        self.validate_channel_access(socket_id, app_config, &request.channel)
             .await?;
 
         Ok(())
     }
 
-    pub(crate) async fn validate_v2_channel_access(
+    /// Verifies that `socket_id` holds a genuinely authenticated user identity (established via
+    /// `pusher:signin` / `sockudo:signin` or V2 capability token auth, excluding presence-derived
+    /// `user_id` fallbacks) matching `<user_id>` whenever `channel` is a
+    /// `#server-to-user-<user_id>` channel (on both Protocol V1 and V2).
+    ///
+    /// Fails closed when the connection cannot be found, has no authenticated user ID, or is
+    /// authenticated as a different user.
+    pub(crate) async fn validate_server_to_user_channel_access(
         &self,
         socket_id: &sockudo_core::websocket::SocketId,
         app_config: &App,
         channel: &str,
     ) -> Result<()> {
+        let Some(target_user_id) = utils::server_to_user_channel_id(channel) else {
+            return Ok(());
+        };
+
+        let Some(connection) = self
+            .connection_manager
+            .get_connection(socket_id, &app_config.id)
+            .await
+        else {
+            return Err(Error::Auth(
+                "Server-to-user channel requires an authenticated connection".into(),
+            ));
+        };
+
+        let Some(authenticated_user_id) = connection.get_authenticated_user_id().await else {
+            return Err(Error::Auth(
+                "Server-to-user channel requires an authenticated user".into(),
+            ));
+        };
+
+        if authenticated_user_id != target_user_id {
+            return Err(Error::Auth(format!(
+                "User '{}' is not allowed to access server-to-user channel '{}'",
+                authenticated_user_id, channel
+            )));
+        }
+
+        Ok(())
+    }
+
+    pub(crate) async fn validate_channel_access(
+        &self,
+        socket_id: &sockudo_core::websocket::SocketId,
+        app_config: &App,
+        channel: &str,
+    ) -> Result<()> {
+        self.validate_server_to_user_channel_access(socket_id, app_config, channel)
+            .await?;
+
         let Some(connection) = self
             .connection_manager
             .get_connection(socket_id, &app_config.id)
