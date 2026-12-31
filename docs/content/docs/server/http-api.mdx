@@ -140,9 +140,10 @@ Idempotency keys are claimed atomically in the shared cache for `idempotency.ttl
 `120`) and must be non-empty and at most `idempotency.max_key_length` (default `128`) characters. A
 retry with the same key returns the cached response without publishing again.
 
-When `ai_transport` and versioned messages are enabled for the target channel,
-AI events and publishes with `message_id` return serial acknowledgements under
-the channel entry. Retries with the same `message_id` or `X-Idempotency-Key`
+When versioned messages and history are enabled for the target channel,
+non-ephemeral publishes with `message_id` return serial acknowledgements under the channel
+entry. AI events, which require an AI Transport channel, return them under the
+same condition. Retries with the same `message_id` or `X-Idempotency-Key`
 return the original serials without publishing a duplicate event.
 If the publishing node exits after durable persistence but before recording the
 idempotency acknowledgement, a retry reconstructs and atomically repairs the

@@ -207,6 +207,114 @@ def test_idempotency_true_generates_key():
     sockudo.close()
 
 
+def capture_trigger(seen):
+    def handler(request):
+        seen["body"] = json.loads(request.content.decode())
+        seen["idempotency"] = request.headers.get("X-Idempotency-Key")
+        return httpx.Response(200, json={})
+
+    return handler
+
+
+def test_trigger_message_id_is_sent_only_when_set():
+    seen = {}
+    sockudo = make_client(capture_trigger(seen))
+
+    result = sockudo.trigger(
+        "orders", "created", {}, TriggerOptions(message_id="msg_01HX")
+    )
+    assert result.ok
+    assert seen["body"]["message_id"] == "msg_01HX"
+
+    sockudo.trigger("orders", "created", {})
+    assert "message_id" not in seen["body"]
+    sockudo.close()
+
+
+def test_trigger_message_id_once_at_top_level_for_multi_channel():
+    seen = {}
+    sockudo = make_client(capture_trigger(seen))
+
+    sockudo.trigger(
+        ["orders", "audit"], "created", {}, TriggerOptions(message_id="msg_01HX")
+    )
+
+    assert seen["body"] == {
+        "name": "created",
+        "data": "{}",
+        "channels": ["orders", "audit"],
+        "message_id": "msg_01HX",
+    }
+    sockudo.close()
+
+
+def test_trigger_message_id_stays_plaintext_on_encrypted_channel():
+    seen = {}
+    sockudo = Sockudo(
+        "app-id",
+        "key",
+        "secret",
+        encryption_master_key_base64=TEST_MASTER_KEY,
+        options=SockudoOptions(max_retries=1),
+        client=httpx.Client(transport=httpx.MockTransport(capture_trigger(seen))),
+    )
+
+    sockudo.trigger(
+        "private-encrypted-room",
+        "event",
+        "Hello!",
+        TriggerOptions(message_id="msg_01HX"),
+    )
+
+    encrypted = json.loads(seen["body"]["data"])
+    assert set(encrypted) == {"nonce", "ciphertext"}
+    assert seen["body"]["message_id"] == "msg_01HX"
+    assert seen["body"]["channels"] == ["private-encrypted-room"]
+    sockudo.close()
+
+
+def test_trigger_message_id_with_idempotency_key():
+    seen = {}
+    sockudo = make_client(capture_trigger(seen))
+
+    sockudo.trigger(
+        "orders",
+        "created",
+        {},
+        TriggerOptions(message_id="msg_01HX", idempotency_key="idem-1"),
+    )
+
+    assert seen["body"]["message_id"] == "msg_01HX"
+    assert seen["body"]["idempotency_key"] == "idem-1"
+    assert seen["idempotency"] == "idem-1"
+    sockudo.close()
+
+
+@pytest.mark.asyncio
+async def test_async_trigger_sends_message_id():
+    seen = {}
+
+    async def handler(request):
+        seen["body"] = json.loads(request.content.decode())
+        return httpx.Response(200, json={})
+
+    sockudo = AsyncSockudo(
+        "app-id",
+        "key",
+        "secret",
+        options=SockudoOptions(max_retries=1),
+        client=httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+    )
+    result = await sockudo.trigger(
+        "orders", "created", {}, TriggerOptions(message_id="msg_01HX")
+    )
+
+    assert result.ok
+    assert seen["body"]["channel"] == "orders"
+    assert seen["body"]["message_id"] == "msg_01HX"
+    await sockudo.close()
+
+
 def test_batch_payload_uses_batch_events_endpoint():
     seen = {}
 
