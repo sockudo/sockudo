@@ -1,10 +1,12 @@
 // src/adapter/handler/message_handlers.rs
 use super::ConnectionHandler;
+use super::subscription_management::SubscriptionResult;
 use super::types::*;
 use crate::services::{MessageService, PublishContext};
 use sockudo_core::app::App;
+use sockudo_core::channel::ChannelType;
 use sockudo_core::error::{Error, Result};
-use sockudo_core::websocket::SocketId;
+use sockudo_core::websocket::{SocketId, WebSocketRef};
 #[cfg(feature = "delta")]
 use sockudo_protocol::messages::MessageData;
 use sockudo_protocol::messages::{
@@ -253,80 +255,103 @@ impl ConnectionHandler {
         app_config: &App,
         request: SubscriptionRequest,
     ) -> Result<()> {
+        struct SubscribeTimings {
+            validate_us: u128,
+            auth_us: u128,
+            presence_validate_us: u128,
+            execute_us: u128,
+        }
+
         let t_start = std::time::Instant::now();
+        let mut rewind_gate_started = false;
 
-        // Validate the request
-        let t_before_validate = t_start.elapsed().as_micros();
-        self.validate_subscription_request(socket_id, app_config, &request)
-            .await?;
-        let t_after_validate = t_start.elapsed().as_micros();
-
-        // Check authentication if required
-        let t_before_auth = t_start.elapsed().as_micros();
-        let is_authenticated = match self
-            .verify_channel_authentication(app_config, socket_id, &request)
-            .await
-        {
-            Ok(authenticated) => authenticated,
-            Err(e) => {
-                // Track authentication failures
-                if let Some(ref metrics) = self.metrics {
-                    let error_type = match &e {
-                        Error::Auth(_) => "authentication_failed",
-                        _ => "authentication_error",
-                    };
-                    metrics.mark_connection_error(&app_config.id, error_type);
-                }
-                return Err(e);
-            }
-        };
-        let t_after_auth = t_start.elapsed().as_micros();
-
-        // Validate presence channel specifics
-        let t_before_presence_validate = t_start.elapsed().as_micros();
-        if request.channel.starts_with("presence-") {
-            self.validate_presence_subscription(app_config, &request)
+        // Pre-join pipeline: failures up through `execute_subscription` reject the
+        // subscription attempt and increment `sockudo_channel_subscription_errors_total`.
+        let accepted: std::result::Result<
+            (SubscriptionResult, Option<WebSocketRef>, SubscribeTimings),
+            SubscriptionError,
+        > = async {
+            // Validate the request
+            let t_before_validate = t_start.elapsed().as_micros();
+            self.validate_subscription_request(socket_id, app_config, &request)
                 .await?;
-        }
-        let t_after_presence_validate = t_start.elapsed().as_micros();
+            let validate_us = t_start.elapsed().as_micros() - t_before_validate;
 
-        let connection = self
-            .connection_manager
-            .get_connection(socket_id, &app_config.id)
-            .await
-            .ok_or(Error::ConnectionNotFound)?;
-        let captures_attach_serial = connection.protocol_version
-            == sockudo_protocol::ProtocolVersion::V2
-            && app_config
-                .resolved_history(&request.channel, &self.server_options().history)
-                .enabled;
-        let rewind_gate_started = request.rewind.is_some() || captures_attach_serial;
-        if rewind_gate_started {
-            connection.start_rewind_gate(request.channel.clone());
-        }
+            // Check authentication if required
+            let t_before_auth = t_start.elapsed().as_micros();
+            let is_authenticated = self
+                .verify_channel_authentication(app_config, socket_id, &request)
+                .await?;
+            let auth_us = t_start.elapsed().as_micros() - t_before_auth;
 
-        // Perform the subscription
-        let t_before_execute = t_start.elapsed().as_micros();
-        let subscription_result = match self
-            .execute_subscription(socket_id, app_config, &request, is_authenticated)
-            .await
-        {
-            Ok(result) => result,
-            Err(err) => {
-                if rewind_gate_started
-                    && let Some(connection) = self
-                        .connection_manager
-                        .get_connection(socket_id, &app_config.id)
-                        .await
-                {
-                    let _ = connection.finish_rewind_gate(&request.channel).await;
-                }
-                return Err(err);
+            // Validate presence channel specifics
+            let t_before_presence_validate = t_start.elapsed().as_micros();
+            if request.channel.starts_with("presence-") {
+                self.validate_presence_subscription(app_config, &request)
+                    .await?;
+            }
+            let presence_validate_us = t_start.elapsed().as_micros() - t_before_presence_validate;
+
+            let connection = self
+                .connection_manager
+                .get_connection(socket_id, &app_config.id)
+                .await
+                .ok_or_else(|| SubscriptionError::subscription_failed(Error::ConnectionNotFound))?;
+            let captures_attach_serial = connection.protocol_version
+                == sockudo_protocol::ProtocolVersion::V2
+                && app_config
+                    .resolved_history(&request.channel, &self.server_options().history)
+                    .enabled;
+            rewind_gate_started = request.rewind.is_some() || captures_attach_serial;
+            if rewind_gate_started {
+                connection.start_rewind_gate(request.channel.clone());
+            }
+
+            // Perform the subscription (joins the channel and records subscription metrics)
+            let t_before_execute = t_start.elapsed().as_micros();
+            let subscription_result = self
+                .execute_subscription(socket_id, app_config, &request, is_authenticated)
+                .await
+                .map_err(SubscriptionError::subscription_failed)?;
+            let execute_us = t_start.elapsed().as_micros() - t_before_execute;
+
+            let attach_connection = captures_attach_serial.then_some(connection);
+            Ok((
+                subscription_result,
+                attach_connection,
+                SubscribeTimings {
+                    validate_us,
+                    auth_us,
+                    presence_validate_us,
+                    execute_us,
+                },
+            ))
+        }
+        .await;
+
+        let (subscription_result, attach_connection, timings) = match accepted {
+            Ok(state) => state,
+            Err(rejection) => {
+                self.finish_rewind_gate_if_started(
+                    socket_id,
+                    &app_config.id,
+                    &request.channel,
+                    rewind_gate_started,
+                )
+                .await;
+                self.record_channel_subscription_error(
+                    &app_config.id,
+                    Some(&request.channel),
+                    rejection.error_type(),
+                );
+                return Err(rejection.into_error());
             }
         };
-        let t_after_execute = t_start.elapsed().as_micros();
 
-        let attach_serial = if captures_attach_serial {
+        // Post-join work: the socket has already joined the channel and been counted
+        // in `sockudo_channel_subscriptions_total`; failures here are logged and
+        // returned without incrementing `sockudo_channel_subscription_errors_total`.
+        let attach_serial = if let Some(connection) = attach_connection {
             match self
                 .history_store()
                 .channel_head(&app_config.id, &request.channel)
@@ -338,9 +363,21 @@ impl ConnectionHandler {
                     Some(attach_serial)
                 }
                 Err(err) => {
-                    if rewind_gate_started {
-                        let _ = connection.finish_rewind_gate(&request.channel).await;
-                    }
+                    self.finish_rewind_gate_if_started(
+                        socket_id,
+                        &app_config.id,
+                        &request.channel,
+                        rewind_gate_started,
+                    )
+                    .await;
+                    tracing::warn!(
+                        app_id = %app_config.id,
+                        socket_id = %socket_id,
+                        channel = %request.channel,
+                        channel_type = %ChannelType::from_name(&request.channel).as_str(),
+                        error = %err,
+                        "post-join history head lookup failed"
+                    );
                     return Err(err);
                 }
             }
@@ -348,7 +385,7 @@ impl ConnectionHandler {
             None
         };
 
-        // Handle post-subscription (sends client response first, then does background work)
+        // Post-join subscription work (sends client response first, then does background work)
         let t_before_post = t_start.elapsed().as_micros();
         if let Err(err) = self
             .handle_post_subscription(
@@ -360,32 +397,70 @@ impl ConnectionHandler {
             )
             .await
         {
-            if rewind_gate_started
-                && let Some(connection) = self
-                    .connection_manager
-                    .get_connection(socket_id, &app_config.id)
-                    .await
-            {
-                let _ = connection.finish_rewind_gate(&request.channel).await;
-            }
+            self.finish_rewind_gate_if_started(
+                socket_id,
+                &app_config.id,
+                &request.channel,
+                rewind_gate_started,
+            )
+            .await;
+            tracing::warn!(
+                app_id = %app_config.id,
+                socket_id = %socket_id,
+                channel = %request.channel,
+                channel_type = %ChannelType::from_name(&request.channel).as_str(),
+                error = %err,
+                "post-join subscription work failed"
+            );
             return Err(err);
         }
-        let t_after_post = t_start.elapsed().as_micros();
+        let post_us = t_start.elapsed().as_micros() - t_before_post;
 
         let total = t_start.elapsed().as_micros();
         tracing::debug!(
             socket_id = %socket_id,
             channel = %request.channel,
             total_us = total,
-            validate_us = t_after_validate - t_before_validate,
-            auth_us = t_after_auth - t_before_auth,
-            presence_validate_us = t_after_presence_validate - t_before_presence_validate,
-            execute_us = t_after_execute - t_before_execute,
-            post_us = t_after_post - t_before_post,
+            validate_us = timings.validate_us,
+            auth_us = timings.auth_us,
+            presence_validate_us = timings.presence_validate_us,
+            execute_us = timings.execute_us,
+            post_us = post_us,
             "subscribe request perf"
         );
 
         Ok(())
+    }
+
+    async fn finish_rewind_gate_if_started(
+        &self,
+        socket_id: &SocketId,
+        app_id: &str,
+        channel: &str,
+        rewind_gate_started: bool,
+    ) {
+        if rewind_gate_started
+            && let Some(connection) = self
+                .connection_manager
+                .get_connection(socket_id, app_id)
+                .await
+        {
+            let _ = connection.finish_rewind_gate(channel).await;
+        }
+    }
+
+    pub(super) fn record_channel_subscription_error(
+        &self,
+        app_id: &str,
+        channel: Option<&str>,
+        error_type: &str,
+    ) {
+        if let Some(ref metrics) = self.metrics {
+            let channel_type = channel
+                .filter(|name| !name.is_empty())
+                .map_or("unknown", |name| ChannelType::from_name(name).as_str());
+            metrics.mark_channel_subscription_error(app_id, channel_type, error_type);
+        }
     }
 
     pub async fn handle_signin_request(
@@ -636,4 +711,190 @@ fn stamp_verified_ai_identity(message: &mut PusherMessage, event: &str, client_i
     transport
         .entry(key.to_string())
         .or_insert_with(|| client_id.to_string());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::connection_manager::ConnectionManager;
+    use crate::local_adapter::LocalAdapter;
+    use sockudo_app::memory_app_manager::MemoryAppManager;
+    use sockudo_cache::MemoryCacheManager;
+    use sockudo_core::app::{AppManager, AppPolicy};
+    use sockudo_core::cache::CacheManager;
+    use sockudo_core::options::ServerOptions;
+    use std::error::Error as StdError;
+
+    async fn test_handler(app: &App) -> ConnectionHandler {
+        let app_manager = Arc::new(MemoryAppManager::new());
+        app_manager.create_app(app.clone()).await.unwrap();
+        let adapter = Arc::new(LocalAdapter::new());
+        adapter.init().await;
+        let cache = Arc::new(MemoryCacheManager::new(
+            "unit-test".into(),
+            Default::default(),
+        ));
+        ConnectionHandler::builder(
+            app_manager as Arc<dyn AppManager + Send + Sync>,
+            adapter.clone() as Arc<dyn ConnectionManager + Send + Sync>,
+            cache as Arc<dyn CacheManager + Send + Sync>,
+            ServerOptions::default(),
+        )
+        .local_adapter(adapter)
+        .build()
+    }
+
+    fn sub_req(
+        channel: &str,
+        auth: Option<&str>,
+        channel_data: Option<&str>,
+    ) -> SubscriptionRequest {
+        SubscriptionRequest {
+            channel: channel.to_string(),
+            auth: auth.map(str::to_string),
+            channel_data: channel_data.map(str::to_string),
+            #[cfg(feature = "tag-filtering")]
+            tags_filter: None,
+            #[cfg(feature = "tag-filtering")]
+            predicate: None,
+            #[cfg(feature = "delta")]
+            delta: None,
+            rewind: None,
+            event_name_filter: None,
+            annotation_subscribe: false,
+        }
+    }
+
+    #[test]
+    fn subscription_error_traits_and_labels_are_stable() {
+        assert_eq!(
+            SubscriptionErrorKind::AuthenticationRequired.as_str(),
+            "authentication_required"
+        );
+        assert_eq!(
+            SubscriptionErrorKind::AuthenticationFailed.as_str(),
+            "authentication_failed"
+        );
+        assert_eq!(
+            SubscriptionErrorKind::AuthorizationDenied.as_str(),
+            "authorization_denied"
+        );
+        assert_eq!(
+            SubscriptionErrorKind::ValidationFailed.as_str(),
+            "validation_failed"
+        );
+        assert_eq!(
+            SubscriptionErrorKind::SubscriptionFailed.as_str(),
+            "subscription_failed"
+        );
+
+        let rejection = SubscriptionError::authorization_denied(Error::ApplicationDisabled);
+        assert_eq!(rejection.kind(), SubscriptionErrorKind::AuthorizationDenied);
+        assert_eq!(rejection.error_type(), "authorization_denied");
+        assert_eq!(
+            rejection.to_string(),
+            Error::ApplicationDisabled.to_string()
+        );
+        assert!(rejection.source().is_some());
+        assert!(matches!(Error::from(rejection), Error::ApplicationDisabled));
+    }
+
+    #[tokio::test]
+    async fn subscription_errors_classify_every_category_structurally() {
+        let app = App::from_policy(
+            "unit-app".to_string(),
+            "unit-key".to_string(),
+            "unit-secret".to_string(),
+            true,
+            AppPolicy::default(),
+        );
+        let handler = test_handler(&app).await;
+        let socket_id = SocketId::new();
+
+        // Disabled app -> AuthorizationDenied (not ValidationFailed)
+        let mut disabled_app = app.clone();
+        disabled_app.enabled = false;
+        let err = handler
+            .validate_subscription_request(&socket_id, &disabled_app, &sub_req("news", None, None))
+            .await
+            .unwrap_err();
+        assert_eq!(err.kind(), SubscriptionErrorKind::AuthorizationDenied);
+        assert_eq!(err.error_type(), "authorization_denied");
+        assert!(matches!(err.into_error(), Error::ApplicationDisabled));
+
+        // Missing auth during validation -> AuthenticationRequired
+        let err = handler
+            .validate_subscription_request(&socket_id, &app, &sub_req("private-room", None, None))
+            .await
+            .unwrap_err();
+        assert_eq!(err.kind(), SubscriptionErrorKind::AuthenticationRequired);
+        assert_eq!(err.error_type(), "authentication_required");
+        assert!(matches!(err.into_error(), Error::Auth(_)));
+
+        // Missing auth directly in verify_channel_authentication -> AuthenticationRequired
+        let err = handler
+            .verify_channel_authentication(&app, &socket_id, &sub_req("private-room", None, None))
+            .await
+            .unwrap_err();
+        assert_eq!(err.kind(), SubscriptionErrorKind::AuthenticationRequired);
+        assert_eq!(err.error_type(), "authentication_required");
+        assert!(matches!(err.into_error(), Error::Auth(_)));
+
+        // Invalid signature in verify_channel_authentication -> AuthenticationFailed
+        let err = handler
+            .verify_channel_authentication(
+                &app,
+                &socket_id,
+                &sub_req("private-room", Some("unit-key:bad"), None),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(err.kind(), SubscriptionErrorKind::AuthenticationFailed);
+        assert_eq!(err.error_type(), "authentication_failed");
+        assert!(matches!(err.into_error(), Error::Auth(_)));
+
+        // Invalid channel name -> ValidationFailed
+        let err = handler
+            .validate_subscription_request(
+                &socket_id,
+                &app,
+                &sub_req("invalid channel!", None, None),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(err.kind(), SubscriptionErrorKind::ValidationFailed);
+        assert_eq!(err.error_type(), "validation_failed");
+
+        // Presence validation failure (missing or malformed channel_data) -> ValidationFailed
+        let err = handler
+            .validate_presence_subscription(&app, &sub_req("presence-room", None, None))
+            .await
+            .unwrap_err();
+        assert_eq!(err.kind(), SubscriptionErrorKind::ValidationFailed);
+        assert_eq!(err.error_type(), "validation_failed");
+        assert!(matches!(err.into_error(), Error::InvalidMessageFormat(_)));
+
+        let err = handler
+            .validate_presence_subscription(&app, &sub_req("presence-room", None, Some("not-json")))
+            .await
+            .unwrap_err();
+        assert_eq!(err.kind(), SubscriptionErrorKind::ValidationFailed);
+        assert_eq!(err.error_type(), "validation_failed");
+        assert!(matches!(err.into_error(), Error::InvalidMessageFormat(_)));
+
+        // Missing socket state during subscription -> SubscriptionFailed
+        let err = handler
+            .validate_subscription_request(&socket_id, &app, &sub_req("[meta]news", None, None))
+            .await
+            .unwrap_err();
+        assert_eq!(err.kind(), SubscriptionErrorKind::SubscriptionFailed);
+        assert_eq!(err.error_type(), "subscription_failed");
+        assert!(matches!(err.into_error(), Error::ConnectionNotFound));
+
+        let err = handler
+            .subscribe_request(&socket_id, &app, sub_req("public-room", None, None))
+            .await
+            .unwrap_err();
+        assert!(matches!(err, Error::ConnectionNotFound));
+    }
 }

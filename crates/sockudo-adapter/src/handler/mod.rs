@@ -56,7 +56,9 @@ use sockudo_protocol::messages::{MessageData, PusherMessage, is_ai_event};
 use sockudo_protocol::{AppendMode, ProtocolVersion, WireFormat};
 use sockudo_webhook::WebhookIntegration;
 
-use crate::handler::types::{ClientEventRequest, SignInRequest, SubscriptionRequest};
+use crate::handler::types::{
+    ClientEventRequest, SignInRequest, SubscriptionErrorKind, SubscriptionRequest,
+};
 use dashmap::DashMap;
 use sockudo_ws::Message;
 use sockudo_ws::axum_integration::{WebSocket, WebSocketReader, WebSocketWriter};
@@ -1405,6 +1407,11 @@ impl ConnectionHandler {
                             .as_ref()
                             .and_then(MessageData::channel_name)
                             .map(Cow::into_owned);
+                        self.record_channel_subscription_error(
+                            &app_config.id,
+                            channel.as_deref(),
+                            SubscriptionErrorKind::ValidationFailed.as_str(),
+                        );
                         return Err(MessageError::with_channel(error, channel, &app_config));
                     }
                 };

@@ -142,6 +142,15 @@ pub trait MetricsInterface: Send + Sync {
     /// Track a channel unsubscription
     fn mark_channel_unsubscription(&self, app_id: &str, channel_type: &str);
 
+    /// Track a rejected channel subscription attempt
+    fn mark_channel_subscription_error(
+        &self,
+        _app_id: &str,
+        _channel_type: &str,
+        _error_type: &str,
+    ) {
+    }
+
     /// Track a channel activation
     fn mark_channel_activated(&self, _app_id: &str, _channel_type: &str) {}
 

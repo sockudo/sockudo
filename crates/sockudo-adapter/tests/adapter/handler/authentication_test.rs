@@ -1,5 +1,5 @@
 use crate::mocks::connection_handler_mock::create_test_connection_handler;
-use sockudo_adapter::handler::types::SubscriptionRequest;
+use sockudo_adapter::handler::types::{SubscriptionError, SubscriptionRequest};
 use sockudo_core::app::App;
 use sockudo_core::error::Error;
 use sockudo_core::token::Token;
@@ -82,9 +82,11 @@ async fn test_verify_channel_authentication_private_channel_no_auth() {
         let result = handler
             .verify_channel_authentication(&app_config, &socket_id, &request)
             .await;
+        let err = result.expect_err(&format!("expected missing-auth error for {channel}"));
+        assert_eq!(err.error_type(), "authentication_required");
         assert!(
-            matches!(result, Err(Error::Auth(_))),
-            "expected Err(Error::Auth) for missing auth on {channel}, got {result:?}"
+            matches!(err.into_error(), Error::Auth(_)),
+            "expected Err(Error::Auth) for missing auth on {channel}"
         );
     }
 }
@@ -114,9 +116,11 @@ async fn test_verify_channel_authentication_rejects_invalid_signature_immediatel
         let result = handler
             .verify_channel_authentication(&app_config, &socket_id, &request)
             .await;
+        let err = result.expect_err(&format!("expected invalid-signature error for {channel}"));
+        assert_eq!(err.error_type(), "authentication_failed");
         assert!(
-            matches!(result, Err(Error::Auth(_))),
-            "expected Err(Error::Auth) for invalid signature on {channel}, got {result:?}"
+            matches!(err.into_error(), Error::Auth(_)),
+            "expected Err(Error::Auth) for invalid signature on {channel}"
         );
     }
 }
@@ -252,26 +256,20 @@ async fn test_verify_channel_authentication_meta_channels_enforce_underlying_aut
         "[meta]presence-cache-room",
     ] {
         let missing_auth = meta_sub_request(channel, None, None);
-        assert!(
-            matches!(
-                handler
-                    .verify_channel_authentication(&app_config, &socket_id, &missing_auth)
-                    .await,
-                Err(Error::Auth(_))
-            ),
-            "missing auth must be rejected for {channel}"
-        );
+        let missing_err = handler
+            .verify_channel_authentication(&app_config, &socket_id, &missing_auth)
+            .await
+            .expect_err(&format!("missing auth must be rejected for {channel}"));
+        assert_eq!(missing_err.error_type(), "authentication_required");
+        assert!(matches!(missing_err.into_error(), Error::Auth(_)));
 
         let bogus_auth = meta_sub_request(channel, Some("app-key:bogus".to_string()), None);
-        assert!(
-            matches!(
-                handler
-                    .verify_channel_authentication(&app_config, &socket_id, &bogus_auth)
-                    .await,
-                Err(Error::Auth(_))
-            ),
-            "bogus auth must be rejected for {channel}"
-        );
+        let bogus_err = handler
+            .verify_channel_authentication(&app_config, &socket_id, &bogus_auth)
+            .await
+            .expect_err(&format!("bogus auth must be rejected for {channel}"));
+        assert_eq!(bogus_err.error_type(), "authentication_failed");
+        assert!(matches!(bogus_err.into_error(), Error::Auth(_)));
 
         let valid_auth = expected_auth(&app_config, &socket_id, channel, None);
         let valid_request = meta_sub_request(channel, Some(valid_auth), None);
@@ -291,7 +289,8 @@ async fn test_verify_channel_authentication_meta_channels_enforce_underlying_aut
     assert!(matches!(
         handler
             .verify_channel_authentication(&app_config, &socket_id, &cross_channel_request)
-            .await,
+            .await
+            .map_err(SubscriptionError::into_error),
         Err(Error::Auth(_))
     ));
 
@@ -341,7 +340,7 @@ async fn test_verify_channel_authentication_server_to_user_requires_matching_ide
             mock_handler
                 .verify_channel_authentication(&app_config, &unregistered_socket, &request)
                 .await,
-            Err(Error::Auth(_))
+            Err(err) if err.error_type() == "authentication_required"
         ),
         "unregistered socket must be denied on #server-to-user-*"
     );
@@ -407,7 +406,7 @@ async fn test_verify_channel_authentication_server_to_user_requires_matching_ide
             handler
                 .verify_channel_authentication(&app_config, &socket_id, &request)
                 .await,
-            Err(Error::Auth(_))
+            Err(err) if err.error_type() == "authentication_required"
         ));
 
         // Direct ChannelManager::subscribe_local with is_authenticated=false must also fail.
@@ -437,7 +436,7 @@ async fn test_verify_channel_authentication_server_to_user_requires_matching_ide
             handler
                 .verify_channel_authentication(&app_config, &socket_id, &request)
                 .await,
-            Err(Error::Auth(_))
+            Err(err) if err.error_type() == "authentication_required"
         ));
 
         // Wrong authenticated user must fail closed.
@@ -459,7 +458,7 @@ async fn test_verify_channel_authentication_server_to_user_requires_matching_ide
             handler
                 .verify_channel_authentication(&app_config, &socket_id, &request)
                 .await,
-            Err(Error::Auth(_))
+            Err(err) if err.error_type() == "authorization_denied"
         ));
 
         // Matching authenticated user succeeds without a per-channel HMAC auth signature.
