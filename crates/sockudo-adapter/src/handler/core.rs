@@ -161,7 +161,7 @@ impl ConnectionHandler {
         Ok(())
     }
 
-    async fn send_unsubscribe_count_notifications(
+    pub(super) async fn send_unsubscribe_count_notifications(
         &self,
         app_config: &App,
         channel_name: &str,

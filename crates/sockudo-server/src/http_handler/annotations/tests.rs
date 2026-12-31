@@ -660,3 +660,506 @@ async fn annotation_subscribe_rejects_socket_id_in_api_role() {
     let text = String::from_utf8(body.to_vec()).unwrap();
     assert!(text.contains("omit socket_id"));
 }
+
+#[tokio::test]
+async fn annotation_publish_enforces_server_to_user_channel_actor_auth() {
+    let store = Arc::new(MemoryVersionStore::new());
+    let (handler, _adapter, app_manager) = test_versioned_handler_harness(100, store.clone());
+    let app = test_annotation_app();
+    let channel = "#server-to-user-alice";
+
+    store
+        .append_version(test_versioned_record_on_channel(
+            channel,
+            "alice",
+            "msg:stu-1",
+            "00000000000000000001:test:00000000000000000001",
+            10,
+            1,
+            "hello alice",
+        ))
+        .await
+        .unwrap();
+
+    let publish_caps = ConnectionCapabilities {
+        publish: Some(vec![channel.to_string()]),
+        annotation_publish: Some(vec![channel.to_string()]),
+        ..Default::default()
+    };
+
+    // Wrong signed-in user must be rejected even with publish + annotation-publish capabilities.
+    let wrong_user_socket = SocketId::from_string("31.31").unwrap();
+    attach_signed_in_mutation_actor(
+        &handler,
+        app_manager.clone(),
+        &app,
+        wrong_user_socket,
+        "bob",
+        publish_caps.clone(),
+    )
+    .await;
+
+    let wrong_user_response = match publish_annotation(
+        Path(VersionMutationPath {
+            app_id: "app-1".to_string(),
+            channel_name: channel.to_string(),
+            message_serial: "msg:stu-1".to_string(),
+        }),
+        Extension(app.clone()),
+        State(handler.clone()),
+        Json(PublishAnnotationRequest {
+            annotation_type: "reactions:distinct.v1".to_string(),
+            name: Some("thumbsup".to_string()),
+            client_id: Some("bob".to_string()),
+            socket_id: Some(wrong_user_socket.to_string()),
+            count: None,
+            data: None,
+            encoding: None,
+        }),
+    )
+    .await
+    {
+        Err(err) => err.into_response(),
+        Ok(_) => panic!("expected wrong-user socket to be rejected on server-to-user channel"),
+    };
+    assert_eq!(wrong_user_response.status(), StatusCode::UNAUTHORIZED);
+    let wrong_user_body = String::from_utf8(
+        axum::body::to_bytes(wrong_user_response.into_body(), usize::MAX)
+            .await
+            .unwrap()
+            .to_vec(),
+    )
+    .unwrap();
+    assert!(
+        wrong_user_body.contains("not authorized for server-to-user channel"),
+        "unexpected body: {wrong_user_body}"
+    );
+
+    // Presence-only socket carrying fallback user_id = "alice" must be rejected.
+    let presence_socket = SocketId::from_string("32.32").unwrap();
+    attach_presence_only_actor(
+        &handler,
+        app_manager.clone(),
+        &app,
+        presence_socket,
+        "alice",
+        publish_caps.clone(),
+    )
+    .await;
+
+    let presence_response = match publish_annotation(
+        Path(VersionMutationPath {
+            app_id: "app-1".to_string(),
+            channel_name: channel.to_string(),
+            message_serial: "msg:stu-1".to_string(),
+        }),
+        Extension(app.clone()),
+        State(handler.clone()),
+        Json(PublishAnnotationRequest {
+            annotation_type: "reactions:distinct.v1".to_string(),
+            name: Some("thumbsup".to_string()),
+            client_id: Some("alice".to_string()),
+            socket_id: Some(presence_socket.to_string()),
+            count: None,
+            data: None,
+            encoding: None,
+        }),
+    )
+    .await
+    {
+        Err(err) => err.into_response(),
+        Ok(_) => panic!("expected presence-only socket to be rejected on server-to-user channel"),
+    };
+    assert_eq!(presence_response.status(), StatusCode::UNAUTHORIZED);
+    let presence_body = String::from_utf8(
+        axum::body::to_bytes(presence_response.into_body(), usize::MAX)
+            .await
+            .unwrap()
+            .to_vec(),
+    )
+    .unwrap();
+    assert!(
+        presence_body.contains("not authorized for server-to-user channel"),
+        "unexpected body: {presence_body}"
+    );
+
+    // Matching signed-in owner succeeds.
+    let owner_socket = SocketId::from_string("33.33").unwrap();
+    attach_signed_in_mutation_actor(
+        &handler,
+        app_manager,
+        &app,
+        owner_socket,
+        "alice",
+        publish_caps,
+    )
+    .await;
+
+    let owner_response = publish_annotation(
+        Path(VersionMutationPath {
+            app_id: "app-1".to_string(),
+            channel_name: channel.to_string(),
+            message_serial: "msg:stu-1".to_string(),
+        }),
+        Extension(app.clone()),
+        State(handler.clone()),
+        Json(PublishAnnotationRequest {
+            annotation_type: "reactions:distinct.v1".to_string(),
+            name: Some("thumbsup".to_string()),
+            client_id: Some("alice".to_string()),
+            socket_id: Some(owner_socket.to_string()),
+            count: None,
+            data: None,
+            encoding: None,
+        }),
+    )
+    .await
+    .unwrap()
+    .into_response();
+    assert_eq!(owner_response.status(), StatusCode::OK);
+
+    // Trusted server request without socket_id still succeeds.
+    let trusted_response = publish_annotation(
+        Path(VersionMutationPath {
+            app_id: "app-1".to_string(),
+            channel_name: channel.to_string(),
+            message_serial: "msg:stu-1".to_string(),
+        }),
+        Extension(app),
+        State(handler),
+        Json(PublishAnnotationRequest {
+            annotation_type: "reactions:total.v1".to_string(),
+            name: None,
+            client_id: None,
+            socket_id: None,
+            count: None,
+            data: None,
+            encoding: None,
+        }),
+    )
+    .await
+    .unwrap()
+    .into_response();
+    assert_eq!(trusted_response.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn annotation_delete_enforces_server_to_user_channel_actor_auth() {
+    let store = Arc::new(MemoryVersionStore::new());
+    let (handler, _adapter, app_manager) = test_versioned_handler_harness(100, store);
+    let app = test_annotation_app();
+    let channel = "#server-to-user-alice";
+
+    for (id, serial) in [("ann-stu-1", "ann:stu-1"), ("ann-stu-2", "ann:stu-2")] {
+        handler
+            .annotation_store()
+            .append_event(StoredAnnotationEvent {
+                app_id: "app-1".to_string(),
+                channel_id: channel.to_string(),
+                stored_at_ms: sockudo_core::history::now_ms(),
+                annotation: Annotation {
+                    id: AnnotationId::new(id).unwrap(),
+                    action: AnnotationAction::Create,
+                    serial: AnnotationSerial::new(serial).unwrap(),
+                    message_serial: MessageSerial::new("msg:stu-1").unwrap(),
+                    annotation_type: AnnotationType::new("reactions:distinct.v1").unwrap(),
+                    name: Some("thumbsup".to_string()),
+                    client_id: Some("alice".to_string()),
+                    count: None,
+                    data: None,
+                    encoding: None,
+                    timestamp: sockudo_core::history::now_ms(),
+                },
+            })
+            .await
+            .unwrap();
+    }
+
+    // Wrong signed-in user must be rejected even with annotation-delete-any capability.
+    let wrong_user_socket = SocketId::from_string("34.34").unwrap();
+    attach_signed_in_mutation_actor(
+        &handler,
+        app_manager.clone(),
+        &app,
+        wrong_user_socket,
+        "bob",
+        ConnectionCapabilities {
+            annotation_delete_any: Some(vec![channel.to_string()]),
+            ..Default::default()
+        },
+    )
+    .await;
+
+    let wrong_user_response = match delete_annotation(
+        Path(AnnotationMutationPath {
+            app_id: "app-1".to_string(),
+            channel_name: channel.to_string(),
+            message_serial: "msg:stu-1".to_string(),
+            annotation_serial: "ann:stu-1".to_string(),
+        }),
+        Query(HashMap::from([(
+            "socket_id".to_string(),
+            wrong_user_socket.to_string(),
+        )])),
+        Extension(app.clone()),
+        State(handler.clone()),
+    )
+    .await
+    {
+        Err(err) => err.into_response(),
+        Ok(_) => panic!("expected wrong-user socket to be rejected on server-to-user channel"),
+    };
+    assert_eq!(wrong_user_response.status(), StatusCode::UNAUTHORIZED);
+    let wrong_user_body = String::from_utf8(
+        axum::body::to_bytes(wrong_user_response.into_body(), usize::MAX)
+            .await
+            .unwrap()
+            .to_vec(),
+    )
+    .unwrap();
+    assert!(
+        wrong_user_body.contains("not authorized for server-to-user channel"),
+        "unexpected body: {wrong_user_body}"
+    );
+
+    // Presence-only socket carrying fallback user_id = "alice" must be rejected.
+    let presence_socket = SocketId::from_string("35.35").unwrap();
+    attach_presence_only_actor(
+        &handler,
+        app_manager.clone(),
+        &app,
+        presence_socket,
+        "alice",
+        ConnectionCapabilities {
+            annotation_delete_own: Some(vec![channel.to_string()]),
+            annotation_delete_any: Some(vec![channel.to_string()]),
+            ..Default::default()
+        },
+    )
+    .await;
+
+    let presence_response = match delete_annotation(
+        Path(AnnotationMutationPath {
+            app_id: "app-1".to_string(),
+            channel_name: channel.to_string(),
+            message_serial: "msg:stu-1".to_string(),
+            annotation_serial: "ann:stu-1".to_string(),
+        }),
+        Query(HashMap::from([(
+            "socket_id".to_string(),
+            presence_socket.to_string(),
+        )])),
+        Extension(app.clone()),
+        State(handler.clone()),
+    )
+    .await
+    {
+        Err(err) => err.into_response(),
+        Ok(_) => panic!("expected presence-only socket to be rejected on server-to-user channel"),
+    };
+    assert_eq!(presence_response.status(), StatusCode::UNAUTHORIZED);
+    let presence_body = String::from_utf8(
+        axum::body::to_bytes(presence_response.into_body(), usize::MAX)
+            .await
+            .unwrap()
+            .to_vec(),
+    )
+    .unwrap();
+    assert!(
+        presence_body.contains("not authorized for server-to-user channel"),
+        "unexpected body: {presence_body}"
+    );
+
+    // Matching signed-in owner succeeds.
+    let owner_socket = SocketId::from_string("36.36").unwrap();
+    attach_signed_in_mutation_actor(
+        &handler,
+        app_manager,
+        &app,
+        owner_socket,
+        "alice",
+        ConnectionCapabilities {
+            annotation_delete_own: Some(vec![channel.to_string()]),
+            ..Default::default()
+        },
+    )
+    .await;
+
+    let owner_response = delete_annotation(
+        Path(AnnotationMutationPath {
+            app_id: "app-1".to_string(),
+            channel_name: channel.to_string(),
+            message_serial: "msg:stu-1".to_string(),
+            annotation_serial: "ann:stu-1".to_string(),
+        }),
+        Query(HashMap::from([(
+            "socket_id".to_string(),
+            owner_socket.to_string(),
+        )])),
+        Extension(app.clone()),
+        State(handler.clone()),
+    )
+    .await
+    .unwrap()
+    .into_response();
+    assert_eq!(owner_response.status(), StatusCode::OK);
+
+    // Trusted server request without socket_id still succeeds.
+    let trusted_response = delete_annotation(
+        Path(AnnotationMutationPath {
+            app_id: "app-1".to_string(),
+            channel_name: channel.to_string(),
+            message_serial: "msg:stu-1".to_string(),
+            annotation_serial: "ann:stu-2".to_string(),
+        }),
+        Query(HashMap::new()),
+        Extension(app),
+        State(handler),
+    )
+    .await
+    .unwrap()
+    .into_response();
+    assert_eq!(trusted_response.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn annotation_subscribe_enforces_server_to_user_channel_actor_auth() {
+    let store = Arc::new(MemoryVersionStore::new());
+    let (handler, _adapter, app_manager) = test_versioned_handler_harness(100, store.clone());
+    let app = test_annotation_app();
+    let channel = "#server-to-user-alice";
+
+    store
+        .append_version(test_versioned_record_on_channel(
+            channel,
+            "alice",
+            "msg:stu-1",
+            "00000000000000000001:test:00000000000000000001",
+            10,
+            1,
+            "hello alice",
+        ))
+        .await
+        .unwrap();
+
+    let subscribe_caps = ConnectionCapabilities {
+        subscribe: Some(vec![channel.to_string()]),
+        annotation_subscribe: Some(vec![channel.to_string()]),
+        ..Default::default()
+    };
+    let query = |socket_id: Option<String>| AnnotationEventsQuery {
+        annotation_type: None,
+        limit: None,
+        from_serial: None,
+        socket_id,
+    };
+
+    // Wrong signed-in user must be rejected even with subscribe + annotation-subscribe capabilities.
+    let wrong_user_socket = SocketId::from_string("41.41").unwrap();
+    attach_signed_in_mutation_actor(
+        &handler,
+        app_manager.clone(),
+        &app,
+        wrong_user_socket,
+        "bob",
+        subscribe_caps.clone(),
+    )
+    .await;
+
+    let wrong_user_response = match channel_message_annotations(
+        Path(VersionMutationPath {
+            app_id: "app-1".to_string(),
+            channel_name: channel.to_string(),
+            message_serial: "msg:stu-1".to_string(),
+        }),
+        Query(query(Some(wrong_user_socket.to_string()))),
+        Extension(app.clone()),
+        State(handler.clone()),
+    )
+    .await
+    {
+        Err(err) => err.into_response(),
+        Ok(_) => panic!("expected wrong-user socket to be rejected on server-to-user channel"),
+    };
+    assert_eq!(wrong_user_response.status(), StatusCode::UNAUTHORIZED);
+    let body = axum::body::to_bytes(wrong_user_response.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let text = String::from_utf8(body.to_vec()).unwrap();
+    assert!(
+        text.contains("not authorized for server-to-user channel"),
+        "unexpected body: {text}"
+    );
+
+    // Presence-only socket carrying fallback user_id = "alice" must be rejected.
+    let presence_socket = SocketId::from_string("42.42").unwrap();
+    attach_presence_only_actor(
+        &handler,
+        app_manager.clone(),
+        &app,
+        presence_socket,
+        "alice",
+        subscribe_caps.clone(),
+    )
+    .await;
+
+    let presence_response = match channel_message_annotations(
+        Path(VersionMutationPath {
+            app_id: "app-1".to_string(),
+            channel_name: channel.to_string(),
+            message_serial: "msg:stu-1".to_string(),
+        }),
+        Query(query(Some(presence_socket.to_string()))),
+        Extension(app.clone()),
+        State(handler.clone()),
+    )
+    .await
+    {
+        Err(err) => err.into_response(),
+        Ok(_) => panic!("expected presence-only socket to be rejected on server-to-user channel"),
+    };
+    assert_eq!(presence_response.status(), StatusCode::UNAUTHORIZED);
+
+    // Matching signed-in owner succeeds.
+    let owner_socket = SocketId::from_string("43.43").unwrap();
+    attach_signed_in_mutation_actor(
+        &handler,
+        app_manager,
+        &app,
+        owner_socket,
+        "alice",
+        subscribe_caps,
+    )
+    .await;
+
+    let owner_response = channel_message_annotations(
+        Path(VersionMutationPath {
+            app_id: "app-1".to_string(),
+            channel_name: channel.to_string(),
+            message_serial: "msg:stu-1".to_string(),
+        }),
+        Query(query(Some(owner_socket.to_string()))),
+        Extension(app.clone()),
+        State(handler.clone()),
+    )
+    .await
+    .unwrap()
+    .into_response();
+    assert_eq!(owner_response.status(), StatusCode::OK);
+
+    // Trusted server request without socket_id still succeeds.
+    let trusted_response = channel_message_annotations(
+        Path(VersionMutationPath {
+            app_id: "app-1".to_string(),
+            channel_name: channel.to_string(),
+            message_serial: "msg:stu-1".to_string(),
+        }),
+        Query(query(None)),
+        Extension(app),
+        State(handler),
+    )
+    .await
+    .unwrap()
+    .into_response();
+    assert_eq!(trusted_response.status(), StatusCode::OK);
+}

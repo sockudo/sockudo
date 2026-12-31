@@ -54,17 +54,27 @@ impl V1Targets {
 /// Resolve the V1 and V2 targets of a publish. V1 targets from a shared
 /// snapshot still contain `except`; the V1 send skips it. V2 targets are owned
 /// because the V2 path filters them in place.
-pub(super) fn resolve_channel_targets(
+pub(super) async fn resolve_channel_targets(
     namespace: &Namespace,
     channel: &str,
     except: Option<&SocketId>,
 ) -> Result<(V1Targets, Vec<WebSocketRef>)> {
-    if let Some(user_id) = channel.strip_prefix("#server-to-user-") {
-        let (v1, v2) = namespace
-            .get_user_sockets(user_id)?
-            .into_iter()
-            .filter(|socket| except != Some(socket.get_socket_id_sync()))
-            .partition(|s| s.protocol_version == sockudo_protocol::ProtocolVersion::V1);
+    if let Some(user_id) = sockudo_core::utils::server_to_user_channel_id(channel) {
+        let mut v1 = Vec::new();
+        let mut v2 = Vec::new();
+        for socket in namespace.get_user_sockets(user_id)? {
+            if except == Some(socket.get_socket_id_sync()) {
+                continue;
+            }
+            if socket.get_authenticated_user_id().await.as_deref() != Some(user_id) {
+                continue;
+            }
+            if socket.protocol_version == sockudo_protocol::ProtocolVersion::V1 {
+                v1.push(socket);
+            } else {
+                v2.push(socket);
+            }
+        }
         return Ok((V1Targets::Owned(v1), v2));
     }
     if let Some(snapshot) = namespace.channel_socket_snapshot(channel) {
@@ -283,7 +293,8 @@ impl ConnectionManager for LocalAdapter {
             return Ok(());
         };
 
-        let (v1_targets, v2_target_sockets) = resolve_channel_targets(&namespace, channel, except)?;
+        let (v1_targets, v2_target_sockets) =
+            resolve_channel_targets(&namespace, channel, except).await?;
 
         if !is_v2_only_protocol_event(&message) {
             self.send_to_v1_sockets(v1_targets.sockets(), except, &message)?;
@@ -334,7 +345,8 @@ impl ConnectionManager for LocalAdapter {
             return Ok(());
         };
 
-        let (v1_targets, v2_target_sockets) = resolve_channel_targets(&namespace, channel, except)?;
+        let (v1_targets, v2_target_sockets) =
+            resolve_channel_targets(&namespace, channel, except).await?;
 
         if !is_v2_annotation_protocol_event(&message) {
             self.send_to_v1_sockets(v1_targets.sockets(), except, &message)?;

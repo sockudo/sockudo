@@ -183,6 +183,13 @@ async fn resolve_annotation_publish_actor(
         }
 
         let actor_client_id = connection.get_user_id().await;
+        if let Some(target_user_id) = sockudo_core::utils::server_to_user_channel_id(channel)
+            && connection.get_authenticated_user_id().await.as_deref() != Some(target_user_id)
+        {
+            return Err(AppError::ApiAuthFailed(format!(
+                "Annotation actor socket is not authorized for server-to-user channel '{channel}'"
+            )));
+        }
         if let Some(requested_client_id) = requested_client_id
             && actor_client_id.as_deref() != Some(requested_client_id)
         {
@@ -242,6 +249,13 @@ async fn authorize_annotation_delete(
     }
 
     let actor_client_id = connection.get_user_id().await;
+    if let Some(target_user_id) = sockudo_core::utils::server_to_user_channel_id(channel)
+        && connection.get_authenticated_user_id().await.as_deref() != Some(target_user_id)
+    {
+        return Err(AppError::ApiAuthFailed(format!(
+            "Annotation actor socket is not authorized for server-to-user channel '{channel}'"
+        )));
+    }
     let capabilities = connection.get_connection_capabilities().await;
     let any_allowed = capabilities
         .as_ref()
@@ -294,6 +308,14 @@ async fn authorize_annotation_subscribe(
         return Err(AppError::ApiAuthFailed(
             "Annotation subscriber socket must use protocol V2".to_string(),
         ));
+    }
+
+    if let Some(target_user_id) = sockudo_core::utils::server_to_user_channel_id(channel)
+        && connection.get_authenticated_user_id().await.as_deref() != Some(target_user_id)
+    {
+        return Err(AppError::ApiAuthFailed(format!(
+            "Annotation subscriber socket is not authorized for server-to-user channel '{channel}'"
+        )));
     }
 
     if connection

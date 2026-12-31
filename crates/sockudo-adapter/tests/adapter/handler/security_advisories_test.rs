@@ -13,14 +13,17 @@ use sockudo_adapter::ConnectionManager;
 use sockudo_adapter::channel_manager::ChannelManager;
 use sockudo_adapter::handler::ConnectionHandler;
 use sockudo_adapter::local_adapter::LocalAdapter;
+use sockudo_adapter::test_support::CapturingWebhookQueue;
 use sockudo_app::memory_app_manager::MemoryAppManager;
 use sockudo_core::app::{App, AppHistoryConfig, AppManager, AppPolicy, ChannelNamespace};
 use sockudo_core::history::{HistoryStore, MemoryHistoryStore, MemoryHistoryStoreConfig};
 use sockudo_core::options::ServerOptions;
 use sockudo_core::version_store::{MemoryVersionStore, VersionStore};
+use sockudo_core::webhook_types::{Webhook, WebhookFilter};
 use sockudo_core::websocket::{ConnectionCapabilities, SocketId, UserInfo};
 use sockudo_protocol::messages::{MessageData, PusherMessage};
 use sockudo_protocol::{AppendMode, ProtocolVersion, WireFormat};
+use sockudo_webhook::integration::{QueueManager, WebhookConfig, WebhookIntegration};
 use sockudo_ws::axum_integration::WebSocket;
 use sockudo_ws::client::WebSocketClient;
 use sockudo_ws::{Config as WsConfig, Http1, Message, Stream as WsStream, WebSocketStream};
@@ -1428,4 +1431,747 @@ async fn meta_channel_enforces_connection_capabilities() {
         .await;
     granted.expect_error("out-of-scope meta channel").await;
     granted.assert_alive().await;
+}
+
+// ---------------------------------------------------------------------------
+// #server-to-user-* authorization across subscribe, rewind, history, resume,
+// and annotation summary snapshots (V1 and V2)
+// ---------------------------------------------------------------------------
+
+async fn build_server_to_user_harness() -> (Harness, Arc<MemoryVersionStore>) {
+    let (harness, version_store, _metrics) = build_server_to_user_harness_with_metrics().await;
+    (harness, version_store)
+}
+
+async fn build_server_to_user_harness_with_metrics() -> (
+    Harness,
+    Arc<MemoryVersionStore>,
+    Arc<crate::mocks::connection_handler_mock::MockMetricsInterface>,
+) {
+    let mut app = test_app("app");
+    app.policy.features.enable_user_authentication = Some(true);
+    app.policy.channels.annotations_enabled = Some(true);
+    app.policy.history = Some(AppHistoryConfig {
+        enabled: Some(true),
+        rewind_enabled: Some(true),
+        retention_window_seconds: None,
+        max_messages_per_channel: None,
+        max_bytes_per_channel: None,
+    });
+
+    let other_app = test_app("other-app");
+    let app_manager = Arc::new(MemoryAppManager::new());
+    app_manager.create_app(app.clone()).await.unwrap();
+    app_manager.create_app(other_app.clone()).await.unwrap();
+
+    let mut options = recovery_options();
+    options.history.enabled = true;
+    options.versioned_messages.enabled = true;
+    options.annotations.enabled = true;
+
+    let adapter = Arc::new(LocalAdapter::new());
+    adapter.init().await;
+    let history_store = Arc::new(MemoryHistoryStore::new(MemoryHistoryStoreConfig::default()));
+    let version_store = Arc::new(MemoryVersionStore::new());
+    let annotation_store = Arc::new(sockudo_core::annotations::MemoryAnnotationStore::new());
+    let metrics = Arc::new(crate::mocks::connection_handler_mock::MockMetricsInterface::new());
+
+    let handler = ConnectionHandler::builder(
+        app_manager as Arc<dyn AppManager + Send + Sync>,
+        adapter.clone() as Arc<dyn ConnectionManager + Send + Sync>,
+        Arc::new(MockCacheManager::new()),
+        options,
+    )
+    .local_adapter(adapter)
+    .metrics(metrics.clone() as Arc<dyn sockudo_core::metrics::MetricsInterface + Send + Sync>)
+    .history_store(history_store)
+    .version_store(version_store.clone())
+    .annotation_store(annotation_store)
+    .build();
+
+    (
+        Harness {
+            handler,
+            app,
+            other_app,
+        },
+        version_store,
+        metrics,
+    )
+}
+
+impl Client {
+    async fn signin_as(&mut self, app: &App, user_id: &str) {
+        let user_data = json!({ "id": user_id }).to_string();
+        let token = sockudo_core::token::Token::new(app.key.clone(), app.secret.clone());
+        let signature = token.sign(&format!("{}::user::{user_data}", self.socket_id));
+        let auth = format!("{}:{signature}", app.key);
+        self.send_prefixed("signin", json!({ "auth": auth, "user_data": user_data }))
+            .await;
+        let frame = self.recv().await.expect("signin_success response");
+        assert!(
+            event_is(&frame, "signin_success"),
+            "expected signin_success for {user_id}, got {frame:?}"
+        );
+    }
+
+    async fn send_channel_history(&mut self, channel: &str) {
+        let data = json!({ "channel": channel }).to_string();
+        self.send_prefixed("channel_history", Value::from(data.as_str()))
+            .await;
+    }
+
+    async fn expect_auth_error(&mut self, context: &str) -> Value {
+        let frame = self.expect_error(context).await;
+        assert_eq!(
+            frame_data(&frame)["code"].as_u64(),
+            Some(4009),
+            "expected auth error code 4009 for {context}, got {frame:?}"
+        );
+        frame
+    }
+
+    async fn expect_not_subscribed_error(&mut self, context: &str) -> Value {
+        let frame = self.expect_error(context).await;
+        assert_eq!(
+            frame_data(&frame)["code"].as_u64(),
+            Some(4301),
+            "expected not-subscribed error code 4301 for {context}, got {frame:?}"
+        );
+        frame
+    }
+
+    async fn subscribe_presence_as(&mut self, app: &App, channel: &str, user_id: &str) {
+        let channel_data = json!({ "user_id": user_id }).to_string();
+        let auth = self.auth_for(app, channel, Some(&channel_data));
+        self.send_prefixed(
+            "subscribe",
+            json!({
+                "channel": channel,
+                "auth": auth,
+                "channel_data": channel_data,
+            }),
+        )
+        .await;
+        self.expect_subscribed(channel).await;
+    }
+}
+
+async fn seed_server_to_user_channel_with_annotation(
+    harness: &Harness,
+    version_store: &MemoryVersionStore,
+    channel: &str,
+) -> String {
+    publish(harness, &harness.app, channel, "private-alert", "stu-msg-1").await;
+
+    let stream = version_store
+        .stream_state(&harness.app.id, channel)
+        .await
+        .unwrap();
+    let stream_id = stream
+        .stream_id
+        .expect("version store must materialize stream_id");
+
+    let latest = version_store
+        .latest_by_history(&harness.app.id, channel)
+        .await
+        .unwrap();
+    let first = latest
+        .first()
+        .expect("published server-to-user message must be stored");
+
+    harness
+        .handler
+        .publish_annotation_runtime(
+            sockudo_adapter::handler::annotations::PublishAnnotationRuntimeRequest {
+                app: harness.app.clone(),
+                channel: channel.to_string(),
+                message_serial: first.message_serial().clone(),
+                annotation_type: sockudo_core::annotations::AnnotationType::new(
+                    "reaction:distinct.v1",
+                )
+                .unwrap(),
+                id: None,
+                name: Some("secret-badge".to_string()),
+                client_id: Some("system".to_string()),
+                count: None,
+                data: None,
+                encoding: None,
+            },
+        )
+        .await
+        .unwrap();
+
+    stream_id
+}
+
+#[tokio::test]
+async fn server_to_user_channel_blocks_unauthenticated_and_wrong_user_on_v1_and_v2() {
+    let (harness, version_store) = build_server_to_user_harness().await;
+    let victim_channel = "#server-to-user-victim";
+    let stream_id =
+        seed_server_to_user_channel_with_annotation(&harness, &version_store, victim_channel).await;
+
+    // 1. Unauthenticated V1 client cannot subscribe or resume victim's channel.
+    let mut unauth_v1 = connect(&harness.handler, &harness.app, ProtocolVersion::V1).await;
+    for channel in [
+        victim_channel,
+        "#server-to-user-",
+        "#other",
+        "private-#server-to-user-victim",
+    ] {
+        unauth_v1
+            .send_prefixed("subscribe", json!({ "channel": channel }))
+            .await;
+        unauth_v1
+            .expect_error(&format!("v1 unauth {channel}"))
+            .await;
+    }
+    unauth_v1
+        .send_resume(json!({ victim_channel: { "stream_id": stream_id, "serial": 0 } }))
+        .await;
+    let v1_unauth_resume = unauth_v1.recv_until("resume_success").await;
+    assert_no_leak(&v1_unauth_resume, &stream_id);
+    unauth_v1
+        .send_prefixed("subscribe", json!({ "channel": victim_channel }))
+        .await;
+    unauth_v1
+        .expect_error("v1 unauth post-resume subscribe")
+        .await;
+    assert!(
+        unauth_v1.drain().await.is_empty(),
+        "unauthenticated V1 client must receive no victim messages"
+    );
+    unauth_v1.assert_alive().await;
+
+    // 2. V1 client signed in as a different user cannot subscribe or resume victim's channel.
+    let mut wrong_v1 = connect(&harness.handler, &harness.app, ProtocolVersion::V1).await;
+    wrong_v1.signin_as(&harness.app, "attacker").await;
+    wrong_v1
+        .send_prefixed("subscribe", json!({ "channel": victim_channel }))
+        .await;
+    wrong_v1.expect_error("v1 wrong user subscribe").await;
+    wrong_v1
+        .send_resume(json!({ victim_channel: { "stream_id": stream_id, "serial": 0 } }))
+        .await;
+    let v1_wrong_resume = wrong_v1.recv_until("resume_success").await;
+    assert_no_leak(&v1_wrong_resume, &stream_id);
+    assert!(wrong_v1.drain().await.is_empty());
+    wrong_v1.assert_alive().await;
+
+    // 3. Unauthenticated V2 client cannot subscribe, rewind, read channel_history, resume, or
+    //    observe annotation summary snapshots on victim's channel.
+    let mut unauth_v2 = connect(&harness.handler, &harness.app, ProtocolVersion::V2).await;
+    for payload in [
+        json!({ "channel": victim_channel }),
+        json!({ "channel": victim_channel, "rewind": 10 }),
+        json!({ "channel": victim_channel, "modes": ["ANNOTATION_SUBSCRIBE"] }),
+        json!({ "channel": "#server-to-user-" }),
+        json!({ "channel": "#other" }),
+    ] {
+        unauth_v2.send_prefixed("subscribe", payload).await;
+        unauth_v2.expect_error("v2 unauth subscribe").await;
+    }
+    unauth_v2.send_channel_history(victim_channel).await;
+    unauth_v2
+        .expect_not_subscribed_error("v2 unauth channel_history")
+        .await;
+    unauth_v2
+        .send_resume(json!({ victim_channel: { "stream_id": stream_id, "serial": 0 } }))
+        .await;
+    let v2_unauth_resume = unauth_v2.recv_until("resume_success").await;
+    assert_no_leak(&v2_unauth_resume, &stream_id);
+    let leftover = unauth_v2.drain().await;
+    assert!(
+        leftover.is_empty(),
+        "unauthenticated V2 client leaked frames:\n{}",
+        render(&leftover)
+    );
+    unauth_v2.assert_alive().await;
+
+    // 4. V2 client signed in as a different user (even with wildcard capabilities) is blocked
+    //    across subscribe, rewind, channel_history, resume, and annotation summaries.
+    let mut wrong_v2 = connect(&harness.handler, &harness.app, ProtocolVersion::V2).await;
+    set_user_and_capabilities(
+        &harness,
+        &wrong_v2,
+        "attacker",
+        Some(ConnectionCapabilities {
+            subscribe: Some(vec!["*".to_string()]),
+            history: Some(vec!["*".to_string()]),
+            annotation_subscribe: Some(vec!["*".to_string()]),
+            ..Default::default()
+        }),
+    )
+    .await;
+    wrong_v2
+        .send_prefixed(
+            "subscribe",
+            json!({ "channel": victim_channel, "rewind": 10 }),
+        )
+        .await;
+    wrong_v2
+        .expect_error("v2 wrong user rewind subscribe")
+        .await;
+    wrong_v2.send_channel_history(victim_channel).await;
+    wrong_v2
+        .expect_not_subscribed_error("v2 wrong user channel_history")
+        .await;
+    wrong_v2
+        .send_resume(json!({ victim_channel: { "stream_id": stream_id, "serial": 0 } }))
+        .await;
+    let v2_wrong_resume = wrong_v2.recv_until("resume_success").await;
+    assert_no_leak(&v2_wrong_resume, &stream_id);
+    let leftover = wrong_v2.drain().await;
+    assert!(
+        leftover.is_empty(),
+        "wrong V2 user leaked frames:\n{}",
+        render(&leftover)
+    );
+    wrong_v2.assert_alive().await;
+}
+
+#[tokio::test]
+async fn server_to_user_channel_allows_matching_signed_in_user_on_v1_and_v2() {
+    let (harness, version_store) = build_server_to_user_harness().await;
+    let alice_channel = "#server-to-user-alice";
+    let stream_id =
+        seed_server_to_user_channel_with_annotation(&harness, &version_store, alice_channel).await;
+
+    // 1. Legitimately signed-in V1 user subscribes without per-channel HMAC auth and receives
+    //    live server-to-user publishes.
+    let mut alice_v1 = connect(&harness.handler, &harness.app, ProtocolVersion::V1).await;
+    alice_v1.signin_as(&harness.app, "alice").await;
+    alice_v1.subscribe_public(alice_channel).await;
+
+    // 2. Legitimately signed-in V2 user subscribes with rewind and receives annotation summary
+    //    snapshots, rewound history, and channel_history responses.
+    let mut alice_v2 = connect(&harness.handler, &harness.app, ProtocolVersion::V2).await;
+    alice_v2.signin_as(&harness.app, "alice").await;
+    alice_v2
+        .send_prefixed(
+            "subscribe",
+            json!({ "channel": alice_channel, "rewind": 10 }),
+        )
+        .await;
+    let rewind_frames = alice_v2.recv_until("rewind_complete").await;
+    assert!(
+        rewind_frames
+            .iter()
+            .any(|frame| event_is(frame, "subscription_succeeded")
+                && frame["channel"].as_str() == Some(alice_channel)),
+        "expected subscription_succeeded in:\n{}",
+        render(&rewind_frames)
+    );
+    assert!(
+        rewind_frames.iter().any(|frame| {
+            frame["event"].as_str() == Some(sockudo_protocol::messages::MESSAGE_SUMMARY_EVENT_NAME)
+                && frame["channel"].as_str() == Some(alice_channel)
+                && frame_data(frame)["action"].as_str() == Some("message.summary")
+                && frame_data(frame)["annotations"]["summary"]["reaction:distinct.v1"]
+                    ["secret-badge"]["total"]
+                    .as_u64()
+                    == Some(1)
+        }),
+        "signed-in owner must receive annotation summary snapshot:\n{}",
+        render(&rewind_frames)
+    );
+    assert!(
+        rewind_frames
+            .iter()
+            .any(|frame| frame["channel"].as_str() == Some(alice_channel)
+                && frame.to_string().contains("private-alert")),
+        "signed-in owner must receive rewound message:\n{}",
+        render(&rewind_frames)
+    );
+
+    // Direct channel_history works for the signed-in owner.
+    alice_v2.send_channel_history(alice_channel).await;
+    let history_frame = alice_v2.recv().await.expect("channel_history response");
+    assert!(
+        event_is(&history_frame, "channel_history"),
+        "expected channel_history, got {history_frame:?}"
+    );
+    assert!(
+        history_frame.to_string().contains("private-alert"),
+        "owner channel_history must contain stored message: {history_frame:?}"
+    );
+
+    // Server-side publish reaches both V1 and V2 signed-in sockets.
+    publish(
+        &harness,
+        &harness.app,
+        alice_channel,
+        "live-notice",
+        "stu-msg-2",
+    )
+    .await;
+
+    let v1_live = alice_v1.drain().await;
+    assert!(
+        v1_live
+            .iter()
+            .any(|frame| frame["event"].as_str() == Some("live-notice")
+                && frame["channel"].as_str() == Some(alice_channel)),
+        "V1 owner must receive live server-to-user event:\n{}",
+        render(&v1_live)
+    );
+    let v2_live = alice_v2.drain().await;
+    assert!(
+        v2_live
+            .iter()
+            .any(|frame| frame["channel"].as_str() == Some(alice_channel)
+                && frame.to_string().contains("live-notice")),
+        "V2 owner must receive live server-to-user event:\n{}",
+        render(&v2_live)
+    );
+
+    // Reconnecting owner can resume missed server-to-user messages on V2.
+    let mut alice_reconnected = connect(&harness.handler, &harness.app, ProtocolVersion::V2).await;
+    alice_reconnected.signin_as(&harness.app, "alice").await;
+    alice_reconnected.subscribe_public(alice_channel).await;
+    let _ = alice_reconnected.drain().await;
+    alice_reconnected
+        .send_resume(json!({ alice_channel: { "stream_id": stream_id, "serial": 0 } }))
+        .await;
+    let resumed = alice_reconnected.recv_until("resume_success").await;
+    assert!(
+        resumed
+            .iter()
+            .any(|frame| frame["channel"].as_str() == Some(alice_channel)
+                && frame.to_string().contains("live-notice")),
+        "signed-in owner must recover missed server-to-user messages:\n{}",
+        render(&resumed)
+    );
+    alice_reconnected.assert_alive().await;
+}
+
+#[tokio::test]
+async fn server_to_user_identity_change_and_stale_subscription_fail_closed() {
+    let (harness, version_store) = build_server_to_user_harness().await;
+    let alice_channel = "#server-to-user-alice";
+    let stream_id =
+        seed_server_to_user_channel_with_annotation(&harness, &version_store, alice_channel).await;
+
+    // 1. Re-signing in as another user revokes prior #server-to-user-<old> access.
+    let mut client = connect(&harness.handler, &harness.app, ProtocolVersion::V2).await;
+    client.signin_as(&harness.app, "alice").await;
+    client.subscribe_public(alice_channel).await;
+    let _ = client.drain().await;
+
+    client.signin_as(&harness.app, "bob").await;
+
+    client.send_channel_history(alice_channel).await;
+    client
+        .expect_not_subscribed_error("channel_history after re-signin")
+        .await;
+
+    publish(
+        &harness,
+        &harness.app,
+        alice_channel,
+        "after-switch-secret",
+        "stu-msg-after-switch",
+    )
+    .await;
+    let after_switch = client.drain().await;
+    assert!(
+        after_switch.is_empty(),
+        "re-signed-in socket must not receive old user's traffic:\n{}",
+        render(&after_switch)
+    );
+
+    // Bob can now subscribe to his own channel.
+    client.subscribe_public("#server-to-user-bob").await;
+
+    // 2. Defense in depth: even if a connection still holds a stale subscription entry for
+    //    #server-to-user-alice while its user_id no longer matches, both channel_history and
+    //    resume must fail closed with zero leakage.
+    let mut stale = connect(&harness.handler, &harness.app, ProtocolVersion::V2).await;
+    stale.signin_as(&harness.app, "alice").await;
+    stale.subscribe_public(alice_channel).await;
+    let _ = stale.drain().await;
+
+    let stale_socket_id = SocketId::from_string(&stale.socket_id).unwrap();
+    let conn = harness
+        .handler
+        .connection_manager()
+        .get_connection(&stale_socket_id, &harness.app.id)
+        .await
+        .unwrap();
+    conn.inner.lock().await.state.user_id = Some("mallory".to_string());
+
+    stale.send_channel_history(alice_channel).await;
+    stale
+        .expect_auth_error("stale subscription channel_history")
+        .await;
+
+    stale
+        .send_resume(json!({ alice_channel: { "stream_id": stream_id, "serial": 0 } }))
+        .await;
+    let stale_resume = stale.recv_until("resume_success").await;
+    assert_no_leak(&stale_resume, &stream_id);
+    let failure = stale_resume
+        .iter()
+        .find(|frame| event_is(frame, "resume_failed"))
+        .unwrap_or_else(|| {
+            panic!(
+                "stale subscription resume must fail closed:\n{}",
+                render(&stale_resume)
+            )
+        });
+    assert_eq!(failure["channel"].as_str(), Some(alice_channel));
+    assert_eq!(
+        frame_data(failure)["reason"].as_str(),
+        Some("channel_access_denied")
+    );
+    stale.assert_alive().await;
+}
+
+#[tokio::test]
+async fn server_to_user_rejects_presence_derived_user_id_until_signed_in() {
+    let (harness, version_store) = build_server_to_user_harness().await;
+    let victim_channel = "#server-to-user-victim";
+    let stream_id =
+        seed_server_to_user_channel_with_annotation(&harness, &version_store, victim_channel).await;
+
+    // Join a signed presence channel as "victim" WITHOUT signin or token auth on both V1 and V2.
+    let mut presence_v1 = connect(&harness.handler, &harness.app, ProtocolVersion::V1).await;
+    presence_v1
+        .subscribe_presence_as(&harness.app, "presence-lobby", "victim")
+        .await;
+    let _ = presence_v1.drain().await;
+
+    let mut presence_v2 = connect(&harness.handler, &harness.app, ProtocolVersion::V2).await;
+    presence_v2
+        .subscribe_presence_as(&harness.app, "presence-lobby", "victim")
+        .await;
+    let _ = presence_v2.drain().await;
+
+    // Confirm presence fallback populated `state.user_id`, while `get_authenticated_user_id()`
+    // remains `None` on both sockets.
+    for client in [&presence_v1, &presence_v2] {
+        let sid = SocketId::from_string(&client.socket_id).unwrap();
+        let conn = harness
+            .handler
+            .connection_manager()
+            .get_connection(&sid, &harness.app.id)
+            .await
+            .unwrap();
+        assert_eq!(conn.get_user_id().await.as_deref(), Some("victim"));
+        assert_eq!(conn.get_authenticated_user_id().await, None);
+    }
+
+    // Presence-only V1 client cannot subscribe or resume #server-to-user-victim.
+    presence_v1
+        .send_prefixed("subscribe", json!({ "channel": victim_channel }))
+        .await;
+    presence_v1
+        .expect_auth_error("v1 presence-only subscribe")
+        .await;
+    presence_v1
+        .send_resume(json!({ victim_channel: { "stream_id": stream_id, "serial": 0 } }))
+        .await;
+    let v1_resume = presence_v1.recv_until("resume_success").await;
+    assert_no_leak(&v1_resume, &stream_id);
+
+    // Presence-only V2 client cannot subscribe, rewind, read history, or resume.
+    for payload in [
+        json!({ "channel": victim_channel }),
+        json!({ "channel": victim_channel, "rewind": 10 }),
+        json!({ "channel": victim_channel, "modes": ["ANNOTATION_SUBSCRIBE"] }),
+    ] {
+        presence_v2.send_prefixed("subscribe", payload).await;
+        presence_v2
+            .expect_auth_error("v2 presence-only subscribe")
+            .await;
+    }
+    presence_v2.send_channel_history(victim_channel).await;
+    presence_v2
+        .expect_not_subscribed_error("v2 presence-only channel_history")
+        .await;
+    presence_v2
+        .send_resume(json!({ victim_channel: { "stream_id": stream_id, "serial": 0 } }))
+        .await;
+    let v2_resume = presence_v2.recv_until("resume_success").await;
+    assert_no_leak(&v2_resume, &stream_id);
+
+    // Live server-to-user fanout must NOT be delivered to presence-only sockets.
+    publish(
+        &harness,
+        &harness.app,
+        victim_channel,
+        "presence-only-must-not-see",
+        "stu-msg-presence-blocked",
+    )
+    .await;
+    assert!(
+        presence_v1.drain().await.is_empty(),
+        "presence-only V1 socket must not receive live #server-to-user-* fanout"
+    );
+    assert!(
+        presence_v2.drain().await.is_empty(),
+        "presence-only V2 socket must not receive live #server-to-user-* fanout"
+    );
+
+    // Once genuinely signed in as "victim", both V1 and V2 clients can access the channel and
+    // receive live server-to-user traffic.
+    presence_v1.signin_as(&harness.app, "victim").await;
+    presence_v1.subscribe_public(victim_channel).await;
+    presence_v2.signin_as(&harness.app, "victim").await;
+    presence_v2.subscribe_public(victim_channel).await;
+    let _ = presence_v1.drain().await;
+    let _ = presence_v2.drain().await;
+
+    presence_v2.send_channel_history(victim_channel).await;
+    let history_frame = presence_v2.recv().await.expect("channel_history response");
+    assert!(
+        event_is(&history_frame, "channel_history"),
+        "expected channel_history after signin, got {history_frame:?}"
+    );
+    assert!(
+        history_frame.to_string().contains("private-alert"),
+        "signed-in user channel_history must contain stored message: {history_frame:?}"
+    );
+
+    publish(
+        &harness,
+        &harness.app,
+        victim_channel,
+        "after-signin-notice",
+        "stu-msg-after-signin",
+    )
+    .await;
+    let v1_live = presence_v1.drain().await;
+    assert!(
+        v1_live.iter().any(
+            |frame| frame["event"].as_str() == Some("after-signin-notice")
+                && frame["channel"].as_str() == Some(victim_channel)
+        ),
+        "signed-in V1 socket must receive live #server-to-user-* event:\n{}",
+        render(&v1_live)
+    );
+    let v2_live = presence_v2.drain().await;
+    assert!(
+        v2_live
+            .iter()
+            .any(|frame| frame["channel"].as_str() == Some(victim_channel)
+                && frame.to_string().contains("after-signin-notice")),
+        "signed-in V2 socket must receive live #server-to-user-* event:\n{}",
+        render(&v2_live)
+    );
+
+    presence_v1.assert_alive().await;
+    presence_v2.assert_alive().await;
+}
+
+#[tokio::test]
+async fn server_to_user_signin_switch_updates_unsubscription_and_deactivation_metrics() {
+    let (harness, _version_store, metrics) = build_server_to_user_harness_with_metrics().await;
+    let alice_channel = "#server-to-user-alice";
+
+    let mut client1 = connect(&harness.handler, &harness.app, ProtocolVersion::V2).await;
+    client1.signin_as(&harness.app, "alice").await;
+    client1.subscribe_public(alice_channel).await;
+
+    let mut client2 = connect(&harness.handler, &harness.app, ProtocolVersion::V2).await;
+    client2.signin_as(&harness.app, "alice").await;
+    client2.subscribe_public(alice_channel).await;
+
+    assert_eq!(metrics.channel_activations(), 1);
+    assert_eq!(metrics.channel_unsubscriptions(), 0);
+    assert_eq!(metrics.channel_deactivations(), 0);
+
+    // Switching client1 leaves #server-to-user-alice while client2 remains subscribed.
+    client1.signin_as(&harness.app, "bob").await;
+    assert_eq!(metrics.channel_unsubscriptions(), 1);
+    assert_eq!(metrics.channel_deactivations(), 0);
+
+    // Switching client2 vacates #server-to-user-alice locally, decrementing active channels.
+    client2.signin_as(&harness.app, "carol").await;
+    assert_eq!(metrics.channel_unsubscriptions(), 2);
+    assert_eq!(metrics.channel_deactivations(), 1);
+
+    client1.assert_alive().await;
+    client2.assert_alive().await;
+}
+
+async fn build_server_to_user_webhook_harness()
+-> (Harness, tokio::sync::mpsc::UnboundedReceiver<Value>) {
+    let mut app = test_app("app");
+    app.policy.features.enable_user_authentication = Some(true);
+    app.policy.webhooks = Some(vec![Webhook {
+        event_types: vec!["subscription_count".to_string()],
+        filter: Some(WebhookFilter {
+            channel_prefix: Some("#server-to-user-".to_string()),
+            ..Default::default()
+        }),
+        ..Webhook::default()
+    }]);
+    let other_app = test_app("other-app");
+    let app_manager = Arc::new(MemoryAppManager::new());
+    app_manager.create_app(app.clone()).await.unwrap();
+    app_manager.create_app(other_app.clone()).await.unwrap();
+
+    let adapter = Arc::new(LocalAdapter::new());
+    adapter.init().await;
+    let (webhook_sender, webhook_events) = tokio::sync::mpsc::unbounded_channel();
+    let webhooks = WebhookIntegration::new(
+        WebhookConfig::default(),
+        app_manager.clone(),
+        Some(Arc::new(QueueManager::new(Box::new(
+            CapturingWebhookQueue(webhook_sender),
+        )))),
+    )
+    .await
+    .unwrap();
+
+    let handler = ConnectionHandler::builder(
+        app_manager as Arc<dyn AppManager + Send + Sync>,
+        adapter.clone() as Arc<dyn ConnectionManager + Send + Sync>,
+        Arc::new(MockCacheManager::new()),
+        ServerOptions::default(),
+    )
+    .local_adapter(adapter)
+    .webhook_integration(Arc::new(webhooks))
+    .build();
+
+    (
+        Harness {
+            handler,
+            app,
+            other_app,
+        },
+        webhook_events,
+    )
+}
+
+#[tokio::test]
+async fn server_to_user_signin_switch_emits_unsubscribe_count_webhook() {
+    let (harness, mut webhook_events) = build_server_to_user_webhook_harness().await;
+    let alice_channel = "#server-to-user-alice";
+
+    let mut client = connect(&harness.handler, &harness.app, ProtocolVersion::V2).await;
+    client.signin_as(&harness.app, "alice").await;
+    client.subscribe_public(alice_channel).await;
+
+    let join_event = timeout(QUIET * 5, webhook_events.recv())
+        .await
+        .expect("subscription_count webhook on subscribe")
+        .expect("webhook event");
+    assert_eq!(join_event["name"].as_str(), Some("subscription_count"));
+    assert_eq!(join_event["channel"].as_str(), Some(alice_channel));
+    assert_eq!(join_event["subscription_count"].as_u64(), Some(1));
+
+    client.signin_as(&harness.app, "bob").await;
+
+    let leave_event = timeout(QUIET * 5, webhook_events.recv())
+        .await
+        .expect("subscription_count webhook on signin switch")
+        .expect("webhook event");
+    assert_eq!(leave_event["name"].as_str(), Some("subscription_count"));
+    assert_eq!(leave_event["channel"].as_str(), Some(alice_channel));
+    assert_eq!(leave_event["subscription_count"].as_u64(), Some(0));
+
+    client.assert_alive().await;
 }

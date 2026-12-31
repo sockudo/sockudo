@@ -86,6 +86,85 @@ impl ConnectionHandler {
             self.connection_manager
                 .remove_user_socket(prev_id, socket_id, &app_config.id)
                 .await?;
+            let prev_channel = format!(
+                "{}{}",
+                sockudo_core::utils::SERVER_TO_USER_CHANNEL_PREFIX,
+                prev_id
+            );
+            let in_prev_channel = if connection_arc
+                .channel_state
+                .contains_key(prev_channel.as_str())
+            {
+                true
+            } else {
+                match self
+                    .connection_manager
+                    .is_in_channel(&app_config.id, &prev_channel, socket_id)
+                    .await
+                {
+                    Ok(in_channel) => in_channel,
+                    Err(e) => {
+                        warn!(
+                            app_id = %app_config.id,
+                            socket_id = %socket_id,
+                            channel = %prev_channel,
+                            error = %e,
+                            "failed to check previous server-to-user channel membership during signin"
+                        );
+                        false
+                    }
+                }
+            };
+            if in_prev_channel {
+                let unsubscribed = match crate::channel_manager::ChannelManager::unsubscribe_local(
+                    &self.connection_manager,
+                    &socket_id.to_string(),
+                    &prev_channel,
+                    &app_config.id,
+                    Some(prev_id),
+                )
+                .await
+                {
+                    Ok(leave_response) => {
+                        if let Some(metrics) = &self.metrics {
+                            let channel_type =
+                                sockudo_core::channel::ChannelType::from_name(&prev_channel)
+                                    .as_str();
+                            if leave_response.left {
+                                metrics.mark_channel_unsubscription(&app_config.id, channel_type);
+                            }
+                            if leave_response.vacated_locally {
+                                metrics.mark_channel_deactivated(&app_config.id, channel_type);
+                            }
+                        }
+                        true
+                    }
+                    Err(e) => {
+                        warn!(
+                            app_id = %app_config.id,
+                            socket_id = %socket_id,
+                            channel = %prev_channel,
+                            error = %e,
+                            "failed to unsubscribe previous server-to-user channel during signin"
+                        );
+                        false
+                    }
+                };
+                connection_arc.unsubscribe_from_channel(&prev_channel).await;
+                if unsubscribed
+                    && let Err(e) = self
+                        .send_unsubscribe_count_notifications(app_config, &prev_channel)
+                        .await
+                {
+                    warn!(
+                        app_id = %app_config.id,
+                        socket_id = %socket_id,
+                        channel = %prev_channel,
+                        error = %e,
+                        "failed to emit unsubscribe count notifications during signin"
+                    );
+                }
+            }
         }
 
         // Re-add user to adapter's tracking (this updates user associations)

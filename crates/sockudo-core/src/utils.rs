@@ -114,6 +114,22 @@ pub fn data_to_bytes_flexible(data: Vec<sonic_rs::Value>) -> usize {
 }
 
 pub const META_CHANNEL_PREFIX: &str = "[meta]";
+pub const SERVER_TO_USER_CHANNEL_PREFIX: &str = "#server-to-user-";
+
+/// Returns the target user ID when `channel` is a `#server-to-user-<user_id>`
+/// server-to-user channel with a non-empty user ID, or `None` otherwise.
+#[must_use]
+pub fn server_to_user_channel_id(channel: &str) -> Option<&str> {
+    channel
+        .strip_prefix(SERVER_TO_USER_CHANNEL_PREFIX)
+        .filter(|user_id| !user_id.is_empty())
+}
+
+/// Returns `true` when `channel` is a well-formed `#server-to-user-<user_id>` channel.
+#[must_use]
+pub fn is_server_to_user_channel(channel: &str) -> bool {
+    server_to_user_channel_id(channel).is_some()
+}
 
 pub fn strip_channel_type_prefix(channel: &str) -> &str {
     let channel = meta_channel_target(channel).unwrap_or(channel);
@@ -135,6 +151,9 @@ pub fn strip_channel_type_prefix(channel: &str) -> &str {
 }
 
 pub fn channel_namespace_name(channel: &str) -> Option<&str> {
+    if channel.starts_with(SERVER_TO_USER_CHANNEL_PREFIX) {
+        return None;
+    }
     let logical = strip_channel_type_prefix(channel);
     let (namespace, _) = logical.split_once(':')?;
     (!namespace.is_empty()).then_some(namespace)
@@ -145,7 +164,7 @@ pub fn strip_channel_user_limit_suffix(channel: &str) -> &str {
 }
 
 pub fn is_wildcard_subscription_pattern(channel: &str) -> bool {
-    !channel.starts_with("#server-to-user-") && channel.contains('*')
+    !channel.starts_with(SERVER_TO_USER_CHANNEL_PREFIX) && channel.contains('*')
 }
 
 /// Whether a concrete channel may be delivered to a wildcard (pattern) subscription.
@@ -267,14 +286,28 @@ pub fn validate_wildcard_subscription_pattern(channel: &str) -> crate::error::Re
     Ok(())
 }
 
+/// Parses the comma-separated user IDs from a user-limited `<base>#<user1>,<user2>` channel.
+///
+/// Returns `Ok(None)` for channels without `#` and for well-formed `#server-to-user-<user_id>`
+/// channels (which are authorized by [`server_to_user_channel_id`] instead). Rejects any other
+/// empty-base `#...` channel (such as `#`, `#other`, `#server-to-user-`, or
+/// `private-#server-to-user-alice`) because a leading `#` is reserved for
+/// `#server-to-user-<user_id>` and user-limited channels require a non-empty base channel name.
 pub fn channel_user_limit_ids(channel: &str) -> crate::error::Result<Option<Vec<&str>>> {
+    if server_to_user_channel_id(channel).is_some() {
+        return Ok(None);
+    }
+
     let logical = strip_channel_type_prefix(channel);
     let Some((base_channel, raw_users)) = logical.split_once('#') else {
         return Ok(None);
     };
 
     if base_channel.is_empty() {
-        return Ok(None);
+        return Err(Error::Channel(format!(
+            "Channel '{}' has an invalid '#' prefix",
+            channel
+        )));
     }
 
     if logical.matches('#').count() > 1 {
@@ -898,6 +931,106 @@ mod tests {
         }
         for channel in ["news.btc", "cache-prices", "prices", "press"] {
             assert!(channel_allows_wildcard_delivery(channel), "{channel}");
+        }
+    }
+
+    #[test]
+    fn server_to_user_channel_helpers_and_validation() {
+        assert_eq!(
+            server_to_user_channel_id("#server-to-user-123"),
+            Some("123")
+        );
+        assert_eq!(
+            server_to_user_channel_id("#server-to-user-org:alice"),
+            Some("org:alice")
+        );
+        assert!(is_server_to_user_channel("#server-to-user-123"));
+        assert!(is_server_to_user_channel("#server-to-user-org:alice"));
+
+        for invalid in [
+            "#server-to-user-",
+            "#",
+            "#other",
+            "private-#server-to-user-123",
+            "presence-#server-to-user-123",
+            "cache-#server-to-user-123",
+            "[meta]#server-to-user-123",
+            "public",
+        ] {
+            assert_eq!(server_to_user_channel_id(invalid), None, "{invalid}");
+            assert!(!is_server_to_user_channel(invalid), "{invalid}");
+        }
+
+        assert_eq!(channel_namespace_name("#server-to-user-org:alice"), None);
+
+        assert_eq!(channel_user_limit_ids("plain-channel").unwrap(), None);
+        assert_eq!(
+            channel_user_limit_ids("#server-to-user-alice").unwrap(),
+            None
+        );
+        assert_eq!(
+            channel_user_limit_ids("chat:room#alice,bob").unwrap(),
+            Some(vec!["alice", "bob"])
+        );
+        for invalid in [
+            "#",
+            "#other",
+            "#server-to-user-",
+            "private-#server-to-user-alice",
+            "presence-#server-to-user-alice",
+            "private-#other",
+        ] {
+            assert!(
+                matches!(channel_user_limit_ids(invalid), Err(Error::Channel(_))),
+                "expected channel_user_limit_ids to reject empty-base '#' channel: {invalid}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn validate_channel_name_handles_server_to_user_and_rejects_malformed_hash_prefixes() {
+        let app = App::from_policy(
+            "test-app".to_string(),
+            "test-key".to_string(),
+            "test-secret".to_string(),
+            true,
+            crate::app::AppPolicy {
+                channels: crate::app::AppChannelsPolicy {
+                    channel_namespaces: Some(vec![ChannelNamespace {
+                        name: "chat".to_string(),
+                        allow_user_limited_channels: Some(true),
+                        ..Default::default()
+                    }]),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        );
+
+        assert!(
+            validate_channel_name(&app, "#server-to-user-alice")
+                .await
+                .is_ok()
+        );
+        assert!(
+            validate_channel_name(&app, "#server-to-user-org:alice")
+                .await
+                .is_ok()
+        );
+
+        for invalid in [
+            "#",
+            "#other",
+            "#server-to-user-",
+            "private-#server-to-user-alice",
+            "presence-#server-to-user-alice",
+            "cache-#server-to-user-alice",
+            "private-#other",
+        ] {
+            assert!(
+                validate_channel_name(&app, invalid).await.is_err(),
+                "expected invalid channel name: {invalid}"
+            );
         }
     }
 

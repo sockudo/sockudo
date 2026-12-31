@@ -3,12 +3,54 @@
 ## Unreleased
 
 Protocol V1 Pusher compatibility is unchanged; the V1 heartbeat adds a native WebSocket Ping frame
-next to `pusher:ping` (see Fixed). Upgrade note: the new cluster request type
+next to `pusher:ping` (see Fixed). Upgrade notes: the new cluster request type
 `TerminateChannelConnections` is unknown to 5.3.0 nodes, so call channel termination only after
-every node runs this release.
+every node runs this release; inbound WebSocket messages and frames now default to 256 KiB (see
+Security); and LiveObjects requires shared object storage across nodes (see Added).
+
+### Security
+
+- `#server-to-user-<user_id>` channels now require the connection's authenticated user identity
+  (from `pusher:signin` / `sockudo:signin` or a Protocol V2 capability token; a presence-derived
+  `user_id` fallback does not count) to match `<user_id>` on subscribe, rewind, history, resume,
+  annotation summary snapshots, and live fanout, on both Protocol V1 and V2. Signing in as a
+  different user unsubscribes the previous user's server-to-user channel. HTTP annotation and
+  message-mutation requests that pass a `socket_id` actor enforce the same identity match.
+- HTTP API `body_md5` is now validated against the actual request body on every method: non-empty
+  bodies require it, empty bodies accept an omitted value or the MD5 of the empty string, and any
+  mismatch or other empty value is rejected with a consistent auth error.
+- `[meta]` channel subscriptions now validate the underlying target channel, including name,
+  namespace, length, auth, rewind/annotation policies, user-limited access, and V2 capabilities.
+  They require the `channel-metadata` capability plus `subscribe` (and `presence` for
+  `[meta]presence-*`), and HMAC signatures bind to the exact `[meta]...` channel name. `[meta]`
+  channels are excluded from wildcard fanout, so public `*` subscribers no longer receive
+  private/presence metadata.
+- Cache channels no longer bypass authentication: `private-cache-*`, `presence-cache-*`,
+  `private-encrypted-cache-*`, and `private-*`/`presence-*` names containing `cache-` are
+  classified by their access/presence prefix instead of as public `Cache` channels. Cache
+  detection matches only the four cache prefixes, and an invalid channel HMAC now returns
+  `Error::Auth` immediately instead of `Ok(false)`. This also restores presence handling,
+  client-event/LiveObjects gating, and metric labels on those channels.
+- Inbound WebSocket transport limits are now enforced: `max_message_size` and `max_frame_size`
+  default to `262144` bytes each, and `websocket_max_payload_kb` no longer overwrites them (it is
+  now only a legacy fallback for annotation summary payloads). Previously the 64 MiB / 16 MiB
+  defaults made the 64 KiB setting inert, allowing unauthenticated clients to send multi-megabyte
+  frames. Raise the two limits explicitly for larger payloads.
+- Raised the minimum `serde_json` version to 1.0.157, fixing RUSTSEC-2026-0649 and
+  RUSTSEC-2026-0650.
 
 ### Added
 
+- LiveObjects for Protocol V2 and the opt-in Ably REST and WebSocket APIs, backed by memory,
+  Redis, Redis Cluster, PostgreSQL, MySQL, DynamoDB, ScyllaDB, or SurrealDB. Supports LiveMap,
+  LiveCounter, atomic batches, snapshots, serial-checked patches for opted-in V2 clients,
+  detached-instance cleanup, `[live_objects]` retention and capacity limits, and SDK APIs
+  including React, Vue, and Svelte bindings. Native LiveObjects WebSocket and signed HTTP APIs
+  require the `live-objects` feature (implies `v2`; enabled automatically by `ably-compat` and
+  `full`); plain `v2` builds do not include them. Clustered deployments require shared object
+  storage.
+- `sockudo-laravel-go` server SDK integration for Laravel applications with a Go backend,
+  including broadcast adapters, capability tokens, and context-aware HTTP helpers.
 - `POST /apps/{appId}/channels/{channelName}/terminate_connections` closes every connection
   subscribed to a channel, on every node, with `4009`, and returns `closed_connections`. It cuts off
   a revoked session whose socket is tied to a per-session channel rather than a signed-in user.
@@ -34,6 +76,8 @@ every node runs this release.
 
 ### Fixed
 
+- Client events on presence channels now include the sender's per-channel member `user_id` in the
+  event metadata (`metadata.user_id` in pusher-js), matching Pusher and Soketi.
 - Protocol V1 connections no longer close with `4201` every activity timeout when the client only
   answers native WebSocket Pings, as pusher-websocket-java does. The V1 heartbeat now sends a native
   Ping frame along with `pusher:ping`, and a native Pong counts as the reply, as the Pusher protocol
@@ -50,6 +94,18 @@ every node runs this release.
   promptly when the adapter, queue, rate limiter, cache, or delta coordinator sees a failed
   command such as `READONLY`; on a replica it rebuilds them with backoff and the adapter's
   Pub/Sub listener resubscribes, again once the endpoint answers as a primary.
+- Webhook queue consumers now start after configured apps are registered during startup, so jobs
+  already in the queue are no longer rejected with `InvalidAppKey` before app registration
+  completes.
+- aarch64 images and binaries now build jemalloc with a 64 KiB page size, so Sockudo starts on
+  16 KiB and 64 KiB arm64 kernels (such as Raspberry Pi 5) instead of exiting with
+  `<jemalloc>: Unsupported system page size`.
+- Fixed lock-order deadlocks and resource leaks in delta compression, memory rate limiting, the
+  presence registry, leased version-store caching, and the push provider dispatch worker. Presence
+  removals now serialize under the per-user presence lock, stale presence-lock cleanup is atomic,
+  and deferred `member_removed` webhook recheck failures are logged.
+- The `sockudo_connected` gauge is initialized to `0` for each registered app at startup, so idle
+  nodes expose the series instead of omitting it.
 - APNs device pushes derive `apns-topic` from the push type (`.voip`, `.complication`,
   `.pushkit.fileprovider`, `.push-type.widgets`, ...). `voip`, `complication` and `fileprovider`
   overrides previously went out with the bare bundle ID and were rejected by Apple. An
@@ -73,6 +129,12 @@ every node runs this release.
 
 ### Performance
 
+- WebSocket fanout batches queued frames into one write per socket (up to 64 frames or 64 KiB),
+  caches resolved channel subscriber refs between publishes, and reuses one shutdown waiter per
+  writer. Fanout measured about 3.2x faster.
+- WebSocket ingest, broadcast, delta compression, and HTTP publish/query hot paths no longer
+  perform redundant JSON serialization round-trips; single-node horizontal publishes skip
+  encoding, and HTTP responses serialize directly.
 - HTTP API responses no longer send `connection: close`, so publishers reuse one connection
   instead of opening a TCP connection per request. Idle HTTP/1.1 connections close after the new
   `[http_api] keep_alive_timeout_seconds` (default `75`, env

@@ -208,6 +208,15 @@ the exact `[meta]...` channel name (not the underlying target channel), with opt
 for `[meta]presence-*` because metachannel subscribers observe lifecycle events without joining as
 presence members.
 
+Server-to-user channels (`#server-to-user-<user_id>`) are bound to the connection's authenticated
+user identity established via `pusher:signin` / `sockudo:signin` or a Protocol V2 capability token,
+rather than a per-channel HMAC signature. A presence-derived `user_id` fallback from joining a
+`presence-*` channel without `signin` or token auth does not grant access to
+`#server-to-user-<user_id>`. On both Protocol V1 and V2, client subscribe, rewind, history,
+connection recovery, live server-to-user fanout, and annotation summary snapshot access require the
+connection's authenticated user ID to match `<user_id>`. Server-side publishing to
+`#server-to-user-<user_id>` remains authorized by the signed HTTP API.
+
 ## Three-layer auth model
 
 Sockudo separates client authority into three layers:

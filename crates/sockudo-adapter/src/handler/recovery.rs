@@ -402,14 +402,15 @@ impl ConnectionHandler {
     }
 
     /// Same channel-level checks `channel_history` applies, beyond holding the
-    /// subscription: user-limited channel access and the connection's capabilities.
+    /// subscription: `#server-to-user-*` identity match (V1 and V2), V2 user-limited
+    /// channel access, and the connection's capabilities.
     async fn resume_access_allowed(
         &self,
         socket_id: &SocketId,
         app_config: &App,
         channel: &str,
     ) -> bool {
-        self.validate_v2_channel_access(socket_id, app_config, channel)
+        self.validate_channel_access(socket_id, app_config, channel)
             .await
             .is_ok()
             && self
@@ -1610,6 +1611,15 @@ impl ConnectionHandler {
             return Err(access_denied_failure(
                 "not_subscribed",
                 "channel_not_subscribed",
+            ));
+        }
+
+        if let Some(target_user_id) = sockudo_core::utils::server_to_user_channel_id(channel)
+            && connection.get_authenticated_user_id().await.as_deref() != Some(target_user_id)
+        {
+            return Err(access_denied_failure(
+                "not_subscribed",
+                "channel_access_denied",
             ));
         }
 

@@ -84,7 +84,8 @@ impl ConnectionHandler {
             let t_after_channel_type = t_start.elapsed().as_micros();
 
             let requires_auth = channel_type.requires_authentication()
-                || sockudo_core::utils::channel_requires_authentication(&request.channel);
+                || sockudo_core::utils::channel_requires_authentication(&request.channel)
+                || sockudo_core::utils::is_server_to_user_channel(&request.channel);
             let can_use_fast_path =
                 channel_type != ChannelType::Presence && (!requires_auth || is_authenticated);
 
@@ -525,6 +526,9 @@ impl ConnectionHandler {
         let Some(rewind) = request.rewind.as_ref() else {
             return Ok(());
         };
+
+        self.validate_server_to_user_channel_access(socket_id, app_config, &request.channel)
+            .await?;
 
         let connection = self
             .connection_manager
@@ -1016,6 +1020,9 @@ impl ConnectionHandler {
         app_config: &App,
         channel: &str,
     ) -> Result<()> {
+        self.validate_server_to_user_channel_access(socket_id, app_config, channel)
+            .await?;
+
         let Some(connection) = self
             .connection_manager
             .get_connection(socket_id, &app_config.id)

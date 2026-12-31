@@ -577,6 +577,21 @@ impl ConnectionState {
         self.user.is_some()
     }
 
+    /// Returns the user ID authenticated via `signin` or V2 capability token auth.
+    ///
+    /// Excludes fallback `user_id` values populated solely from a presence channel
+    /// subscription, and returns `None` if `user_id` diverges from the authenticated
+    /// identity record.
+    #[must_use]
+    pub fn authenticated_user_id(&self) -> Option<&str> {
+        let expected = self
+            .token_auth_context
+            .as_ref()
+            .map(|ctx| ctx.client_id.as_str())
+            .or_else(|| self.user_info.as_ref().map(|info| info.id.as_str()))?;
+        (self.user_id.as_deref() == Some(expected)).then_some(expected)
+    }
+
     pub fn clear_timeouts(&mut self) {
         self.timeouts.clear_all();
     }
@@ -719,5 +734,39 @@ mod timeout_tests {
         // Let the runtime process the abort, then confirm the task is gone.
         tokio::task::yield_now().await;
         assert!(abort.is_finished());
+    }
+
+    #[test]
+    fn authenticated_user_id_excludes_presence_fallback_and_diverged_state() {
+        let mut state = ConnectionState::new();
+        assert_eq!(state.authenticated_user_id(), None);
+
+        // Presence fallback sets only `user_id`, leaving `user_info` and `token_auth_context` empty.
+        state.user_id = Some("victim".to_string());
+        assert_eq!(state.authenticated_user_id(), None);
+
+        // Signin populates both `user_id` and `user_info`.
+        state.user_info = Some(UserInfo {
+            id: "victim".to_string(),
+            watchlist: None,
+            info: None,
+            capabilities: None,
+            meta: None,
+        });
+        assert_eq!(state.authenticated_user_id(), Some("victim"));
+
+        // Diverged `user_id` fails closed.
+        state.user_id = Some("mallory".to_string());
+        assert_eq!(state.authenticated_user_id(), None);
+
+        // Capability token auth populates `token_auth_context` and matching `user_id`.
+        state.user_id = Some("token-user".to_string());
+        state.token_auth_context = Some(TokenAuthContext {
+            client_id: "token-user".to_string(),
+            capabilities: ConnectionCapabilities::default(),
+            jti: "jti-1".to_string(),
+            exp: i64::MAX,
+        });
+        assert_eq!(state.authenticated_user_id(), Some("token-user"));
     }
 }
