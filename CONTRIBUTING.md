@@ -95,7 +95,8 @@ the archive in `target/package/` without uploading anything. The packager reads
 tracked sources, so stage new source files before running it. It converts local
 libraries to modules in a temporary directory, carries over the server's features
 and registry dependencies, and checks their versions against `Cargo.lock`.
-The listing uses [the server README](crates/sockudo-server/README.md).
+The listing uses the [repository README](README.md). Use absolute URLs for
+images and repository links so they work on crates.io too.
 
 When adding an optional library or a library feature whose name differs from
 the server switch, update [the packager](tools/package-sockudo/src/) and test

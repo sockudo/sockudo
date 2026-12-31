@@ -109,11 +109,23 @@ jobs:
           with tarfile.open(f"target/package/{root}.crate") as archive:
               manifest = tomllib.load(archive.extractfile(f"{root}/Cargo.toml"))
               readme = archive.extractfile(f"{root}/{manifest['package']['readme']}").read()
-              assert readme and readme == pathlib.Path("crates/sockudo-server/README.md").read_bytes()
+              assert readme and readme == pathlib.Path("README.md").read_bytes()
               assert manifest["features"].keys() == server["features"].keys()
               lock = tomllib.load(archive.extractfile(f"{root}/Cargo.lock"))
               assert {p["name"] for p in lock["package"]} & packages.keys() == {"sockudo"}
           PY
+      - name: Check tracing filters on the binary built by cargo package
+        env:
+          HOST: 127.0.0.1
+          PORT: "0"
+          SHUTDOWN_GRACE_PERIOD: "1"
+          METRICS_ENABLED: "false"
+          LOG_OUTPUT_FORMAT: json
+          RUST_LOG: off,sockudo_adapter=debug,sockudo::bootstrap=info
+        run: |
+          cd "$RUNNER_TEMP"
+          timeout -k 5s 3s "$GITHUB_WORKSPACE/target/debug/sockudo" > startup.jsonl || test "$?" = 124
+          jq -se 'map(.target) | index("sockudo_adapter::factory") != null and index("sockudo::bootstrap::server") != null' startup.jsonl
 
   # =============================================================================
   # Lint and Format Check

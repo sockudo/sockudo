@@ -198,13 +198,24 @@ fn main() {
     )
     .unwrap();
     fs::copy("LICENSE", dest.join("LICENSE")).unwrap();
-    let mut declarations = String::new();
+    fs::copy("README.md", dest.join("README.md")).unwrap();
+    // tracing uses module_path!() as the default event and span target. Macro
+    // scope starts here, after the server modules and before the bundled libs.
+    // Strip only the binary prefix at compile time. Explicit targets are untouched.
+    let mut declarations = String::from(
+        r#"
+macro_rules! module_path {
+    () => {
+        const { ::core::module_path!().split_at("sockudo::".len()).1 }
+    };
+}
+"#,
+    );
     for (name, pkg) in packages {
         let dir = Path::new(pkg["manifest_path"].as_str().unwrap())
             .parent()
             .unwrap();
         if name == "sockudo" {
-            fs::copy(dir.join("README.md"), dest.join("README.md")).unwrap();
             source::copy_sources(dir, &dest, "", &modules);
         } else {
             let module = name.replace('-', "_");
