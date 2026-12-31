@@ -85,6 +85,64 @@ jobs:
           key: ${{ steps.setup.outputs.cache-key }}
 
   # =============================================================================
+  # Installable server package. Test without the workspace's Tokio rustflags.
+  # =============================================================================
+  package:
+    name: Verify crates.io package
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/rust-setup
+        with:
+          cache: none
+          apt-packages: libpq-dev libmariadb-dev
+      - run: scripts/package-sockudo.sh
+      - name: Check packaged README and dependency list
+        run: |
+          python3 - <<'PY'
+          import json, pathlib, subprocess, tarfile, tomllib
+
+          metadata = subprocess.check_output(["cargo", "metadata", "--locked", "--no-deps", "--format-version", "1"])
+          packages = {p["name"]: p for p in json.loads(metadata)["packages"]}
+          server = packages["sockudo"]
+          root = "sockudo-" + server["version"]
+          with tarfile.open(f"target/package/{root}.crate") as archive:
+              manifest = tomllib.load(archive.extractfile(f"{root}/Cargo.toml"))
+              readme = archive.extractfile(f"{root}/{manifest['package']['readme']}").read()
+              assert readme and readme == pathlib.Path("README.md").read_bytes()
+              assert manifest["features"].keys() == server["features"].keys()
+              lock = tomllib.load(archive.extractfile(f"{root}/Cargo.lock"))
+              assert {p["name"] for p in lock["package"]} & packages.keys() == {"sockudo"}
+          PY
+      - name: Check tracing filters on the binary built by cargo package
+        env:
+          HOST: 127.0.0.1
+          PORT: "0"
+          SHUTDOWN_GRACE_PERIOD: "1"
+          METRICS_ENABLED: "false"
+          LOG_OUTPUT_FORMAT: json
+          RUST_LOG: off,sockudo_adapter=debug,sockudo::bootstrap=info
+        run: |
+          cd "$RUNNER_TEMP"
+          timeout -k 5s 3s "$GITHUB_WORKSPACE/target/debug/sockudo" > startup.jsonl || test "$?" = 124
+          jq -se 'map(.target) | index("sockudo_adapter::factory") != null and index("sockudo::bootstrap::server") != null' startup.jsonl
+      - name: Check feature combinations from the extracted crate
+        run: |
+          version=$(cargo metadata --locked --no-deps --format-version 1 |
+            jq -er '.packages[] | select(.name == "sockudo") | .version')
+          # Keep the pinned toolchain but isolate the archive from workspace config and artifacts.
+          RUSTUP_TOOLCHAIN=$(rustup show active-toolchain | cut -d' ' -f1)
+          export RUSTUP_TOOLCHAIN
+          package=$(mktemp -d "$RUNNER_TEMP/sockudo.XXXXXXXX")
+          tar -xzf "target/package/sockudo-$version.crate" -C "$package" --strip-components=1
+          cd "$package"
+          export CARGO_TARGET_DIR="$package/target"
+          cargo check --locked --no-default-features
+          cargo check --locked --features redis,postgres,push
+          cargo check --locked --all-features
+
+  # =============================================================================
   # Lint and Format Check
   # =============================================================================
   lint:
@@ -103,9 +161,6 @@ jobs:
 
       - name: Check formatting
         run: cargo fmt --all -- --check
-
-      - name: Check published metrics build without Tokio unstable APIs
-        run: cargo check -p sockudo-metrics --config 'build.rustflags=[]'
 
       - name: Check Linux installer
         run: |
@@ -568,7 +623,7 @@ jobs:
   manual-build-info:
     name: 🔨 Manual Build Instructions
     runs-on: ubuntu-24.04
-    needs: [lint, test, push-feature-matrix, security, ai-release-feature-matrix, ai-ga-evidence, ai-docker-feature-builds, ai-benchmark-regression, ably-compat-benchmark-regression, ai-conformance]
+    needs: [lint, package, test, push-feature-matrix, security, ai-release-feature-matrix, ai-ga-evidence, ai-docker-feature-builds, ai-benchmark-regression, ably-compat-benchmark-regression, ai-conformance]
     steps:
       - name: Post build instructions
         uses: actions/github-script@v9

@@ -84,6 +84,27 @@ make test
 
 ---
 
+## Packaging the server for crates.io
+
+Server releases publish one binary crate, [`sockudo`](https://crates.io/crates/sockudo).
+The Rust SDKs have separate releases. All members of the development workspace
+are private, including the development copy of the binary.
+
+Run `scripts/package-sockudo.sh` from the repository root to build and verify
+the archive in `target/package/` without uploading anything. The packager reads
+tracked sources, so stage new source files before running it. It converts local
+libraries to modules in a temporary directory, carries over the server's features
+and registry dependencies, and checks their versions against `Cargo.lock`.
+The listing uses the [repository README](README.md). Use absolute URLs for
+images and repository links so they work on crates.io too.
+
+When adding an optional library or a library feature whose name differs from
+the server switch, update [the packager](tools/package-sockudo/src/) and test
+the extracted archive with that switch enabled. Both stable tags and the manual
+publish workflow use the same script. A README change requires a new version.
+
+---
+
 ## Protocol and SDK Compatibility Policy
 
 Sockudo treats protocol compatibility as a release gate, not a best-effort guideline.

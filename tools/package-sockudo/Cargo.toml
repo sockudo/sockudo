@@ -1,0 +1,9 @@
+[package]
+name = "package-sockudo"
+edition.workspace = true
+publish = false
+
+[dependencies]
+proc-macro2 = { version = "1", features = ["span-locations"] }
+serde_json.workspace = true
+toml.workspace = true

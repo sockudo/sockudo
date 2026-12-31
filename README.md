@@ -1,6 +1,6 @@
 <p align="center">
   <a href="https://sockudo.io">
-    <img src="images/readme-banner.svg" alt="Sockudo: realtime infrastructure you own" width="100%">
+    <img src="https://raw.githubusercontent.com/sockudo/sockudo/master/images/readme-banner.svg" alt="Sockudo: realtime infrastructure you own" width="100%">
   </a>
 </p>
 
@@ -15,7 +15,7 @@
   <a href="https://github.com/sockudo/sockudo/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/sockudo/sockudo/ci.yml?branch=master&label=CI" alt="CI"></a>
   <a href="https://github.com/sockudo/sockudo/releases/latest"><img src="https://img.shields.io/github/v/release/sockudo/sockudo?color=8b4dff" alt="Latest release"></a>
   <a href="https://crates.io/crates/sockudo"><img src="https://img.shields.io/crates/v/sockudo?color=8b4dff" alt="crates.io"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/github/license/sockudo/sockudo?color=8b4dff" alt="MIT License"></a>
+  <a href="https://github.com/sockudo/sockudo/blob/master/LICENSE"><img src="https://img.shields.io/github/license/sockudo/sockudo?color=8b4dff" alt="MIT License"></a>
   <a href="https://github.com/sockudo/sockudo/stargazers"><img src="https://img.shields.io/github/stars/sockudo/sockudo?style=flat&color=8b4dff" alt="GitHub stars"></a>
   <a href="https://discord.gg/ySfNxfh2gZ"><img src="https://img.shields.io/badge/Discord-join-5865F2?logo=discord&logoColor=white" alt="Discord"></a>
 </p>
@@ -260,7 +260,7 @@ Protocol defaults vary by SDK; check each SDK page before assuming V2 is enabled
 | Flutter | `sockudo_flutter` | [Guide](https://sockudo.io/docs/clients/flutter) | [![downloads](https://img.shields.io/pub/dm/sockudo_flutter?label=&color=8b4dff)](https://pub.dev/packages/sockudo_flutter) |
 | .NET | `Sockudo.Client` | [Guide](https://sockudo.io/docs/clients/dotnet) | [![downloads](https://img.shields.io/nuget/dt/Sockudo.Client?label=&color=8b4dff)](https://www.nuget.org/packages/Sockudo.Client) |
 | Python | `sockudo-python` | [Guide](https://sockudo.io/docs/clients/python) | [![downloads](https://img.shields.io/pypi/dm/sockudo-python?label=&color=8b4dff)](https://pypi.org/project/sockudo-python/) |
-| Rust | `sockudo-client` | [Guide](https://sockudo.io/docs/clients/rust) | [source](client-sdks/sockudo-rust) (not yet on crates.io) |
+| Rust | `sockudo-client` | [Guide](https://sockudo.io/docs/clients/rust) | [source](https://github.com/sockudo/sockudo/tree/master/client-sdks/sockudo-rust) (not yet on crates.io) |
 | AI Transport (TypeScript) | `@sockudo/ai-transport` | [Overview](https://sockudo.io/docs/server/ai-transport-overview) | [![downloads](https://img.shields.io/npm/dm/@sockudo/ai-transport?label=&color=8b4dff)](https://www.npmjs.com/package/@sockudo/ai-transport) |
 
 Maven Central, Go modules and SwiftPM do not publish download counts, so those rows show the latest
@@ -308,7 +308,7 @@ sockudo.trigger("orders", "order.created", {"id": "ord_123"})
 ```
 
 SDK CI and publishing run from the root workflows. Read the
-[2026 SDK publishing runbook](docs/sdk-publishing-2026.md) before releasing packages or changing
+[2026 SDK publishing runbook](https://github.com/sockudo/sockudo/blob/master/docs/sdk-publishing-2026.md) before releasing packages or changing
 registry setup. Registry-native packages publish through protected workflows where supported. Go
 modules and SwiftPM publish from this monorepo with package-manager-native tags and manifests;
 SwiftPM packages are mirrored to standalone repositories, and the PHP SDK is mirrored to
@@ -367,7 +367,7 @@ See [MCP server](https://sockudo.io/docs/server/mcp).
 
 Sockudo reads TOML and falls back to JSON, and most settings can be overridden with environment
 variables.
-The local example config is [`config/config.toml`](config/config.toml). A minimal single-node shape:
+The local example config is [`config/config.toml`](https://github.com/sockudo/sockudo/blob/master/config/config.toml). A minimal single-node shape:
 
 ```toml
 port = 6001
@@ -533,7 +533,7 @@ SOCKUDO_RELEASE_TAG=vX.Y.Z make release-verify
 ```
 
 SDK checks run in `SDK CI` and package-locally while iterating. Start from the
-[2026 SDK publishing runbook](docs/sdk-publishing-2026.md), then use the native package manager:
+[2026 SDK publishing runbook](https://github.com/sockudo/sockudo/blob/master/docs/sdk-publishing-2026.md), then use the native package manager:
 `bun`, `pnpm`, `npm`, `pytest`, `cargo`, `go test`, `gradle`, `swift test`, `dotnet test`,
 `composer` or `bundle`.
 
@@ -576,8 +576,8 @@ follow the same scoreboard across all three frameworks.
 
 See the [LiveObjects guide](https://sockudo.io/docs/server/live-objects) for permissions,
 atomic batches, incremental V2 updates, configurable retention and automatic object cleanup.
-Horizontal adapters notify peers after a shared commit. See the [engine benchmarks](crates/sockudo-live-objects)
-and [three-process stress tests](tests/load/live-objects) for performance and recovery checks.
+Horizontal adapters notify peers after a shared commit. See the [engine benchmarks](https://github.com/sockudo/sockudo/tree/master/crates/sockudo-live-objects)
+and [three-process stress tests](https://github.com/sockudo/sockudo/tree/master/tests/load/live-objects) for performance and recovery checks.
 
 ## Ably compatibility
 
@@ -587,7 +587,7 @@ Realtime requires WebSocket. The compatibility runtime lives in `crates/sockudo-
 history, recovery, presence, annotation, stats and push services. Node defaults, browser,
 strict-pending and AI Transport are independent evidence lanes; a pass in one is not a pass in
 another. The dated release status and scope limits are in the compatibility scorecard under
-[`docs/ably-compat/`](docs/ably-compat/) and the reports under `sockudo-compatibility/`. Do not use
+[`docs/ably-compat/`](https://github.com/sockudo/sockudo/tree/master/docs/ably-compat/) and the reports under `sockudo-compatibility/`. Do not use
 these targets to claim full Ably platform compatibility.
 
 Sockudo and this compatibility layer are community-built and community-maintained. They are not
@@ -613,8 +613,8 @@ Discord or the other support channels below for help.
 4. Run the relevant checks.
 5. Open a pull request describing the behavior change, how you verified it, and any follow-up risk.
 
-For coding-agent work, read [AGENTS.md](AGENTS.md). For a compact technical map of the repo, read
-[CLAUDE.md](CLAUDE.md). Documentation lives in [`docs/content/docs`](docs/content/docs); every page on
+For coding-agent work, read [AGENTS.md](https://github.com/sockudo/sockudo/blob/master/AGENTS.md). For a compact technical map of the repo, read
+[CLAUDE.md](https://github.com/sockudo/sockudo/blob/master/CLAUDE.md). Documentation lives in [`docs/content/docs`](https://github.com/sockudo/sockudo/tree/master/docs/content/docs); every page on
 [sockudo.io](https://sockudo.io/docs) has an "Edit on GitHub" link.
 
 ## Community and support
@@ -634,5 +634,5 @@ If Sockudo saves you time, a ⭐ on GitHub helps more people find it.
 
 ## License
 
-Sockudo is licensed under the [MIT License](LICENSE). Individual SDK packages may carry their own
+Sockudo is licensed under the [MIT License](https://github.com/sockudo/sockudo/blob/master/LICENSE). Individual SDK packages may carry their own
 package metadata and notices; check the SDK directory before publishing.
