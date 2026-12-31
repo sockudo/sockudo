@@ -90,12 +90,13 @@ jobs:
   package:
     name: Verify crates.io package
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/rust-setup
         with:
           cache: none
+          apt-packages: libpq-dev libmariadb-dev
       - run: scripts/package-sockudo.sh
       - name: Check packaged README and dependency list
         run: |
@@ -126,6 +127,20 @@ jobs:
           cd "$RUNNER_TEMP"
           timeout -k 5s 3s "$GITHUB_WORKSPACE/target/debug/sockudo" > startup.jsonl || test "$?" = 124
           jq -se 'map(.target) | index("sockudo_adapter::factory") != null and index("sockudo::bootstrap::server") != null' startup.jsonl
+      - name: Check feature combinations from the extracted crate
+        run: |
+          version=$(cargo metadata --locked --no-deps --format-version 1 |
+            jq -er '.packages[] | select(.name == "sockudo") | .version')
+          # Keep the pinned toolchain but isolate the archive from workspace config and artifacts.
+          RUSTUP_TOOLCHAIN=$(rustup show active-toolchain | cut -d' ' -f1)
+          export RUSTUP_TOOLCHAIN
+          package=$(mktemp -d "$RUNNER_TEMP/sockudo.XXXXXXXX")
+          tar -xzf "target/package/sockudo-$version.crate" -C "$package" --strip-components=1
+          cd "$package"
+          export CARGO_TARGET_DIR="$package/target"
+          cargo check --locked --no-default-features
+          cargo check --locked --features redis,postgres,push
+          cargo check --locked --all-features
 
   # =============================================================================
   # Lint and Format Check
