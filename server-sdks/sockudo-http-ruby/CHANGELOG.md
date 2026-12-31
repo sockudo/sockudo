@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+* [ADDED] Document and cover `message_id` in `trigger` options and batch event hashes for per-channel publish deduplication.
 * [ADDED] Add `terminate_channel_connections` for `POST /channels/{channelName}/terminate_connections`, which closes every connection subscribed to the channel on every node with close code `4009`.
 * [ADDED] Add `connection_count` for `GET /connections`, also delegated from the `Sockudo` module.
 

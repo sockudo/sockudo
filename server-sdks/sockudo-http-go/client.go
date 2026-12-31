@@ -210,6 +210,9 @@ type TriggerParams struct {
 	// processed once. When set, the key is included in the JSON body and
 	// sent as an X-Idempotency-Key HTTP header.
 	IdempotencyKey *string
+	// MessageID is a stable message identity used by the server to deduplicate
+	// publishes per channel while idempotency is enabled.
+	MessageID *string
 	// Extras contains V2 extras for publish events.
 	Extras *MessageExtras
 }
@@ -224,6 +227,9 @@ func (params TriggerParams) toMap() map[string]string {
 	}
 	if params.IdempotencyKey != nil {
 		m["idempotency_key"] = *params.IdempotencyKey
+	}
+	if params.MessageID != nil {
+		m["message_id"] = *params.MessageID
 	}
 	return m
 }
@@ -505,6 +511,9 @@ type Event struct {
 	Info *string
 	// IdempotencyKey ensures this event in the batch is only processed once.
 	IdempotencyKey *string
+	// MessageID is a stable message identity used by the server to deduplicate
+	// publishes per channel while idempotency is enabled.
+	MessageID *string
 	// Extras contains V2 extras for publish events.
 	Extras *MessageExtras
 }

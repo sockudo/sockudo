@@ -4,6 +4,7 @@
 
 ### Added
 
+- Add `messageId` to `Event` in the Sockudo and Pusher compatibility modules, sent as `message_id` for per-channel publish deduplication.
 - Add typed `terminateChannelConnections(for:)`, which closes every connection subscribed to a channel (close code `4009`) and returns a `TerminateChannelConnectionsResponse`.
 - Add typed `connectionCount`, which returns the app's current connection count across the cluster as a `ConnectionCountResponse`.
 

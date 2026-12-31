@@ -342,6 +342,27 @@ def test_batch_payload_uses_batch_events_endpoint():
     sockudo.close()
 
 
+def test_batch_sends_message_id_per_event():
+    seen = {}
+
+    def handler(request):
+        seen["body"] = json.loads(request.content.decode())
+        return httpx.Response(200, json={"batch": [{}, {}]})
+
+    sockudo = make_client(handler)
+    result = sockudo.trigger_batch(
+        [
+            Event("orders", "created", {"id": 1}, message_id="msg-01"),
+            Event("orders", "paid", {"id": 1}, message_id="msg-02"),
+        ]
+    )
+
+    assert result.ok
+    assert seen["body"]["batch"][0]["message_id"] == "msg-01"
+    assert seen["body"]["batch"][1]["message_id"] == "msg-02"
+    sockudo.close()
+
+
 def test_batch_auto_idempotency_adds_per_event_keys():
     seen = {}
 

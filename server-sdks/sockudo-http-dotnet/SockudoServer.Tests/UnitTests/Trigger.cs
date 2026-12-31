@@ -541,6 +541,62 @@ namespace SockudoServer.Tests.UnitTests
         }
 
         [Test]
+        public async Task message_id_should_be_included_in_body_for_single_channel_trigger()
+        {
+            var messageId = "msg-01HX";
+
+            await _pusher.TriggerAsync(_channelName, _eventName, _eventData, new TriggerOptions()
+            {
+                MessageId = messageId
+            }).ConfigureAwait(false);
+
+#pragma warning disable 4014
+            _subPusherClient.Received().ExecutePostAsync(
+#pragma warning restore 4014
+                Arg.Is<ISockudoRestRequest>(
+                    x => JObject.Parse(x.GetContentAsJsonString()).Value<string>("message_id") == messageId
+                )
+            );
+        }
+
+        [Test]
+        public async Task message_id_should_be_included_in_body_for_multi_channel_trigger()
+        {
+            var messageId = "msg-01HX";
+
+            await _pusher.TriggerAsync(new[] { "channel-1", "channel-2" }, _eventName, _eventData, new TriggerOptions()
+            {
+                MessageId = messageId
+            }).ConfigureAwait(false);
+
+#pragma warning disable 4014
+            _subPusherClient.Received().ExecutePostAsync(
+#pragma warning restore 4014
+                Arg.Is<ISockudoRestRequest>(
+                    x => JObject.Parse(x.GetContentAsJsonString()).Value<string>("message_id") == messageId
+                )
+            );
+        }
+
+        [Test]
+        public async Task batch_events_should_include_per_event_message_ids_in_body()
+        {
+            var events = new[]
+            {
+                new Event { Channel = "channel-1", EventName = "event-1", Data = new { msg = "hello" }, MessageId = "msg-01" },
+                new Event { Channel = "channel-2", EventName = "event-2", Data = new { msg = "world" }, MessageId = "msg-02" },
+            };
+
+            await _pusher.TriggerAsync(events).ConfigureAwait(false);
+
+#pragma warning disable 4014
+            _subPusherClient.Received().ExecutePostAsync(
+#pragma warning restore 4014
+                Arg.Is<ISockudoRestRequest>(x => HasBatchMessageIds(x, "msg-01", "msg-02"))
+            );
+        }
+
+        [Test]
         public async Task idempotency_key_should_not_be_present_when_not_set()
         {
             await _pusher.TriggerAsync(_channelName, _eventName, _eventData).ConfigureAwait(false);
@@ -596,6 +652,16 @@ namespace SockudoServer.Tests.UnitTests
             var key1 = Pusher.GenerateIdempotencyKey();
             var key2 = Pusher.GenerateIdempotencyKey();
             Assert.AreNotEqual(key1, key2, "Each call to GenerateIdempotencyKey should produce a unique value");
+        }
+
+        private static bool HasBatchMessageIds(ISockudoRestRequest request, string firstMessageId, string secondMessageId)
+        {
+            var payload = JObject.Parse(request.GetContentAsJsonString());
+            var batch = payload.Value<JArray>("batch");
+            return batch != null &&
+                   batch.Count == 2 &&
+                   batch[0]?.Value<string>("message_id") == firstMessageId &&
+                   batch[1]?.Value<string>("message_id") == secondMessageId;
         }
 
         private bool CheckRequestContainsPayload(ISockudoRestRequest request, string channelName, string eventName, object eventData)

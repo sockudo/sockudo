@@ -31,5 +31,10 @@ namespace PusherServer
         /// A comma-separated list of attributes that should be returned for each unique channel triggered to.
         /// </summary>
         public string info { get; set; }
+
+        /// <summary>
+        /// An optional stable message identity for per-channel publish deduplication.
+        /// </summary>
+        public string message_id { get; set; }
     }
 }

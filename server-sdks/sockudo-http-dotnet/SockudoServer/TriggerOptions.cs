@@ -6,7 +6,7 @@ namespace SockudoServer
     /// <summary>
     /// Represents the Options that can be used by A Trigger
     /// </summary>
-    public class TriggerOptions : ITriggerOptions
+    public class TriggerOptions : ITriggerOptions, IMessageIdTriggerOptions
     {
         /// <summary>
         /// Gets or sets the Socket ID for the consuming Trigger
@@ -23,6 +23,12 @@ namespace SockudoServer
         /// When provided, it is included in the JSON body and sent as an X-Idempotency-Key header.
         /// </summary>
         public string IdempotencyKey { get; set; }
+
+        /// <summary>
+        /// An optional stable message identity for per-channel publish deduplication.
+        /// When provided, it is included in the JSON body as message_id.
+        /// </summary>
+        public string MessageId { get; set; }
 
         /// <summary>
         /// Optional V2 extras for the event.

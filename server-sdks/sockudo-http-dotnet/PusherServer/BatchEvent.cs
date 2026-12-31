@@ -24,5 +24,10 @@
         /// The id of a socket to be excluded from receiving the event.
         /// </summary>
         public string socket_id { get; set; }
+
+        /// <summary>
+        /// An optional stable message identity for per-channel publish deduplication.
+        /// </summary>
+        public string message_id { get; set; }
     }
 }

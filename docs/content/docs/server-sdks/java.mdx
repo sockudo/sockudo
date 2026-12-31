@@ -171,7 +171,9 @@ if (result.getStatus() != Result.Status.SUCCESS) {
 ```
 
 HTTP failures do not throw. Check `getStatus()`; `getHttpStatus()` holds the status code and
-`getMessage()` the response body on success or an error description on failure.
+`getMessage()` the response body on success or an error description on failure. The six-argument
+`trigger` overload takes a `messageId` after the idempotency key for per-channel publish
+deduplication.
 
 To keep the user who caused an event from receiving their own echo, pass the originating
 connection's socket ID. The server delivers the event to everyone except that connection, which
@@ -196,8 +198,9 @@ sockudo.trigger(
 ```
 
 Pass a `List<Event>` to send different events in one request. Each `Event` can carry its own socket
-ID and idempotency key (`new Event(channel, eventName, data, socketId, idempotencyKey)`), and a sixth
-`MessageExtras` argument for Protocol V2 extras:
+ID and idempotency key (`new Event(channel, eventName, data, socketId, idempotencyKey)`), a sixth
+`MessageExtras` argument for Protocol V2 extras, and a seventh `messageId` argument for per-channel
+publish deduplication:
 
 ```java title="OrderEvents.java"
 import io.sockudo.rest.data.Event;
@@ -238,6 +241,10 @@ How the server treats keys:
 How this SDK sets keys:
 
 - `trigger(channel or channels, event, data, socketId, idempotencyKey)` sends your key.
+- `trigger(channel or channels, event, data, socketId, idempotencyKey, messageId)` and the seventh
+  `Event` constructor argument set `message_id` for per-channel publish deduplication. The server
+  checks it before `extras.idempotency_key` and `idempotency_key`. See
+  [Idempotency](/docs/server/http-api#idempotency).
 - Batch events carry per-event keys through the `Event` constructor. The SDK has no option for a
   batch-level `X-Idempotency-Key` header; if you need one, send the request yourself with
   `post("/batch_events", body, headers)`.

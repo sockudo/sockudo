@@ -28,4 +28,16 @@ namespace SockudoServer
         /// </summary>
         MessageExtras Extras { get; set; }
     }
+
+    /// <summary>
+    /// Optional trigger options that carry a stable message identity.
+    /// </summary>
+    public interface IMessageIdTriggerOptions
+    {
+        /// <summary>
+        /// An optional stable message identity for per-channel publish deduplication.
+        /// When provided, it is included in the JSON body as message_id.
+        /// </summary>
+        string MessageId { get; set; }
+    }
 }

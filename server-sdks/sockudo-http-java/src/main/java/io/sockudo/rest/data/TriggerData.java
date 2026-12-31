@@ -13,6 +13,7 @@ public class TriggerData {
     private final String socketId;
     private final String idempotencyKey;
     private final MessageExtras extras;
+    private final String messageId;
 
     public TriggerData(final List<String> channels, final String eventName, final String data, final String socketId) {
         this(channels, eventName, data, socketId, null, null);
@@ -23,12 +24,17 @@ public class TriggerData {
     }
 
     public TriggerData(final List<String> channels, final String eventName, final String data, final String socketId, final String idempotencyKey, final MessageExtras extras) {
+        this(channels, eventName, data, socketId, idempotencyKey, extras, null);
+    }
+
+    public TriggerData(final List<String> channels, final String eventName, final String data, final String socketId, final String idempotencyKey, final MessageExtras extras, final String messageId) {
         this.channels = channels;
         this.name = eventName;
         this.data = data;
         this.socketId = socketId;
         this.idempotencyKey = idempotencyKey;
         this.extras = extras;
+        this.messageId = messageId;
     }
 
     public List<String> getChannels() {
@@ -53,5 +59,9 @@ public class TriggerData {
 
     public MessageExtras getExtras() {
         return extras;
+    }
+
+    public String getMessageId() {
+        return messageId;
     }
 }

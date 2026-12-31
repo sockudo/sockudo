@@ -126,7 +126,8 @@ response = SOCKUDO.trigger(
 `trigger` sends `POST /apps/APP_ID/events` and returns the parsed JSON response as a Hash with
 symbol keys. The response is `{}` unless you request channel attributes with `info:` (for example
 `info: "user_count"` on presence channels), in which case it contains `:channels`. Non-String data
-is JSON-encoded with `MultiJson`; Strings are sent unchanged.
+is JSON-encoded with `MultiJson`; Strings are sent unchanged. The options Hash is merged into the
+request body, so Protocol V2 fields such as `message_id` can be passed alongside `socket_id`.
 
 Pass `socket_id` when the publish comes from a user action that already updated the originating
 browser tab. The server skips that one connection, so the user does not receive an echo of their
@@ -164,7 +165,8 @@ SOCKUDO.trigger(
 ```
 
 Use `trigger_batch` to send different events in one request. Each event is a Hash with
-`:channel`, `:name`, `:data`, and optional `:socket_id`, `:info`, and `:idempotency_key`:
+`:channel`, `:name`, `:data`, and optional `:socket_id`, `:info`, `:idempotency_key`, and
+`:message_id`:
 
 ```ruby title="app/services/order_notifier.rb"
 SOCKUDO.trigger_batch([
@@ -208,6 +210,9 @@ How the Ruby SDK applies keys:
 
 - Pass `idempotency_key:` in the options Hash of `trigger`. The SDK sends it as both the body field
   and the `X-Idempotency-Key` header.
+- Pass `message_id:` in the options Hash of `trigger` or in a batch event hash to deduplicate
+  retries per channel. The server checks it before `extras.idempotency_key` and `idempotency_key`
+  for per-channel deduplication. See [Idempotency](/docs/server/http-api#idempotency).
 - In `trigger_batch`, set `:idempotency_key` on each event. The SDK does not send a batch-level
   header.
 - With `auto_idempotency_key: true` (the default), calls without a key get a generated one in the

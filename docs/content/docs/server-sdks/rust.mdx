@@ -166,9 +166,10 @@ let params = TriggerParams::builder()
 ```
 
 `TriggerParams` also accepts `info`, `tags` (a `HashMap<String, String>` for server-side tag
-filtering), and Protocol V2 `extras` (`MessageExtras` with `headers`, `ephemeral`, `idempotency_key`,
-and `echo`; `with_ephemeral` and `with_echo` set the flags directly). Avoid putting secrets or
-unbounded, high-cardinality values in tags.
+filtering), `message_id` (via `TriggerParams::builder().message_id(...)`), and Protocol V2 `extras`
+(`MessageExtras` with `headers`, `ephemeral`, `idempotency_key`, and `echo`; `with_ephemeral` and
+`with_echo` set the flags directly). Avoid putting secrets or unbounded, high-cardinality values in
+tags.
 
 ## Publish to many channels or in a batch
 
@@ -185,7 +186,7 @@ sockudo
 ```
 
 Use `trigger_batch` to send different events in one request. Each `BatchEvent` names its own channel
-and can carry its own socket ID, tags, extras, and idempotency key:
+and can carry its own socket ID, tags, extras, idempotency key, and message identity:
 
 ```rust title="src/orders.rs"
 use sockudo_http::BatchEvent;
@@ -198,7 +199,8 @@ let batch = vec![
         .with_idempotency_key("order.created:tenant-42:ord_124:v1")
         .with_tags(tags),
     BatchEvent::new("order.paid", "orders", json!({ "id": "ord_124" }))
-        .with_idempotency_key("order.paid:tenant-42:ord_124:v1"),
+        .with_idempotency_key("order.paid:tenant-42:ord_124:v1")
+        .with_message_id("msg_01HX"),
 ];
 
 sockudo.trigger_batch(batch).await?;
@@ -246,6 +248,10 @@ How this SDK sets keys:
 | `trigger` | `TriggerParams::builder().idempotency_key(...)`; otherwise an automatic key |
 | `trigger_batch` | Per event with `BatchEvent::with_idempotency_key(...)`; otherwise an automatic key per event |
 | `trigger_batch_with_idempotency_key(batch, key)` | Sends `key` as the batch-level `X-Idempotency-Key` header, plus per-event keys as above |
+
+Set `message_id` with `TriggerParams::builder().message_id(...)` or `BatchEvent::with_message_id(...)`
+to deduplicate retries per channel. The server checks it before `extras.idempotency_key` and
+`idempotency_key` for per-channel deduplication. See [Idempotency](/docs/server/http-api#idempotency).
 
 With `auto_idempotency_key` enabled (the default), a call without a key gets
 `{base_id}:{serial}` (or `{base_id}:{serial}:{index}` for batch events). `base_id` is 16 random

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+* [ADDED] Add `MessageId` to `ITriggerOptions`/`TriggerOptions` and batch `Event` in the Sockudo and Pusher-compatible clients, sent as `message_id` for per-channel publish deduplication.
 * [ADDED] Add `TerminateChannelConnectionsAsync` to the Sockudo and Pusher-compatible clients. It closes every connection subscribed to a channel (close code `4009`) and returns a typed `TerminateChannelConnectionsResult`.
 * [ADDED] Add `GetConnectionCountAsync` to the Sockudo and Pusher-compatible clients. It returns the app's current connection count across the cluster as a typed `ConnectionCountResult`.
 

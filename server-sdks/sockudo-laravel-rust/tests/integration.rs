@@ -189,12 +189,14 @@ fn publishes_carry_v2_parameters() {
         .header("trace", "abc")
         .ephemeral()
         .idempotency_key("order.shipped:1")
+        .message_id("msg_01HX")
         .except_socket("1.2");
 
     assert_eq!(publish.channels(), ["private-orders.1", "presence-room.1"]);
     let params = publish.params();
     assert_eq!(params.socket_id.as_deref(), Some("1.2"));
     assert_eq!(params.idempotency_key.as_deref(), Some("order.shipped:1"));
+    assert_eq!(params.message_id.as_deref(), Some("msg_01HX"));
     assert_eq!(
         params.tags.unwrap().get("region").map(String::as_str),
         Some("eu")

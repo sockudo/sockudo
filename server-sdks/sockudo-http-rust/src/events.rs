@@ -115,6 +115,8 @@ pub struct Event {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub idempotency_key: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub message_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub extras: Option<MessageExtras>,
 }
 
@@ -132,6 +134,8 @@ pub struct BatchEvent {
     pub tags: Option<HashMap<String, String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub idempotency_key: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub message_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub extras: Option<MessageExtras>,
 }
@@ -151,6 +155,7 @@ impl BatchEvent {
             info: None,
             tags: None,
             idempotency_key: None,
+            message_id: None,
             extras: None,
         }
     }
@@ -185,6 +190,12 @@ impl BatchEvent {
         self
     }
 
+    /// Sets a stable message identity for per-channel publish deduplication
+    pub fn with_message_id(mut self, message_id: impl Into<String>) -> Self {
+        self.message_id = Some(message_id.into());
+        self
+    }
+
     /// Sets the V2 extras
     pub fn with_extras(mut self, extras: MessageExtras) -> Self {
         self.extras = Some(extras);
@@ -213,6 +224,7 @@ pub struct TriggerParams {
     pub info: Option<String>,
     pub tags: Option<HashMap<String, String>>,
     pub idempotency_key: Option<String>,
+    pub message_id: Option<String>,
     pub extras: Option<MessageExtras>,
 }
 
@@ -230,6 +242,7 @@ pub struct TriggerParamsBuilder {
     info: Option<String>,
     tags: Option<HashMap<String, String>>,
     idempotency_key: Option<String>,
+    message_id: Option<String>,
     extras: Option<MessageExtras>,
 }
 
@@ -264,6 +277,12 @@ impl TriggerParamsBuilder {
         self
     }
 
+    /// Sets a stable message identity for per-channel publish deduplication
+    pub fn message_id(mut self, message_id: impl Into<String>) -> Self {
+        self.message_id = Some(message_id.into());
+        self
+    }
+
     /// Sets the V2 extras
     pub fn extras(mut self, extras: MessageExtras) -> Self {
         self.extras = Some(extras);
@@ -291,6 +310,7 @@ impl TriggerParamsBuilder {
             info: self.info,
             tags: self.tags,
             idempotency_key: self.idempotency_key,
+            message_id: self.message_id,
             extras: self.extras,
         }
     }
@@ -402,6 +422,7 @@ pub async fn trigger<D: Into<EventData>>(
                 info: None,
                 tags: None,
                 idempotency_key: idempotency_key.clone(),
+                message_id: params.and_then(|p| p.message_id.clone()),
                 extras: None,
             };
 
@@ -444,6 +465,7 @@ pub async fn trigger<D: Into<EventData>>(
             info: None,
             tags: None,
             idempotency_key: idempotency_key.clone(),
+            message_id: params.and_then(|p| p.message_id.clone()),
             extras: None,
         };
 
@@ -652,6 +674,13 @@ mod tests {
     }
 
     #[test]
+    fn test_trigger_params_builder_with_message_id() {
+        let params = TriggerParams::builder().message_id("msg-01HX").build();
+
+        assert_eq!(params.message_id, Some("msg-01HX".to_string()));
+    }
+
+    #[test]
     fn test_trigger_params_builder_with_auto_idempotency_key() {
         let params = TriggerParams::builder().auto_idempotency_key().build();
 
@@ -683,6 +712,14 @@ mod tests {
     }
 
     #[test]
+    fn test_batch_event_with_message_id() {
+        let event =
+            BatchEvent::new("test-event", "test-channel", "test-data").with_message_id("msg-01HX");
+
+        assert_eq!(event.message_id, Some("msg-01HX".to_string()));
+    }
+
+    #[test]
     fn test_batch_event_with_auto_idempotency_key() {
         let event =
             BatchEvent::new("test-event", "test-channel", "test-data").with_auto_idempotency_key();
@@ -701,6 +738,7 @@ mod tests {
             info: None,
             tags: None,
             idempotency_key: Some("key-123".to_string()),
+            message_id: Some("msg-01HX".to_string()),
             extras: None,
         };
 
@@ -718,10 +756,12 @@ mod tests {
             info: None,
             tags: None,
             idempotency_key: None,
+            message_id: None,
             extras: None,
         };
 
         let json_str = sonic_rs::to_string(&event).unwrap();
         assert!(!json_str.contains("idempotency_key"));
+        assert!(!json_str.contains("message_id"));
     }
 }

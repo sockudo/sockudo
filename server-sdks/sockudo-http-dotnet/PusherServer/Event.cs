@@ -24,5 +24,10 @@
         /// The event data
         /// </summary>
         public object Data { get; set; }
+
+        /// <summary>
+        /// An optional stable message identity for per-channel publish deduplication.
+        /// </summary>
+        public string MessageId { get; set; }
     }
 }

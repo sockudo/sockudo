@@ -16,5 +16,17 @@ namespace PusherServer
         /// List of attributes that should be returned for each unique channel triggered to.
         /// </summary>
         List<string> Info { get; set; }
+
+    }
+
+    /// <summary>
+    /// Optional trigger options that carry a stable message identity.
+    /// </summary>
+    public interface IMessageIdTriggerOptions
+    {
+        /// <summary>
+        /// An optional stable message identity for per-channel publish deduplication.
+        /// </summary>
+        string MessageId { get; set; }
     }
 }

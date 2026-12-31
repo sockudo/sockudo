@@ -253,6 +253,7 @@ class Event:
     idempotency_key: Optional[Union[str, bool]] = None
     extras: Optional[MessageExtras] = None
     tags: Optional[Dict[str, str]] = None
+    message_id: Optional[str] = None
 
     def to_payload(self, marshaller: JsonMarshaller) -> JsonDict:
         payload: JsonDict = {
@@ -272,6 +273,7 @@ class Event:
             self.idempotency_key,
             self.extras,
             self.tags,
+            message_id=self.message_id,
         )
         return payload
 

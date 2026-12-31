@@ -13,6 +13,7 @@ public class Event {
     private final String socketId;
     private final String idempotencyKey;
     private final MessageExtras extras;
+    private final String messageId;
 
     public Event(final String channel, final String eventName, final Object data) {
         this(channel, eventName, data, null, null, null);
@@ -27,6 +28,10 @@ public class Event {
     }
 
     public Event(final String channel, final String eventName, final Object data, final String socketId, final String idempotencyKey, final MessageExtras extras) {
+        this(channel, eventName, data, socketId, idempotencyKey, extras, null);
+    }
+
+    public Event(final String channel, final String eventName, final Object data, final String socketId, final String idempotencyKey, final MessageExtras extras, final String messageId) {
         Prerequisites.nonNull("channel", channel);
         Prerequisites.nonNull("eventName", eventName);
         Prerequisites.nonNull("data", data);
@@ -37,6 +42,7 @@ public class Event {
         this.socketId = socketId;
         this.idempotencyKey = idempotencyKey;
         this.extras = extras;
+        this.messageId = messageId;
     }
 
     public String getChannel() {
@@ -61,5 +67,9 @@ public class Event {
 
     public MessageExtras getExtras() {
         return extras;
+    }
+
+    public String getMessageId() {
+        return messageId;
     }
 }

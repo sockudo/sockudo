@@ -462,6 +462,7 @@ class Sockudo implements LoggerAwareInterface, SockudoInterface
      * @param array $params [optional] Additional parameters. May include:
      *   - socket_id: string
      *   - info: string
+     *   - message_id: string
      *   - extras: array{headers?: array<string,mixed>, ephemeral?: bool, idempotency_key?: string, echo?: bool}
      * @param bool $already_encoded [optional]
      *
@@ -1862,6 +1863,10 @@ class Sockudo implements LoggerAwareInterface, SockudoInterface
 
             if (isset($event['extras'])) {
                 $params['extras'] = $event['extras'];
+            }
+
+            if (isset($event['message_id'])) {
+                $params['message_id'] = $event['message_id'];
             }
 
             $batch[$key] = $this->make_event([$event['channel']], $event['name'], $event['data'], $params, $event['info'] ?? null, $already_encoded);

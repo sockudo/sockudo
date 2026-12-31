@@ -151,7 +151,8 @@ if err != nil {
 ```
 
 `TriggerParams.Extras` carries Protocol V2 publish extras (`Headers`, `Ephemeral`, `Echo`,
-`IdempotencyKey`) as a `*sockudo.MessageExtras`.
+`IdempotencyKey`) as a `*sockudo.MessageExtras`. `TriggerParams.MessageID` sets the stable
+`message_id` used for per-channel publish deduplication.
 
 ## Publish to many channels or in a batch
 
@@ -171,7 +172,8 @@ if err != nil {
 ```
 
 `TriggerBatch` sends different events in one request and returns a
-`*sockudo.TriggerBatchChannelsList`:
+`*sockudo.TriggerBatchChannelsList`. Set `Event.MessageID` on a batch item to deduplicate that
+event per channel:
 
 ```go title="orders.go"
 createdKey := "order.created:ord_124"
@@ -221,6 +223,10 @@ How the Go SDK applies keys:
 
 - Set `TriggerParams.IdempotencyKey`. The SDK sends it as both the body field and the
   `X-Idempotency-Key` header.
+- Set `TriggerParams.MessageID` (or `Event.MessageID` in a batch) to deduplicate retries per
+  channel on a stable message identity. The server checks it before `extras.idempotency_key` and
+  `idempotency_key` for per-channel deduplication. See
+  [Idempotency](/docs/server/http-api#idempotency).
 - In `TriggerBatch`, set `Event.IdempotencyKey` on each event. The SDK does not send a batch-level
   header, and it writes generated keys back into the slice you pass.
 - When `AutoIdempotencyKey` is unset or true, publishes without a key get a generated one in the

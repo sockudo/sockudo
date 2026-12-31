@@ -60,6 +60,12 @@ namespace SockudoServer
         public string IdempotencyKey { get; set; }
 
         /// <summary>
+        /// An optional stable message identity for per-channel publish deduplication.
+        /// When provided, it is included in the JSON body as message_id.
+        /// </summary>
+        public string MessageId { get; set; }
+
+        /// <summary>
         /// Optional V2 extras for the event.
         /// </summary>
         public MessageExtras Extras { get; set; }

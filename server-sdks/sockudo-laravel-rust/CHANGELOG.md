@@ -2,6 +2,7 @@
 
 ## 0.2.0 - Unreleased
 
+- Add `message_id` to the `Publish` builder for per-channel publish deduplication.
 - Bump `laravel-rust` dependency to 0.2.
 
 ## 0.1.0 - Unreleased
