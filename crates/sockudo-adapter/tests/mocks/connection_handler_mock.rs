@@ -153,6 +153,7 @@ pub struct MockMetricsInterface {
     channel_activations: Arc<AtomicUsize>,
     channel_deactivations: Arc<AtomicUsize>,
     connection_errors: Arc<Mutex<Vec<(String, String)>>>,
+    channel_subscriptions: Arc<Mutex<Vec<(String, String)>>>,
     channel_subscription_errors: Arc<Mutex<Vec<(String, String, String)>>>,
 }
 impl Default for MockMetricsInterface {
@@ -173,6 +174,7 @@ impl MockMetricsInterface {
             channel_activations: Arc::new(AtomicUsize::new(0)),
             channel_deactivations: Arc::new(AtomicUsize::new(0)),
             connection_errors: Arc::new(Mutex::new(Vec::new())),
+            channel_subscriptions: Arc::new(Mutex::new(Vec::new())),
             channel_subscription_errors: Arc::new(Mutex::new(Vec::new())),
         }
     }
@@ -212,6 +214,13 @@ impl MockMetricsInterface {
 
     pub fn connection_errors(&self) -> Vec<(String, String)> {
         self.connection_errors
+            .lock()
+            .expect("mock metrics lock poisoned")
+            .clone()
+    }
+
+    pub fn channel_subscriptions(&self) -> Vec<(String, String)> {
+        self.channel_subscriptions
             .lock()
             .expect("mock metrics lock poisoned")
             .clone()
@@ -258,7 +267,12 @@ impl MetricsInterface for MockMetricsInterface {
         _request_context: &str,
     ) {
     }
-    fn mark_channel_subscription(&self, _app_id: &str, _channel_type: &str) {}
+    fn mark_channel_subscription(&self, app_id: &str, channel_type: &str) {
+        self.channel_subscriptions
+            .lock()
+            .expect("mock metrics lock poisoned")
+            .push((app_id.to_string(), channel_type.to_string()));
+    }
     fn mark_channel_unsubscription(&self, _app_id: &str, _channel_type: &str) {
         self.channel_unsubscriptions.fetch_add(1, Ordering::Relaxed);
     }
