@@ -6,6 +6,7 @@ edition.workspace = true
 rust-version.workspace = true
 repository.workspace = true
 license-file.workspace = true
+publish = false
 readme = "README.md"
 
 [features]

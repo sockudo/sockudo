@@ -54,6 +54,7 @@ COPY crates/sockudo-mcp/Cargo.toml crates/sockudo-mcp/Cargo.toml
 COPY crates/sockudo-server/Cargo.toml crates/sockudo-server/Cargo.toml
 COPY crates/sockudo-simulator/Cargo.toml crates/sockudo-simulator/Cargo.toml
 COPY benches/ai/Cargo.toml benches/ai/Cargo.toml
+COPY tools/package-sockudo/ tools/package-sockudo/
 
 # Create dummy lib.rs / main.rs for each crate so cargo can resolve the workspace
 # and build dependencies without the real source code

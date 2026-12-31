@@ -363,8 +363,6 @@ jobs:
   # Publish to Crates.io
   # =============================================================================
   publish-crates:
-    name: Publish to Crates.io
-    runs-on: ubuntu-24.04
     needs:
       [
         prepare,
@@ -375,100 +373,11 @@ jobs:
       ]
     if: needs.prepare.outputs.prerelease != 'true'
 
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v7
-        with:
-          ref: ${{ needs.prepare.outputs.tag }}
-
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@master
-        with:
-          toolchain: ${{ needs.prepare.outputs.rust_channel }}
-
-      - name: Install system dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y pkg-config libssl-dev libpq-dev libmariadb-dev cmake protobuf-compiler libprotobuf-dev
-
-      - name: Publish workspace crates to crates.io
-        env:
-          CRATES_IO_TOKEN: ${{ secrets.CRATES_IO_TOKEN }}
-          # .cargo/config.toml sets registry.global-min-publish-age = "3 days", which rejects the
-          # sibling crates this job published minutes earlier when packaging their dependents.
-          # Third-party versions stay pinned by Cargo.lock, which was resolved under that guard.
-          CARGO_RESOLVER_INCOMPATIBLE_PUBLISH_AGE: allow
-        if: env.CRATES_IO_TOKEN != ''
-        run: |
-          # Publish crates in dependency order, skipping already-published ones.
-          CRATES=(
-            sockudo-protocol
-            sockudo-filter
-            sockudo-core
-            sockudo-app
-            sockudo-cache
-            sockudo-queue
-            sockudo-metrics
-            sockudo-rate-limiter
-            sockudo-webhook
-            sockudo-delta
-            sockudo-ai-transport
-            sockudo-push
-            sockudo-adapter
-            sockudo-ably-compat
-            sockudo-mcp
-            sockudo
-          )
-
-          FAILED_CRATES=()
-
-          for crate in "${CRATES[@]}"; do
-            echo "::group::Publishing $crate"
-            VERSION=$(cargo metadata --no-deps --format-version 1 \
-              | jq -r ".packages[] | select(.name == \"$crate\") | .version")
-
-            # Check if this version already exists on crates.io
-            # crates.io answers 403 to API requests without a User-Agent.
-            HTTP_STATUS=$(curl -s -o /dev/null -w "%{http_code}" \
-              -A "sockudo-release-workflow (https://github.com/sockudo/sockudo)" \
-              "https://crates.io/api/v1/crates/$crate/$VERSION")
-            if [ "$HTTP_STATUS" = "200" ]; then
-              echo "$crate@$VERSION already published, skipping."
-            else
-              echo "Publishing $crate@$VERSION..."
-              cargo publish -p "$crate" --token "$CRATES_IO_TOKEN" || {
-                echo "::warning::Failed to publish $crate@$VERSION (will retry)"
-                FAILED_CRATES+=("$crate")
-              }
-              # Wait for crates.io index to propagate
-              sleep 30
-            fi
-            echo "::endgroup::"
-          done
-
-          # Retry failed crates once (index may have propagated by now)
-          if [ ${#FAILED_CRATES[@]} -gt 0 ]; then
-            echo "Retrying ${#FAILED_CRATES[@]} failed crate(s) after index propagation delay..."
-            sleep 30
-            FINAL_FAILURES=()
-            for crate in "${FAILED_CRATES[@]}"; do
-              echo "::group::Retrying $crate"
-              VERSION=$(cargo metadata --no-deps --format-version 1 \
-                | jq -r ".packages[] | select(.name == \"$crate\") | .version")
-              echo "Retrying $crate@$VERSION..."
-              cargo publish -p "$crate" --token "$CRATES_IO_TOKEN" || {
-                echo "::error::Failed to publish $crate@$VERSION after retry"
-                FINAL_FAILURES+=("$crate")
-              }
-              sleep 30
-              echo "::endgroup::"
-            done
-
-            if [ ${#FINAL_FAILURES[@]} -gt 0 ]; then
-              echo "::error::Failed to publish after retry: ${FINAL_FAILURES[*]}"
-              exit 1
-            fi
-          fi
+    uses: ./.github/workflows/publish-to-crates.yml
+    with:
+      tag: ${{ needs.prepare.outputs.tag }}
+    secrets:
+      CRATES_IO_TOKEN: ${{ secrets.CRATES_IO_TOKEN }}
 
   # =============================================================================
   # Create GitHub Release (Final Step)

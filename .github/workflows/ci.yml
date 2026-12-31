@@ -85,6 +85,37 @@ jobs:
           key: ${{ steps.setup.outputs.cache-key }}
 
   # =============================================================================
+  # Installable server package. Test without the workspace's Tokio rustflags.
+  # =============================================================================
+  package:
+    name: Verify crates.io package
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/rust-setup
+        with:
+          cache: none
+      - run: scripts/package-sockudo.sh
+      - name: Check packaged README and dependency list
+        run: |
+          python3 - <<'PY'
+          import json, pathlib, subprocess, tarfile, tomllib
+
+          metadata = subprocess.check_output(["cargo", "metadata", "--locked", "--no-deps", "--format-version", "1"])
+          packages = {p["name"]: p for p in json.loads(metadata)["packages"]}
+          server = packages["sockudo"]
+          root = "sockudo-" + server["version"]
+          with tarfile.open(f"target/package/{root}.crate") as archive:
+              manifest = tomllib.load(archive.extractfile(f"{root}/Cargo.toml"))
+              readme = archive.extractfile(f"{root}/{manifest['package']['readme']}").read()
+              assert readme and readme == pathlib.Path("crates/sockudo-server/README.md").read_bytes()
+              assert manifest["features"].keys() == server["features"].keys()
+              lock = tomllib.load(archive.extractfile(f"{root}/Cargo.lock"))
+              assert {p["name"] for p in lock["package"]} & packages.keys() == {"sockudo"}
+          PY
+
+  # =============================================================================
   # Lint and Format Check
   # =============================================================================
   lint:
@@ -103,9 +134,6 @@ jobs:
 
       - name: Check formatting
         run: cargo fmt --all -- --check
-
-      - name: Check published metrics build without Tokio unstable APIs
-        run: cargo check -p sockudo-metrics --config 'build.rustflags=[]'
 
       - name: Check Linux installer
         run: |
@@ -568,7 +596,7 @@ jobs:
   manual-build-info:
     name: 🔨 Manual Build Instructions
     runs-on: ubuntu-24.04
-    needs: [lint, test, push-feature-matrix, security, ai-release-feature-matrix, ai-ga-evidence, ai-docker-feature-builds, ai-benchmark-regression, ably-compat-benchmark-regression, ai-conformance]
+    needs: [lint, package, test, push-feature-matrix, security, ai-release-feature-matrix, ai-ga-evidence, ai-docker-feature-builds, ai-benchmark-regression, ably-compat-benchmark-regression, ai-conformance]
     steps:
       - name: Post build instructions
         uses: actions/github-script@v9

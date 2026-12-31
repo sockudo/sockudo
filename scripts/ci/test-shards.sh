@@ -14,7 +14,7 @@ case "${1:-}" in
       -p sockudo-rate-limiter -p sockudo-metrics -p sockudo-filter \
       -p sockudo-webhook
     ;;
-  server) echo -p sockudo -p sockudo-ably-compat -p sockudo-mcp -p sockudo-simulator ;;
+  server) echo -p package-sockudo -p sockudo -p sockudo-ably-compat -p sockudo-mcp -p sockudo-simulator ;;
   *)
     echo "unknown shard: ${1:-}" >&2
     exit 2
