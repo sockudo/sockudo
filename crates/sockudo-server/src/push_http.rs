@@ -23,8 +23,8 @@ use sockudo_protocol::messages::ApiMessageData;
 use sockudo_push::{
     ApnsChannelManager, ApnsChannelManagerError, ApnsChannelStoragePolicy, ApnsLiveActivityPayload,
     ChannelPushRule, ChannelSubscription, DeadLetterQueueEntry, DeadLetterQueueFilter,
-    DeliveryEvent, DeviceDetails, DeviceRegistrationChange, DynPushQueue, DynPushStore,
-    EncryptedSecret, FanoutRegime, IdempotencyRecord, NotificationTemplate,
+    DeleteDeviceOutcome, DeliveryEvent, DeviceDetails, DeviceRegistrationChange, DynPushQueue,
+    DynPushStore, EncryptedSecret, FanoutRegime, IdempotencyRecord, NotificationTemplate,
     OperatorInvalidationEvent, ProviderCredential, ProviderCredentialMaterial,
     ProviderOverridePayload, PublishCounters, PublishIntent, PublishLifecycleState,
     PublishLogEvent, PublishStatus, PublishStatusCasOutcome, PublishTarget, PushCursor,
@@ -3689,6 +3689,465 @@ mod tests {
         .unwrap();
 
         assert!(requests.is_empty());
+    }
+
+    fn subscription_test_device(id: &str, token: &str) -> DeviceDetails {
+        let mut device = sample_device();
+        device.id = id.to_owned();
+        device.device_secret = hashed_token(token);
+        device
+    }
+
+    fn push_test_app() -> App {
+        App::from_policy(
+            "app-1".to_owned(),
+            "key".to_owned(),
+            "secret".to_owned(),
+            true,
+            Default::default(),
+        )
+    }
+
+    fn subscription_query(channel: Option<&str>, device_id: Option<&str>) -> SubscriptionQuery {
+        SubscriptionQuery {
+            channel: channel.map(str::to_owned),
+            device_id: device_id.map(str::to_owned),
+            limit: None,
+            cursor: None,
+        }
+    }
+
+    fn subscribe_headers(token: &str) -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            PUSH_CAPABILITY_HEADER,
+            HeaderValue::from_static("push-subscribe"),
+        );
+        headers.insert(DEVICE_TOKEN_HEADER, HeaderValue::from_str(token).unwrap());
+        headers
+    }
+
+    async fn seed_subscription_store() -> DynPushStore {
+        let store = Arc::new(MemoryPushStore::new());
+        let device_a = subscription_test_device("device-1", "device-token");
+        let device_b = subscription_test_device("device-2", "other-token");
+        store.upsert_device(device_a.clone()).await.unwrap();
+        store.upsert_device(device_b.clone()).await.unwrap();
+        store
+            .upsert_subscription(ChannelSubscription::from_device("room", &device_a))
+            .await
+            .unwrap();
+        store
+            .upsert_subscription(ChannelSubscription::from_device("room", &device_b))
+            .await
+            .unwrap();
+        store
+            .upsert_subscription(ChannelSubscription::from_device("other", &device_a))
+            .await
+            .unwrap();
+        store
+    }
+
+    async fn call_list_subscriptions(
+        store: &DynPushStore,
+        headers: HeaderMap,
+        query: SubscriptionQuery,
+    ) -> Result<Value, AppError> {
+        let response = list_channel_subscriptions(
+            Path("app-1".to_owned()),
+            Query(query),
+            headers,
+            Extension(push_test_app()),
+            Extension(store.clone()),
+        )
+        .await?;
+        let body = axum::body::to_bytes(response.into_response().into_body(), usize::MAX)
+            .await
+            .unwrap();
+        Ok(sonic_rs::from_slice(&body).unwrap())
+    }
+
+    async fn call_delete_subscriptions(
+        store: &DynPushStore,
+        headers: HeaderMap,
+        query: SubscriptionQuery,
+    ) -> Result<Value, AppError> {
+        let response = delete_channel_subscriptions(
+            Path("app-1".to_owned()),
+            Query(query),
+            headers,
+            Extension(push_test_app()),
+            Extension(store.clone()),
+        )
+        .await?;
+        let body = axum::body::to_bytes(response.into_response().into_body(), usize::MAX)
+            .await
+            .unwrap();
+        Ok(sonic_rs::from_slice(&body).unwrap())
+    }
+
+    #[tokio::test]
+    async fn non_admin_cannot_list_or_delete_channel_subscriptions_without_device_id() {
+        let store = seed_subscription_store().await;
+        let headers = subscribe_headers("device-token");
+
+        let error = call_list_subscriptions(
+            &store,
+            headers.clone(),
+            subscription_query(Some("room"), None),
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(error, AppError::Forbidden(_)));
+        assert_eq!(error.into_response().status(), StatusCode::FORBIDDEN);
+
+        let error =
+            call_delete_subscriptions(&store, headers, subscription_query(Some("room"), None))
+                .await
+                .unwrap_err();
+        assert!(matches!(error, AppError::Forbidden(_)));
+        assert!(
+            store
+                .get_subscription("app-1", "room", "device-1")
+                .await
+                .unwrap()
+                .is_some()
+        );
+        assert!(
+            store
+                .get_subscription("app-1", "room", "device-2")
+                .await
+                .unwrap()
+                .is_some()
+        );
+    }
+
+    #[tokio::test]
+    async fn non_admin_channel_and_other_device_id_is_rejected_without_mutation() {
+        let store = seed_subscription_store().await;
+        let headers = subscribe_headers("device-token");
+
+        let error = call_list_subscriptions(
+            &store,
+            headers.clone(),
+            subscription_query(Some("room"), Some("device-2")),
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(
+            error,
+            AppError::ApiAuthFailed(_) | AppError::Forbidden(_)
+        ));
+
+        let error = call_delete_subscriptions(
+            &store,
+            headers,
+            subscription_query(Some("room"), Some("device-2")),
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(
+            error,
+            AppError::ApiAuthFailed(_) | AppError::Forbidden(_)
+        ));
+        assert!(
+            store
+                .get_subscription("app-1", "room", "device-2")
+                .await
+                .unwrap()
+                .is_some()
+        );
+    }
+
+    #[tokio::test]
+    async fn non_admin_channel_and_own_device_id_lists_and_deletes_only_own_pair() {
+        let store = seed_subscription_store().await;
+        let headers = subscribe_headers("device-token");
+
+        let body = call_list_subscriptions(
+            &store,
+            headers.clone(),
+            subscription_query(Some("room"), Some("device-1")),
+        )
+        .await
+        .unwrap();
+        let items = body["items"].as_array().unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0]["deviceId"].as_str().unwrap(), "device-1");
+
+        let body = call_delete_subscriptions(
+            &store,
+            headers,
+            subscription_query(Some("room"), Some("device-1")),
+        )
+        .await
+        .unwrap();
+        assert_eq!(body["deleted"].as_u64().unwrap(), 1);
+        assert!(
+            store
+                .get_subscription("app-1", "room", "device-1")
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            store
+                .get_subscription("app-1", "room", "device-2")
+                .await
+                .unwrap()
+                .is_some()
+        );
+        assert!(
+            store
+                .get_subscription("app-1", "other", "device-1")
+                .await
+                .unwrap()
+                .is_some()
+        );
+    }
+
+    #[tokio::test]
+    async fn admin_channel_and_device_id_lists_and_deletes_only_the_pair() {
+        let store = seed_subscription_store().await;
+        let headers = HeaderMap::new();
+
+        let body = call_list_subscriptions(
+            &store,
+            headers.clone(),
+            subscription_query(Some("room"), Some("device-1")),
+        )
+        .await
+        .unwrap();
+        let items = body["items"].as_array().unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0]["deviceId"].as_str().unwrap(), "device-1");
+
+        let body = call_delete_subscriptions(
+            &store,
+            headers.clone(),
+            subscription_query(Some("room"), Some("device-1")),
+        )
+        .await
+        .unwrap();
+        assert_eq!(body["deleted"].as_u64().unwrap(), 1);
+        assert!(
+            store
+                .get_subscription("app-1", "room", "device-1")
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            store
+                .get_subscription("app-1", "room", "device-2")
+                .await
+                .unwrap()
+                .is_some()
+        );
+        assert!(
+            store
+                .get_subscription("app-1", "other", "device-1")
+                .await
+                .unwrap()
+                .is_some()
+        );
+
+        let body = call_delete_subscriptions(
+            &store,
+            headers.clone(),
+            subscription_query(Some("room"), Some("device-1")),
+        )
+        .await
+        .unwrap();
+        assert_eq!(body["deleted"].as_u64().unwrap(), 0);
+
+        let body = call_list_subscriptions(
+            &store,
+            headers.clone(),
+            subscription_query(Some("room"), Some("missing-device")),
+        )
+        .await
+        .unwrap();
+        assert!(body["items"].as_array().unwrap().is_empty());
+        assert_eq!(body["has_more"].as_bool(), Some(false));
+        assert!(body["next_cursor"].is_null());
+
+        let mut invalid_limit = subscription_query(Some("room"), Some("device-1"));
+        invalid_limit.limit = Some(0);
+        let error = call_list_subscriptions(&store, headers.clone(), invalid_limit)
+            .await
+            .unwrap_err();
+        assert!(matches!(error, AppError::InvalidInput(_)));
+
+        let cursor = PushCursor {
+            app_id: "app-1".to_owned(),
+            kind: sockudo_push::PushCursorKind::ChannelSubscription,
+            position: "room:device-1".to_owned(),
+            issued_at_ms: 0,
+        }
+        .encode()
+        .unwrap();
+        let mut cursor_query = subscription_query(Some("room"), Some("device-1"));
+        cursor_query.cursor = Some(cursor);
+        let error = call_list_subscriptions(&store, headers, cursor_query)
+            .await
+            .unwrap_err();
+        assert!(matches!(error, AppError::InvalidInput(_)));
+    }
+
+    #[tokio::test]
+    async fn non_admin_device_only_list_and_delete_stay_scoped_to_verified_device() {
+        let store = seed_subscription_store().await;
+        let headers = subscribe_headers("device-token");
+
+        let body = call_list_subscriptions(
+            &store,
+            headers.clone(),
+            subscription_query(None, Some("device-1")),
+        )
+        .await
+        .unwrap();
+        let items = body["items"].as_array().unwrap();
+        assert_eq!(items.len(), 2);
+        assert!(
+            items
+                .iter()
+                .all(|item| item["deviceId"].as_str() == Some("device-1"))
+        );
+
+        for (headers, query) in [
+            (
+                subscribe_headers("device-token"),
+                subscription_query(None, Some("device-2")),
+            ),
+            (
+                {
+                    let mut headers = HeaderMap::new();
+                    headers.insert(
+                        PUSH_CAPABILITY_HEADER,
+                        HeaderValue::from_static("push-subscribe"),
+                    );
+                    headers
+                },
+                subscription_query(None, Some("device-1")),
+            ),
+        ] {
+            let error = call_list_subscriptions(&store, headers.clone(), query)
+                .await
+                .unwrap_err();
+            assert!(matches!(
+                error,
+                AppError::ApiAuthFailed(_) | AppError::Forbidden(_)
+            ));
+        }
+
+        let mut missing_token_headers = HeaderMap::new();
+        missing_token_headers.insert(
+            PUSH_CAPABILITY_HEADER,
+            HeaderValue::from_static("push-subscribe"),
+        );
+        let error = call_delete_subscriptions(
+            &store,
+            missing_token_headers,
+            subscription_query(None, Some("device-1")),
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(error, AppError::ApiAuthFailed(_)));
+
+        let error =
+            call_delete_subscriptions(&store, headers.clone(), subscription_query(None, None))
+                .await
+                .unwrap_err();
+        assert!(matches!(error, AppError::Forbidden(_)));
+
+        let body =
+            call_delete_subscriptions(&store, headers, subscription_query(None, Some("device-1")))
+                .await
+                .unwrap();
+        assert_eq!(body["deleted"].as_u64().unwrap(), 2);
+        assert!(
+            store
+                .get_subscription("app-1", "room", "device-2")
+                .await
+                .unwrap()
+                .is_some()
+        );
+        assert!(
+            store
+                .get_subscription("app-1", "room", "device-1")
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn admin_channel_only_and_device_only_list_and_delete_regression() {
+        let store = seed_subscription_store().await;
+        let headers = HeaderMap::new();
+
+        let body = call_list_subscriptions(
+            &store,
+            headers.clone(),
+            subscription_query(Some("room"), None),
+        )
+        .await
+        .unwrap();
+        assert_eq!(body["items"].as_array().unwrap().len(), 2);
+
+        let body = call_list_subscriptions(
+            &store,
+            headers.clone(),
+            subscription_query(None, Some("device-1")),
+        )
+        .await
+        .unwrap();
+        assert_eq!(body["items"].as_array().unwrap().len(), 2);
+
+        let body = call_delete_subscriptions(
+            &store,
+            headers.clone(),
+            subscription_query(Some("room"), None),
+        )
+        .await
+        .unwrap();
+        assert_eq!(body["deleted"].as_u64().unwrap(), 2);
+        assert!(
+            store
+                .get_subscription("app-1", "room", "device-1")
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            store
+                .get_subscription("app-1", "room", "device-2")
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            store
+                .get_subscription("app-1", "other", "device-1")
+                .await
+                .unwrap()
+                .is_some()
+        );
+
+        let body = call_delete_subscriptions(
+            &store,
+            headers.clone(),
+            subscription_query(None, Some("device-1")),
+        )
+        .await
+        .unwrap();
+        assert_eq!(body["deleted"].as_u64().unwrap(), 1);
+
+        let error = call_delete_subscriptions(&store, headers, subscription_query(None, None))
+            .await
+            .unwrap_err();
+        assert!(matches!(error, AppError::InvalidInput(_)));
     }
 
     #[test]
