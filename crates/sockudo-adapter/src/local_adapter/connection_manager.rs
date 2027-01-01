@@ -77,6 +77,7 @@ pub(super) async fn resolve_channel_targets(
         }
         return Ok((V1Targets::Owned(v1), v2));
     }
+    let v1_allowed = !sockudo_core::utils::is_user_limited_channel(channel);
     if let Some(snapshot) = namespace.channel_socket_snapshot(channel) {
         let v2 = snapshot
             .v2
@@ -84,9 +85,15 @@ pub(super) async fn resolve_channel_targets(
             .filter(|socket| except != Some(socket.get_socket_id_sync()))
             .cloned()
             .collect();
-        return Ok((V1Targets::Shared(snapshot), v2));
+        let v1 = if v1_allowed {
+            V1Targets::Shared(snapshot)
+        } else {
+            V1Targets::Owned(Vec::new())
+        };
+        return Ok((v1, v2));
     }
     let (v1, v2) = namespace.get_matching_channel_socket_refs_partitioned_except(channel, except);
+    let v1 = if v1_allowed { v1 } else { Vec::new() };
     Ok((V1Targets::Owned(v1), v2))
 }
 

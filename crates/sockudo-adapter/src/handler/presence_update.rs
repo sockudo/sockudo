@@ -45,6 +45,9 @@ impl ConnectionHandler {
             });
         }
 
+        self.validate_namespace_subscribe_permissions(app_config, &channel)?;
+        self.validate_channel_access(socket_id, app_config, &channel)
+            .await?;
         self.validate_v2_capability(socket_id, app_config, &channel, "presence")
             .await?;
 

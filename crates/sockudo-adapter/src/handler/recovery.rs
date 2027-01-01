@@ -185,6 +185,36 @@ pub(crate) struct PendingResume {
 /// [`MAX_PENDING_RESUME_CHANNELS`] and removed on disconnect.
 pub(crate) type PendingResumes = AHashMap<String, PendingResume>;
 
+fn log_resume_access_denied(
+    app_id: &str,
+    socket_id: &SocketId,
+    channel: &str,
+    check: &'static str,
+    error: &Error,
+) {
+    match error {
+        Error::Config(_) | Error::Configuration(_) | Error::ConfigFile(_) => {
+            warn!(
+                app_id,
+                socket_id = %socket_id,
+                channel,
+                check,
+                "resume access denied due to invalid channel namespace configuration"
+            );
+        }
+        error => {
+            warn!(
+                app_id,
+                socket_id = %socket_id,
+                channel,
+                check,
+                error = %error,
+                "resume access denied"
+            );
+        }
+    }
+}
+
 /// Generic failure for channels the socket may not read. It deliberately carries no
 /// stream metadata so it cannot be used to probe channels (GHSA-r5q6-rw3h-q24r).
 fn access_denied_failure(code: &'static str, reason: &'static str) -> ResumeFailure {
@@ -402,21 +432,46 @@ impl ConnectionHandler {
     }
 
     /// Same channel-level checks `channel_history` applies, beyond holding the
-    /// subscription: `#server-to-user-*` identity match (V1 and V2), V2 user-limited
-    /// channel access, and the connection's capabilities.
+    /// subscription: namespace subscribe policy, `#server-to-user-*` identity
+    /// match (V1 and V2), V2 user-limited channel access, and the connection's
+    /// capabilities.
     async fn resume_access_allowed(
         &self,
         socket_id: &SocketId,
         app_config: &App,
         channel: &str,
     ) -> bool {
-        self.validate_channel_access(socket_id, app_config, channel)
+        if let Err(rejection) = self.validate_namespace_subscribe_permissions(app_config, channel) {
+            log_resume_access_denied(
+                &app_config.id,
+                socket_id,
+                channel,
+                "namespace_subscribe",
+                &rejection.into_error(),
+            );
+            return false;
+        }
+        if let Err(rejection) = self
+            .validate_channel_access(socket_id, app_config, channel)
             .await
-            .is_ok()
-            && self
-                .validate_v2_capability(socket_id, app_config, channel, "subscribe")
-                .await
-                .is_ok()
+        {
+            log_resume_access_denied(
+                &app_config.id,
+                socket_id,
+                channel,
+                "channel_access",
+                &rejection.into_error(),
+            );
+            return false;
+        }
+        if let Err(error) = self
+            .validate_v2_capability(socket_id, app_config, channel, "subscribe")
+            .await
+        {
+            log_resume_access_denied(&app_config.id, socket_id, channel, "v2_capability", &error);
+            return false;
+        }
+        true
     }
 
     /// Whether `channel` has a parked resume on this socket. The subscribe path then leaves
@@ -3461,5 +3516,91 @@ mod tests {
             }
             other => panic!("expected cold fallback after replay-buffer loss, got {other:?}"),
         }
+    }
+
+    #[tokio::test]
+    async fn resume_access_allowed_logs_namespace_denials_without_leaking_config() {
+        use sockudo_core::app::ChannelNamespace;
+        use std::sync::{Arc, Mutex as StdMutex};
+
+        #[derive(Clone)]
+        struct LogWriter(Arc<StdMutex<Vec<u8>>>);
+        impl std::io::Write for LogWriter {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(bytes);
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let log_buf = Arc::new(StdMutex::new(Vec::new()));
+        let writer = LogWriter(Arc::clone(&log_buf));
+        let subscriber = tracing_subscriber::fmt()
+            .json()
+            .without_time()
+            .with_max_level(tracing::Level::WARN)
+            .with_writer(move || writer.clone())
+            .finish();
+        let _log_guard = tracing::subscriber::set_default(subscriber);
+
+        let handler = build_handler(false);
+        let socket_id = SocketId::new();
+        let mut app = test_app("app");
+        app.policy.channels.channel_namespaces = Some(vec![
+            ChannelNamespace {
+                name: "locked".to_string(),
+                allow_subscribe_for_client: Some(false),
+                ..Default::default()
+            },
+            ChannelNamespace {
+                name: "broken".to_string(),
+                channel_name_pattern: Some("[unclosed-secret-pattern".to_string()),
+                ..Default::default()
+            },
+            ChannelNamespace {
+                name: "open".to_string(),
+                ..Default::default()
+            },
+        ]);
+
+        assert!(
+            !handler
+                .resume_access_allowed(&socket_id, &app, "locked:room")
+                .await
+        );
+        assert!(
+            !handler
+                .resume_access_allowed(&socket_id, &app, "broken:room")
+                .await
+        );
+        assert!(
+            handler
+                .resume_access_allowed(&socket_id, &app, "open:room")
+                .await
+        );
+
+        let logs = String::from_utf8(log_buf.lock().unwrap().clone()).unwrap();
+        assert!(
+            logs.contains("resume access denied")
+                && logs.contains("namespace_subscribe")
+                && logs.contains("locked:room")
+                && logs.contains("does not allow client subscriptions"),
+            "expected policy denial warning in logs, got:\n{logs}"
+        );
+        assert!(
+            logs.contains("resume access denied due to invalid channel namespace configuration")
+                && logs.contains("broken:room"),
+            "expected config rejection warning in logs, got:\n{logs}"
+        );
+        assert!(
+            !logs.contains("unclosed-secret-pattern"),
+            "raw namespace pattern must not be logged, got:\n{logs}"
+        );
+        assert!(
+            !logs.contains("open:room"),
+            "allowed channel must not emit a warning, got:\n{logs}"
+        );
     }
 }
