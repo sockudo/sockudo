@@ -228,6 +228,21 @@ impl PushSubscriptionStore for MemoryPushStore {
         Ok(())
     }
 
+    async fn get_subscription(
+        &self,
+        app_id: &str,
+        channel: &str,
+        device_id: &str,
+    ) -> PushStorageResult<Option<ChannelSubscription>> {
+        Ok(self
+            .inner
+            .read()
+            .await
+            .subscriptions
+            .get(&(app_id.to_owned(), channel.to_owned(), device_id.to_owned()))
+            .cloned())
+    }
+
     async fn delete_subscription(
         &self,
         app_id: &str,

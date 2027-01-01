@@ -23,9 +23,9 @@ use sockudo_protocol::messages::ApiMessageData;
 use sockudo_push::{
     ApnsChannelManager, ApnsChannelManagerError, ApnsChannelStoragePolicy, ApnsLiveActivityPayload,
     ChannelPushRule, ChannelSubscription, DeadLetterQueueEntry, DeadLetterQueueFilter,
-    DeliveryEvent, DeviceDetails, DeviceRegistrationChange, DynPushQueue, DynPushStore,
-    EncryptedSecret, FanoutRegime, IdempotencyRecord, NotificationTemplate,
-    OperatorInvalidationEvent, ProviderCredential, ProviderCredentialMaterial,
+    DeleteDeviceOutcome, DeliveryEvent, DeviceDetails, DeviceRegistrationChange, DynPushQueue,
+    DynPushStore, EncryptedSecret, FanoutRegime, IdempotencyRecord, NotificationTemplate,
+    OperatorInvalidationEvent, Page, ProviderCredential, ProviderCredentialMaterial,
     ProviderOverridePayload, PublishCounters, PublishIntent, PublishLifecycleState,
     PublishLogEvent, PublishStatus, PublishStatusCasOutcome, PublishTarget, PushCursor,
     PushMetaEvent, PushMetrics, PushPayload, PushProviderKind, PushQueuePayload, PushQueueStage,
@@ -808,34 +808,48 @@ pub async fn list_channel_subscriptions(
     Extension(store): Extension<DynPushStore>,
 ) -> Result<impl IntoResponse, AppError> {
     ensure_app_scope(&app_id, &app)?;
-    if push_capability(&headers)? != PushCapability::Admin {
-        let Some(device_id) = query.device_id.as_deref() else {
-            return Err(AppError::Forbidden(
-                "push-subscribe can only list its own device subscriptions".to_owned(),
-            ));
-        };
-        let device = store
-            .get_device(&app_id, device_id)
-            .await
-            .map_err(push_error)?
-            .ok_or_else(|| AppError::NotFound("device not found".to_owned()))?;
-        ensure_device_identity(&headers, &device)?;
-    }
-    let cursor = decode_cursor(query.cursor, &app_id)?;
-    let page = if let Some(channel) = query.channel {
-        store
-            .list_channel_subscribers(&app_id, &channel, limit(query.limit)?, cursor)
-            .await
-    } else if let Some(device_id) = query.device_id {
-        store
-            .list_device_channels(&app_id, &device_id, limit(query.limit)?, cursor)
-            .await
-    } else {
-        store
-            .list_subscriptions(&app_id, limit(query.limit)?, cursor)
-            .await
-    }
-    .map_err(push_error)?;
+    let page = match push_capability(&headers)? {
+        PushCapability::Subscribe => {
+            let Some(device_id) = query.device_id.as_deref() else {
+                return Err(AppError::Forbidden(
+                    "push-subscribe can only list its own device subscriptions".to_owned(),
+                ));
+            };
+            ensure_owned_device(&store, &app_id, device_id, &headers).await?;
+            let page_limit = limit(query.limit)?;
+            let cursor = decode_cursor(query.cursor, &app_id)?;
+            match query.channel.as_deref() {
+                Some(channel) => {
+                    single_subscription_page(&store, &app_id, channel, device_id, cursor).await?
+                }
+                None => store
+                    .list_device_channels(&app_id, device_id, page_limit, cursor)
+                    .await
+                    .map_err(push_error)?,
+            }
+        }
+        PushCapability::Admin => {
+            let page_limit = limit(query.limit)?;
+            let cursor = decode_cursor(query.cursor, &app_id)?;
+            match (query.channel.as_deref(), query.device_id.as_deref()) {
+                (Some(channel), Some(device_id)) => {
+                    single_subscription_page(&store, &app_id, channel, device_id, cursor).await?
+                }
+                (Some(channel), None) => store
+                    .list_channel_subscribers(&app_id, channel, page_limit, cursor)
+                    .await
+                    .map_err(push_error)?,
+                (None, Some(device_id)) => store
+                    .list_device_channels(&app_id, device_id, page_limit, cursor)
+                    .await
+                    .map_err(push_error)?,
+                (None, None) => store
+                    .list_subscriptions(&app_id, page_limit, cursor)
+                    .await
+                    .map_err(push_error)?,
+            }
+        }
+    };
     list_response(page.items, page.next_cursor)
 }
 
@@ -867,34 +881,83 @@ pub async fn delete_channel_subscriptions(
     Extension(store): Extension<DynPushStore>,
 ) -> Result<impl IntoResponse, AppError> {
     ensure_app_scope(&app_id, &app)?;
-    if push_capability(&headers)? != PushCapability::Admin {
-        let Some(device_id) = query.device_id.as_deref() else {
-            return Err(AppError::Forbidden(
-                "push-subscribe can only remove its own device subscriptions".to_owned(),
-            ));
-        };
-        let device = store
-            .get_device(&app_id, device_id)
+    let deleted = match push_capability(&headers)? {
+        PushCapability::Subscribe => {
+            let Some(device_id) = query.device_id.as_deref() else {
+                return Err(AppError::Forbidden(
+                    "push-subscribe can only remove its own device subscriptions".to_owned(),
+                ));
+            };
+            ensure_owned_device(&store, &app_id, device_id, &headers).await?;
+            match query.channel.as_deref() {
+                Some(channel) => {
+                    delete_single_subscription(&store, &app_id, channel, device_id).await?
+                }
+                None => store
+                    .delete_subscriptions_by_device(&app_id, device_id)
+                    .await
+                    .map_err(push_error)?,
+            }
+        }
+        PushCapability::Admin => match (query.channel.as_deref(), query.device_id.as_deref()) {
+            (Some(channel), Some(device_id)) => {
+                delete_single_subscription(&store, &app_id, channel, device_id).await?
+            }
+            (Some(channel), None) => store
+                .delete_subscriptions_by_channel(&app_id, channel)
+                .await
+                .map_err(push_error)?,
+            (None, Some(device_id)) => store
+                .delete_subscriptions_by_device(&app_id, device_id)
+                .await
+                .map_err(push_error)?,
+            (None, None) => {
+                return Err(AppError::InvalidInput(
+                    "delete requires channel or deviceId".to_owned(),
+                ));
+            }
+        },
+    };
+    Ok(Json(json!({ "deleted": deleted })))
+}
+
+async fn single_subscription_page(
+    store: &DynPushStore,
+    app_id: &str,
+    channel: &str,
+    device_id: &str,
+    cursor: Option<PushCursor>,
+) -> Result<Page<ChannelSubscription>, AppError> {
+    let items = if cursor.is_some() {
+        Vec::new()
+    } else {
+        store
+            .get_subscription(app_id, channel, device_id)
             .await
             .map_err(push_error)?
-            .ok_or_else(|| AppError::NotFound("device not found".to_owned()))?;
-        ensure_device_identity(&headers, &device)?;
+            .into_iter()
+            .collect()
+    };
+    Ok(Page {
+        items,
+        next_cursor: None,
+    })
+}
+
+async fn delete_single_subscription(
+    store: &DynPushStore,
+    app_id: &str,
+    channel: &str,
+    device_id: &str,
+) -> Result<u64, AppError> {
+    match store
+        .delete_subscription(app_id, channel, device_id)
+        .await
+        .map_err(push_error)?
+    {
+        DeleteDeviceOutcome::Deleted => Ok(1),
+        DeleteDeviceOutcome::NotFound => Ok(0),
     }
-    let deleted = if let Some(channel) = query.channel {
-        store
-            .delete_subscriptions_by_channel(&app_id, &channel)
-            .await
-    } else if let Some(device_id) = query.device_id {
-        store
-            .delete_subscriptions_by_device(&app_id, &device_id)
-            .await
-    } else {
-        return Err(AppError::InvalidInput(
-            "delete requires channel or deviceId".to_owned(),
-        ));
-    }
-    .map_err(push_error)?;
-    Ok(Json(json!({ "deleted": deleted })))
 }
 
 struct PushPublishDeps {
@@ -1728,12 +1791,18 @@ fn ensure_push_subscribe_or_admin(headers: &HeaderMap) -> Result<(), AppError> {
 }
 
 fn push_capability(headers: &HeaderMap) -> Result<PushCapability, AppError> {
-    let Some(raw) = headers
-        .get(PUSH_CAPABILITY_HEADER)
-        .and_then(|value| value.to_str().ok())
-    else {
+    let mut values = headers.get_all(PUSH_CAPABILITY_HEADER).iter();
+    let Some(first) = values.next() else {
         return Ok(PushCapability::Admin);
     };
+    if values.next().is_some() {
+        return Err(AppError::Forbidden(
+            "ambiguous push capability requested".to_owned(),
+        ));
+    }
+    let raw = first
+        .to_str()
+        .map_err(|_| AppError::Forbidden("invalid push capability requested".to_owned()))?;
 
     match raw {
         "push-admin" => Ok(PushCapability::Admin),
@@ -1741,6 +1810,27 @@ fn push_capability(headers: &HeaderMap) -> Result<PushCapability, AppError> {
         _ => Err(AppError::Forbidden(
             "unknown push capability requested".to_owned(),
         )),
+    }
+}
+
+async fn ensure_owned_device(
+    store: &DynPushStore,
+    app_id: &str,
+    device_id: &str,
+    headers: &HeaderMap,
+) -> Result<(), AppError> {
+    let token = device_identity_token(headers)?;
+    let device = store
+        .get_device(app_id, device_id)
+        .await
+        .map_err(push_error)?
+        .ok_or_else(|| AppError::NotFound("device not found".to_owned()))?;
+    if verify_device_identity_token(token, &device.device_secret) {
+        Ok(())
+    } else {
+        Err(AppError::ApiAuthFailed(
+            "invalid deviceIdentityToken".to_owned(),
+        ))
     }
 }
 
@@ -2610,9 +2700,9 @@ mod tests {
         DevicePushDetails, DevicePushState, FormFactor, IdempotencyRecord, MemoryPushQueue,
         MemoryPushStore, NotificationTemplate, Platform, PublishIntent, PublishLifecycleState,
         PushDeviceStore, PushIdempotencyStore, PushPublishLogStore, PushPublishStatusStore,
-        PushQueue, PushRecipient, PushTemplateStore, TemplateContent,
+        PushQueue, PushRecipient, PushSubscriptionStore, PushTemplateStore, TemplateContent,
     };
-    use sonic_rs::{JsonValueTrait, json};
+    use sonic_rs::{JsonContainerTrait, JsonValueTrait, json};
     use std::sync::{Arc, Mutex};
 
     static ENV_LOCK: Mutex<()> = Mutex::new(());
@@ -2871,6 +2961,30 @@ mod tests {
             PushCapability::Subscribe
         );
         assert!(ensure_push_admin(&headers).is_err());
+
+        let mut non_ascii = HeaderMap::new();
+        non_ascii.insert(
+            PUSH_CAPABILITY_HEADER,
+            HeaderValue::from_bytes(b"push-subscribe\xff").unwrap(),
+        );
+        assert!(matches!(
+            push_capability(&non_ascii),
+            Err(AppError::Forbidden(_))
+        ));
+
+        let mut duplicate = HeaderMap::new();
+        duplicate.append(
+            PUSH_CAPABILITY_HEADER,
+            HeaderValue::from_static("push-admin"),
+        );
+        duplicate.append(
+            PUSH_CAPABILITY_HEADER,
+            HeaderValue::from_static("push-subscribe"),
+        );
+        assert!(matches!(
+            push_capability(&duplicate),
+            Err(AppError::Forbidden(_))
+        ));
     }
 
     #[test]
@@ -3685,5 +3799,252 @@ mod tests {
         .unwrap_err();
 
         assert!(matches!(error, AppError::InvalidInput(_)));
+    }
+
+    fn device_with_token(device_id: &str, token: &str) -> DeviceDetails {
+        let mut device = sample_device();
+        device.id = device_id.to_owned();
+        device.client_id = Some(format!("client-{device_id}"));
+        device.device_secret = hashed_token(token);
+        device.push.recipient = PushRecipient::Fcm {
+            registration_token: SecretString::new(format!("provider-token-{device_id}")).unwrap(),
+        };
+        device
+    }
+
+    fn push_headers(capability: &'static str, token: Option<&str>) -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        headers.insert(PUSH_CAPABILITY_HEADER, HeaderValue::from_static(capability));
+        if let Some(token) = token {
+            headers.insert(DEVICE_TOKEN_HEADER, HeaderValue::from_str(token).unwrap());
+        }
+        headers
+    }
+
+    async fn has_sub(store: &MemoryPushStore, channel: &str, device_id: &str) -> bool {
+        store
+            .get_subscription("app-1", channel, device_id)
+            .await
+            .unwrap()
+            .is_some()
+    }
+
+    async fn list_subs(
+        app: &App,
+        store: &DynPushStore,
+        channel: Option<&str>,
+        device_id: Option<&str>,
+        headers: HeaderMap,
+    ) -> Result<Value, AppError> {
+        let query = SubscriptionQuery {
+            channel: channel.map(str::to_owned),
+            device_id: device_id.map(str::to_owned),
+            limit: None,
+            cursor: None,
+        };
+        let response = list_channel_subscriptions(
+            Path("app-1".to_owned()),
+            Query(query),
+            headers,
+            Extension(app.clone()),
+            Extension(store.clone()),
+        )
+        .await?
+        .into_response();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        Ok(sonic_rs::from_slice(&body).unwrap())
+    }
+
+    async fn delete_subs(
+        app: &App,
+        store: &DynPushStore,
+        channel: Option<&str>,
+        device_id: Option<&str>,
+        headers: HeaderMap,
+    ) -> Result<u64, AppError> {
+        let query = SubscriptionQuery {
+            channel: channel.map(str::to_owned),
+            device_id: device_id.map(str::to_owned),
+            limit: None,
+            cursor: None,
+        };
+        let response = delete_channel_subscriptions(
+            Path("app-1".to_owned()),
+            Query(query),
+            headers,
+            Extension(app.clone()),
+            Extension(store.clone()),
+        )
+        .await?
+        .into_response();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let json: Value = sonic_rs::from_slice(&body).unwrap();
+        Ok(json["deleted"].as_u64().unwrap())
+    }
+
+    async fn seed_two_device_subscriptions() -> (App, Arc<MemoryPushStore>, DynPushStore) {
+        let app = crate::http_handler::test_support::test_app();
+        let store = Arc::new(MemoryPushStore::new());
+        let d1 = device_with_token("device-1", "token-1");
+        let d2 = device_with_token("device-2", "token-2");
+        store.upsert_device(d1.clone()).await.unwrap();
+        store.upsert_device(d2.clone()).await.unwrap();
+        for (channel, device) in [
+            ("orders", &d1),
+            ("news", &d1),
+            ("orders", &d2),
+            ("secret", &d2),
+        ] {
+            store
+                .upsert_subscription(ChannelSubscription::from_device(channel, device))
+                .await
+                .unwrap();
+        }
+        let dyn_store: DynPushStore = store.clone();
+        (app, store, dyn_store)
+    }
+
+    #[tokio::test]
+    async fn non_admin_channel_subscriptions_enforce_device_isolation() {
+        let (app, store, dyn_store) = seed_two_device_subscriptions().await;
+        let d1 = || push_headers("push-subscribe", Some("token-1"));
+
+        for channel in [Some("orders"), None] {
+            assert!(matches!(
+                list_subs(&app, &dyn_store, channel, None, d1()).await,
+                Err(AppError::Forbidden(_))
+            ));
+            assert!(matches!(
+                delete_subs(&app, &dyn_store, channel, None, d1()).await,
+                Err(AppError::Forbidden(_))
+            ));
+        }
+
+        assert!(matches!(
+            list_subs(&app, &dyn_store, Some("orders"), Some("device-2"), d1()).await,
+            Err(AppError::ApiAuthFailed(_))
+        ));
+        assert!(matches!(
+            delete_subs(&app, &dyn_store, Some("orders"), Some("device-2"), d1()).await,
+            Err(AppError::ApiAuthFailed(_))
+        ));
+        let no_token = push_headers("push-subscribe", None);
+        assert!(matches!(
+            list_subs(&app, &dyn_store, Some("orders"), Some("missing"), no_token).await,
+            Err(AppError::ApiAuthFailed(_))
+        ));
+
+        let own = list_subs(&app, &dyn_store, Some("orders"), Some("device-1"), d1())
+            .await
+            .unwrap();
+        let items = own["items"].as_array().unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0]["channel"].as_str(), Some("orders"));
+        assert_eq!(items[0]["deviceId"].as_str(), Some("device-1"));
+
+        let other = list_subs(&app, &dyn_store, Some("secret"), Some("device-1"), d1())
+            .await
+            .unwrap();
+        assert!(other["items"].as_array().unwrap().is_empty());
+
+        assert_eq!(
+            delete_subs(&app, &dyn_store, Some("secret"), Some("device-1"), d1())
+                .await
+                .unwrap(),
+            0
+        );
+        assert_eq!(
+            delete_subs(&app, &dyn_store, Some("orders"), Some("device-1"), d1())
+                .await
+                .unwrap(),
+            1
+        );
+        assert!(!has_sub(&store, "orders", "device-1").await);
+        assert!(has_sub(&store, "news", "device-1").await);
+        assert!(has_sub(&store, "orders", "device-2").await);
+        assert!(has_sub(&store, "secret", "device-2").await);
+    }
+
+    #[tokio::test]
+    async fn admin_channel_and_device_targets_only_pair() {
+        let (app, store, dyn_store) = seed_two_device_subscriptions().await;
+        let admin = || push_headers("push-admin", None);
+
+        let listed = list_subs(&app, &dyn_store, Some("orders"), Some("device-1"), admin())
+            .await
+            .unwrap();
+        let items = listed["items"].as_array().unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0]["deviceId"].as_str(), Some("device-1"));
+
+        assert_eq!(
+            delete_subs(&app, &dyn_store, Some("orders"), Some("device-1"), admin())
+                .await
+                .unwrap(),
+            1
+        );
+        assert_eq!(
+            delete_subs(&app, &dyn_store, Some("orders"), Some("device-1"), admin())
+                .await
+                .unwrap(),
+            0
+        );
+        assert!(has_sub(&store, "orders", "device-2").await);
+        assert!(has_sub(&store, "news", "device-1").await);
+    }
+
+    #[tokio::test]
+    async fn channel_subscriptions_list_and_delete_non_regression() {
+        let (app, store, dyn_store) = seed_two_device_subscriptions().await;
+        let admin = || push_headers("push-admin", None);
+        let d1 = || push_headers("push-subscribe", Some("token-1"));
+
+        for (channel, device_id, headers, expected) in [
+            (None, Some("device-1"), d1(), 2),
+            (Some("orders"), None, admin(), 2),
+            (None, None, admin(), 4),
+        ] {
+            let body = list_subs(&app, &dyn_store, channel, device_id, headers)
+                .await
+                .unwrap();
+            assert_eq!(body["items"].as_array().unwrap().len(), expected);
+        }
+
+        assert_eq!(
+            delete_subs(&app, &dyn_store, None, Some("device-1"), d1())
+                .await
+                .unwrap(),
+            2
+        );
+        assert_eq!(
+            delete_subs(&app, &dyn_store, Some("orders"), None, admin())
+                .await
+                .unwrap(),
+            1
+        );
+        assert_eq!(
+            delete_subs(&app, &dyn_store, None, Some("device-2"), admin())
+                .await
+                .unwrap(),
+            1
+        );
+        assert!(
+            store
+                .list_subscriptions("app-1", 10, None)
+                .await
+                .unwrap()
+                .items
+                .is_empty()
+        );
+        assert!(matches!(
+            delete_subs(&app, &dyn_store, None, None, admin()).await,
+            Err(AppError::InvalidInput(_))
+        ));
     }
 }

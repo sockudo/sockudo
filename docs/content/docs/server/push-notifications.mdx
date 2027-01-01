@@ -356,10 +356,12 @@ await sockudo.upsertChannelPushSubscription({
 
 | Request | Result |
 | --- | --- |
-| `GET /apps/{appId}/push/channelSubscriptions?channel=orders` | Devices subscribed to a channel. |
+| `GET /apps/{appId}/push/channelSubscriptions?channel=orders` | Devices subscribed to a channel (`push-admin` only). |
 | `GET /apps/{appId}/push/channelSubscriptions?deviceId=ios-7f3c2a` | Channels a device is subscribed to. `push-subscribe` callers must pass their own `deviceId`. |
+| `GET /apps/{appId}/push/channelSubscriptions?channel=orders&deviceId=ios-7f3c2a` | Standard list response containing at most the single `(channel, deviceId)` subscription. `push-subscribe` callers must pass their own `deviceId`. |
 | `GET /apps/{appId}/push/channelSubscriptions/channels` | Every channel with at least one push subscription (admin only). |
-| `DELETE /apps/{appId}/push/channelSubscriptions?channel=orders` or `?deviceId=...` | `{ "deleted": n }`. One of `channel` or `deviceId` is required. |
+| `DELETE /apps/{appId}/push/channelSubscriptions?channel=orders&deviceId=ios-7f3c2a` | Delete the single `(channel, deviceId)` pair (`{ "deleted": 0 \| 1 }`). |
+| `DELETE /apps/{appId}/push/channelSubscriptions?channel=orders` or `?deviceId=...` | `{ "deleted": n }`. `channel`-only deletes require `push-admin`; `push-subscribe` must pass its own `deviceId`. |
 
 <Callout type="warn" title="Mirror your realtime authorization">
 Use the same authorization model as realtime channel subscription. If the user cannot subscribe to

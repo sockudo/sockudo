@@ -285,8 +285,8 @@ provide the corresponding external workers for the configured queue stages.
 | `GET` | `/apps/{appId}/push/deviceRegistrations/{id}` | Signed app API, push admin or device token | Read one device registration. |
 | `DELETE` | `/apps/{appId}/push/deviceRegistrations/{id}` | Signed app API, push admin or device token | Delete one device registration. |
 | `POST` | `/apps/{appId}/push/channelSubscriptions` | Signed app API, push admin or subscribe | Upsert a channel push subscription. |
-| `GET` | `/apps/{appId}/push/channelSubscriptions` | Signed app API, push admin | List channel push subscriptions. |
-| `DELETE` | `/apps/{appId}/push/channelSubscriptions` | Signed app API, push admin or subscribe | Delete subscriptions by channel or device. |
+| `GET` | `/apps/{appId}/push/channelSubscriptions` | Signed app API, push admin or subscribe | List channel push subscriptions (or one `(channel, deviceId)` pair; `push-subscribe` requires its own `deviceId`). |
+| `DELETE` | `/apps/{appId}/push/channelSubscriptions` | Signed app API, push admin or subscribe | Delete a `(channel, deviceId)` pair, all subscriptions for a device, or (admin only) all subscriptions for a channel. |
 | `GET` | `/apps/{appId}/push/channelSubscriptions/channels` | Signed app API, push admin | List channels with push subscriptions. |
 
 ### Publishing and delivery

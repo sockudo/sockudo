@@ -123,6 +123,64 @@ impl PushStoreConformance {
             std::collections::BTreeSet::from(["chan-1".to_owned(), "chan-11".to_owned()]),
             "paginated list_subscriptions dropped a prefix-colliding channel"
         );
+
+        let exact = store
+            .get_subscription("app-1", "private-room", "device-0")
+            .await?;
+        assert_eq!(
+            exact.as_ref().map(|sub| (
+                sub.app_id.as_str(),
+                sub.channel.as_str(),
+                sub.device_id.as_str()
+            )),
+            Some(("app-1", "private-room", "device-0"))
+        );
+        assert_eq!(
+            store
+                .get_subscription("app-1", "private-room", "missing-device")
+                .await?,
+            None
+        );
+        assert_eq!(
+            store
+                .get_subscription("other-app", "private-room", "device-0")
+                .await?,
+            None
+        );
+
+        assert_eq!(
+            store
+                .delete_subscription("app-1", "private-room", "device-0")
+                .await?,
+            DeleteDeviceOutcome::Deleted
+        );
+        assert_eq!(
+            store
+                .delete_subscription("app-1", "private-room", "device-0")
+                .await?,
+            DeleteDeviceOutcome::NotFound
+        );
+        assert_eq!(
+            store
+                .get_subscription("app-1", "private-room", "device-0")
+                .await?,
+            None
+        );
+        assert!(
+            store
+                .list_device_channels("app-1", "device-0", 10, None)
+                .await?
+                .items
+                .is_empty(),
+            "deleting a subscription must also remove it from device-channel listings"
+        );
+        assert!(
+            store
+                .get_subscription("app-1", "private-room", "device-1")
+                .await?
+                .is_some(),
+            "deleting a single (channel, device_id) pair must not affect other subscribers"
+        );
         Ok(())
     }
 
