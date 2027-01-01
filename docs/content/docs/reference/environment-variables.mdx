@@ -566,11 +566,10 @@ Disconnect cleanup workers and cross-node heartbeat tracking.
 | `CLUSTER_HEALTH_NODE_TIMEOUT` | Node timeout in milliseconds before a peer is considered stale. A newly started node also keeps publishing cross-node for this long before it treats an empty peer list as a single-node deployment. The same applies after a Redis or Redis Cluster adapter subscription is lost: while it is down, and for this long after it is restored, the node keeps publishing cross-node even if its peers expired meanwhile. |
 | `CLUSTER_HEALTH_CLEANUP_INTERVAL` | Cleanup interval for cluster health state in milliseconds. |
 
-<Callout type="warn" title="Cluster health variables and the adapter">
-The `CLUSTER_HEALTH_*` variables populate the top-level `cluster_health` section, while the
-horizontal adapter reads `[adapter.cluster_health]`. Until these are unified, configure cluster
-health in the file under `[adapter.cluster_health]` (`enabled`, `heartbeat_interval_ms`,
-`node_timeout_ms`, `cleanup_interval_ms`).
+<Callout type="note" title="Cluster health variables and the adapter">
+The `CLUSTER_HEALTH_*` variables override the `[adapter.cluster_health]` values (`enabled`,
+`heartbeat_interval_ms`, `node_timeout_ms`, `cleanup_interval_ms`) that the horizontal adapter and
+the server bootstrap read. Unset variables keep the config-file values.
 </Callout>
 
 ## WebSocket and Protocol V2 features

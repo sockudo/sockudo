@@ -109,6 +109,12 @@ mod tests {
         "ADAPTER_IGGY_CONSUMER_OFFSET_DURABILITY",
         "QUEUE_IGGY_CONSUMER_OFFSET_DURABILITY",
     ];
+    const CLUSTER_HEALTH_ENV_KEYS: &[&str] = &[
+        "CLUSTER_HEALTH_ENABLED",
+        "CLUSTER_HEALTH_HEARTBEAT_INTERVAL",
+        "CLUSTER_HEALTH_NODE_TIMEOUT",
+        "CLUSTER_HEALTH_CLEANUP_INTERVAL",
+    ];
 
     struct EnvGuard {
         previous: Vec<(&'static str, Option<String>)>,
@@ -284,6 +290,68 @@ mod tests {
             options.queue.iggy.consumer_offset_durability,
             IggyDurability::Persisted
         );
+    }
+
+    #[tokio::test]
+    async fn cluster_health_env_overrides_apply_to_adapter() {
+        // The horizontal adapter and the server bootstrap read `adapter.cluster_health`,
+        // so the `CLUSTER_HEALTH_*` variables have to land there.
+        {
+            let _env = EnvGuard::isolated(
+                CLUSTER_HEALTH_ENV_KEYS,
+                &[
+                    ("CLUSTER_HEALTH_ENABLED", "true"),
+                    ("CLUSTER_HEALTH_HEARTBEAT_INTERVAL", "3000"),
+                    ("CLUSTER_HEALTH_NODE_TIMEOUT", "10000"),
+                    ("CLUSTER_HEALTH_CLEANUP_INTERVAL", "4000"),
+                ],
+            );
+            let mut options = ServerOptions::default();
+
+            options.override_from_env().await.unwrap();
+
+            let cluster_health = &options.adapter.cluster_health;
+            assert!(cluster_health.enabled);
+            assert_eq!(cluster_health.heartbeat_interval_ms, 3_000);
+            assert_eq!(cluster_health.node_timeout_ms, 10_000);
+            assert_eq!(cluster_health.cleanup_interval_ms, 4_000);
+        }
+
+        // Cluster health is enabled by default, so only `false` proves the flag is read.
+        {
+            let _env = EnvGuard::isolated(
+                CLUSTER_HEALTH_ENV_KEYS,
+                &[("CLUSTER_HEALTH_ENABLED", "false")],
+            );
+            let mut options = ServerOptions::default();
+
+            options.override_from_env().await.unwrap();
+
+            assert!(!options.adapter.cluster_health.enabled);
+        }
+
+        // Unset variables leave the `[adapter.cluster_health]` file values in place.
+        {
+            let _env = EnvGuard::isolated(CLUSTER_HEALTH_ENV_KEYS, &[]);
+            let mut options: ServerOptions = toml::from_str(
+                r#"
+                [adapter.cluster_health]
+                enabled = false
+                heartbeat_interval_ms = 5000
+                node_timeout_ms = 20000
+                cleanup_interval_ms = 6000
+                "#,
+            )
+            .unwrap();
+
+            options.override_from_env().await.unwrap();
+
+            let cluster_health = &options.adapter.cluster_health;
+            assert!(!cluster_health.enabled);
+            assert_eq!(cluster_health.heartbeat_interval_ms, 5_000);
+            assert_eq!(cluster_health.node_timeout_ms, 20_000);
+            assert_eq!(cluster_health.cleanup_interval_ms, 6_000);
+        }
     }
 
     #[tokio::test]
