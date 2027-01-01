@@ -145,6 +145,34 @@ describe("direct provider adapters", () => {
     expect(chunks.map((chunk) => chunk.type)).toContain("text-delta");
   });
 
+  it("routes the atlascloud preset to the Atlas Cloud gateway", async () => {
+    const fetch = vi.fn<typeof globalThis.fetch>(() =>
+      Promise.resolve(
+        new Response(
+          sse([
+            {
+              choices: [{ delta: { content: "ok" }, finish_reason: "stop" }],
+            },
+            "[DONE]",
+          ]),
+          { status: 200 },
+        ),
+      ),
+    );
+
+    await collect(
+      await streamOpenAICompatibleText({
+        provider: "atlascloud",
+        apiKey: "token",
+        model: "deepseek-ai/deepseek-v4.1-flash",
+        prompt: "hi",
+        fetch,
+      }),
+    );
+
+    expect(fetch.mock.calls[0]?.[0]).toBe("https://api.atlascloud.ai/v1/chat/completions");
+  });
+
   it("uses structural OpenAI SDK clients", async () => {
     const chatClient = {
       chat: {

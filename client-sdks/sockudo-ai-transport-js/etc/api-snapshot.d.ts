@@ -1073,7 +1073,7 @@ import type { AI, VercelOutput, VercelProjection } from "../vercel/codec/index.j
  * These providers expose a Chat Completions-compatible streaming endpoint and
  * can be used through {@link streamOpenAICompatibleText} without a provider SDK.
  */
-export type OpenAICompatibleProviderName = "openai" | "openrouter" | "groq" | "togetherai" | "fireworks" | "deepseek" | "perplexity" | "mistral" | "xai" | "ollama" | "lmstudio";
+export type OpenAICompatibleProviderName = "openai" | "openrouter" | "groq" | "togetherai" | "fireworks" | "deepseek" | "perplexity" | "mistral" | "xai" | "ollama" | "lmstudio" | "atlascloud";
 /**
  * Default base URLs for high-traffic OpenAI-compatible providers.
  */
@@ -1089,6 +1089,7 @@ export declare const OPENAI_COMPATIBLE_PROVIDER_BASE_URLS: {
     readonly xai: "https://api.x.ai/v1";
     readonly ollama: "http://127.0.0.1:11434/v1";
     readonly lmstudio: "http://127.0.0.1:1234/v1";
+    readonly atlascloud: "https://api.atlascloud.ai/v1";
 };
 /**
  * Chat message shape accepted by OpenAI-compatible chat completion endpoints.
