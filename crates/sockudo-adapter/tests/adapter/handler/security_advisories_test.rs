@@ -2176,11 +2176,6 @@ async fn server_to_user_signin_switch_emits_unsubscribe_count_webhook() {
     client.assert_alive().await;
 }
 
-// ---------------------------------------------------------------------------
-// Critical #4 — Protocol V1 must not bypass user-limited channels or namespace
-// client policies (subscribe / presence / publish).
-// ---------------------------------------------------------------------------
-
 #[tokio::test]
 async fn v1_rejects_user_limited_channels_while_v2_enforces_user_identity() {
     let mut app = test_app("app");
