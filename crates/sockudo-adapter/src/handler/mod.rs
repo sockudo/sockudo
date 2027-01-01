@@ -1383,7 +1383,7 @@ impl ConnectionHandler {
             .await?;
 
         // Handle rate limiting for client events
-        if event_name.starts_with(CLIENT_EVENT_PREFIX) {
+        if event_name.starts_with(CLIENT_EVENT_PREFIX) || is_ai_event(event_name) {
             self.check_client_event_rate_limit(socket_id, &app_config, event_name)
                 .await?;
         }

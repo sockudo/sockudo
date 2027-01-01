@@ -1,4 +1,5 @@
 pub mod activity_timeout_test;
+pub mod ai_event_sanitize_test;
 pub mod annotations_test;
 pub mod app_availability_test;
 pub mod auth_token_user_index_tests;
