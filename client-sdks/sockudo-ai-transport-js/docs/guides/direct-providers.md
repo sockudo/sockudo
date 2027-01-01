@@ -21,7 +21,8 @@ await runDirectLlm(run, provider, {
 ```
 
 Provider presets include OpenAI, OpenRouter, Groq, Together AI, Fireworks, DeepSeek, Perplexity,
-Mistral, xAI, Ollama, and LM Studio. Override `baseURL` for any other compatible endpoint.
+Mistral, xAI, Ollama, LM Studio, and Atlas Cloud. Override `baseURL` for any other compatible
+endpoint.
 
 ## OpenAI SDK
 
