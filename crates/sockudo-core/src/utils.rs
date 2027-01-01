@@ -163,6 +163,22 @@ pub fn strip_channel_user_limit_suffix(channel: &str) -> &str {
     channel.split_once('#').map_or(channel, |(base, _)| base)
 }
 
+/// Returns `true` when `channel` uses V2 user-limited `name#user` syntax
+/// (a non-empty base channel before `#` after stripping channel type prefixes).
+///
+/// Server-to-user channels (`#server-to-user-*`) have an empty base before `#`
+/// and return `false`.
+#[must_use]
+pub fn is_user_limited_channel(channel: &str) -> bool {
+    if !channel.contains('#') {
+        return false;
+    }
+    let logical = strip_channel_type_prefix(channel);
+    logical
+        .split_once('#')
+        .is_some_and(|(base, _)| !base.is_empty())
+}
+
 pub fn is_wildcard_subscription_pattern(channel: &str) -> bool {
     !channel.starts_with(SERVER_TO_USER_CHANNEL_PREFIX) && channel.contains('*')
 }
@@ -1030,6 +1046,38 @@ mod tests {
             assert!(
                 validate_channel_name(&app, invalid).await.is_err(),
                 "expected invalid channel name: {invalid}"
+            );
+        }
+    }
+
+    #[test]
+    fn is_user_limited_channel_distinguishes_user_limited_and_server_to_user() {
+        for channel in [
+            "chat:room#alice",
+            "chat:room#alice,bob",
+            "private-chat:room#alice",
+            "presence-chat:room#alice",
+            "private-encrypted-chat:room#alice",
+            "cache-chat:room#alice",
+            "private-cache-chat:room#alice",
+            "presence-cache-chat:room#alice",
+            "[meta]chat:room#alice",
+            "chat:room#",
+        ] {
+            assert!(is_user_limited_channel(channel), "expected true: {channel}");
+        }
+
+        for channel in [
+            "public",
+            "chat:room",
+            "private-chat:room",
+            "presence-chat:room",
+            "#server-to-user-alice",
+            "[meta]#server-to-user-alice",
+        ] {
+            assert!(
+                !is_user_limited_channel(channel),
+                "expected false: {channel}"
             );
         }
     }

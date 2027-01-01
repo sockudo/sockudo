@@ -2175,3 +2175,401 @@ async fn server_to_user_signin_switch_emits_unsubscribe_count_webhook() {
 
     client.assert_alive().await;
 }
+
+// ---------------------------------------------------------------------------
+// Critical #4 — Protocol V1 must not bypass user-limited channels or namespace
+// client policies (subscribe / presence / publish).
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn v1_rejects_user_limited_channels_while_v2_enforces_user_identity() {
+    let mut app = test_app("app");
+    app.policy.features.enable_client_messages = true;
+    app.policy.channels.channel_namespaces = Some(vec![ChannelNamespace {
+        name: "chat".to_string(),
+        allow_user_limited_channels: Some(true),
+        ..Default::default()
+    }]);
+
+    let harness = build_harness_with_app(ServerOptions::default(), app).await;
+
+    // Unauthenticated V1 client is rejected from public, private, and presence user-limited channels.
+    let mut v1_anon = connect(&harness.handler, &harness.app, ProtocolVersion::V1).await;
+    v1_anon
+        .send_prefixed("subscribe", json!({ "channel": "chat:room#alice" }))
+        .await;
+    let err = v1_anon.expect_error("v1 anon public user-limited").await;
+    assert!(
+        frame_data(&err)["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("protocol V2"),
+        "unexpected error: {err:?}"
+    );
+
+    v1_anon
+        .send_private_subscribe(&harness.app, "private-chat:room#alice")
+        .await;
+    v1_anon.expect_error("v1 anon private user-limited").await;
+
+    v1_anon
+        .send_private_subscribe(&harness.app, "presence-chat:room#alice")
+        .await;
+    v1_anon.expect_error("v1 anon presence user-limited").await;
+
+    // Even a V1 connection authenticated as `alice` is rejected because user-limited channels are V2-only.
+    let mut v1_alice = connect(&harness.handler, &harness.app, ProtocolVersion::V1).await;
+    set_user_and_capabilities(&harness, &v1_alice, "alice", None).await;
+    v1_alice
+        .send_prefixed("subscribe", json!({ "channel": "chat:room#alice" }))
+        .await;
+    v1_alice
+        .expect_error("v1 signed-in public user-limited")
+        .await;
+
+    v1_alice
+        .send_private_subscribe(&harness.app, "private-chat:room#alice")
+        .await;
+    v1_alice
+        .expect_error("v1 signed-in private user-limited")
+        .await;
+
+    // V1 client event targeting a user-limited channel is also rejected.
+    let client_event = json!({
+        "event": "client-ping",
+        "channel": "private-chat:room#alice",
+        "data": { "text": "hi" }
+    })
+    .to_string();
+    v1_alice
+        .ws
+        .send(Message::Text(bytes::Bytes::from(client_event)))
+        .await
+        .unwrap();
+    let err = v1_alice
+        .expect_error("v1 client event on user-limited")
+        .await;
+    assert!(
+        frame_data(&err)["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("protocol V2"),
+        "unexpected client event error: {err:?}"
+    );
+
+    // V2 preserves existing user-limited behavior: unauthenticated and wrong user rejected,
+    // matching authenticated user allowed.
+    let mut v2_anon = connect(&harness.handler, &harness.app, ProtocolVersion::V2).await;
+    v2_anon
+        .send_prefixed("subscribe", json!({ "channel": "chat:room#alice" }))
+        .await;
+    v2_anon.expect_error("v2 anon user-limited").await;
+
+    let mut v2_bob = connect(&harness.handler, &harness.app, ProtocolVersion::V2).await;
+    set_user_and_capabilities(&harness, &v2_bob, "bob", None).await;
+    v2_bob
+        .send_prefixed("subscribe", json!({ "channel": "chat:room#alice" }))
+        .await;
+    v2_bob.expect_error("v2 bob user-limited").await;
+
+    let mut v2_alice = connect(&harness.handler, &harness.app, ProtocolVersion::V2).await;
+    set_user_and_capabilities(&harness, &v2_alice, "alice", None).await;
+    v2_alice.subscribe_public("chat:room#alice").await;
+    v2_alice
+        .subscribe_private(&harness.app, "private-chat:room#alice")
+        .await;
+
+    publish(
+        &harness,
+        &harness.app,
+        "chat:room#alice",
+        "secret-dm",
+        "dm-1",
+    )
+    .await;
+
+    let alice_frames = v2_alice.drain().await;
+    assert!(
+        alice_frames
+            .iter()
+            .any(|frame| event_name(frame) == "secret-dm"
+                && frame["channel"].as_str() == Some("chat:room#alice")),
+        "V2 alice must receive user-limited message:\n{}",
+        render(&alice_frames)
+    );
+    assert!(
+        v1_anon.drain().await.is_empty(),
+        "V1 anonymous must not receive user-limited traffic"
+    );
+    assert!(
+        v1_alice.drain().await.is_empty(),
+        "V1 signed-in alice must not receive user-limited traffic"
+    );
+    assert!(
+        v2_bob.drain().await.is_empty(),
+        "V2 bob must not receive alice's user-limited traffic"
+    );
+
+    v1_anon.assert_alive().await;
+    v1_alice.assert_alive().await;
+    v2_alice.assert_alive().await;
+}
+
+#[tokio::test]
+async fn v1_resume_and_fanout_block_user_limited_channels_defense_in_depth() {
+    let mut app = test_app("app");
+    app.policy.channels.channel_namespaces = Some(vec![ChannelNamespace {
+        name: "chat".to_string(),
+        allow_user_limited_channels: Some(true),
+        ..Default::default()
+    }]);
+
+    let harness = build_harness_with_app(recovery_options(), app).await;
+
+    let mut v2_alice = connect(&harness.handler, &harness.app, ProtocolVersion::V2).await;
+    set_user_and_capabilities(&harness, &v2_alice, "alice", None).await;
+    v2_alice.subscribe_public("chat:room#alice").await;
+
+    publish(
+        &harness,
+        &harness.app,
+        "chat:room#alice",
+        "secret-dm",
+        "dm-1",
+    )
+    .await;
+    let alice_first = v2_alice.drain().await;
+    let stream_id = alice_first
+        .iter()
+        .find(|f| event_name(f) == "secret-dm")
+        .and_then(|f| f["stream_id"].as_str())
+        .unwrap_or_default()
+        .to_string();
+
+    // Even if a V1 socket somehow held channel membership directly in the adapter,
+    // both resume access checks and fanout target resolution must block user-limited delivery.
+    let mut v1 = connect(&harness.handler, &harness.app, ProtocolVersion::V1).await;
+    let v1_socket_id = SocketId::from_string(&v1.socket_id).unwrap();
+    harness
+        .handler
+        .connection_manager()
+        .add_channel_to_sockets(&harness.app.id, "chat:room#alice", &v1_socket_id)
+        .await;
+    let v1_conn = harness
+        .handler
+        .connection_manager()
+        .get_connection(&v1_socket_id, &harness.app.id)
+        .await
+        .unwrap();
+    v1_conn
+        .subscribe_to_channel("chat:room#alice".to_string())
+        .await;
+
+    v1.send_resume(json!({
+        "chat:room#alice": { "stream_id": stream_id, "serial": 0 }
+    }))
+    .await;
+    let resume_frames = v1.recv_until("resume_success").await;
+    let failed = resume_frames
+        .iter()
+        .find(|frame| event_is(frame, "resume_failed"))
+        .unwrap_or_else(|| {
+            panic!(
+                "expected resume_failed for V1 on user-limited channel, got:\n{}",
+                render(&resume_frames)
+            )
+        });
+    assert!(
+        frame_data(failed)["reason"]
+            .as_str()
+            .is_some_and(|r| r.contains("channel_access_denied")),
+        "expected V1 resume denial on user-limited channel, got {failed:?}"
+    );
+    assert!(
+        !resume_frames
+            .iter()
+            .any(|frame| event_name(frame) == "secret-dm"),
+        "V1 resume must not replay user-limited messages:\n{}",
+        render(&resume_frames)
+    );
+
+    publish(
+        &harness,
+        &harness.app,
+        "chat:room#alice",
+        "secret-dm-2",
+        "dm-2",
+    )
+    .await;
+    let v1_after_publish = v1.drain().await;
+    assert!(
+        v1_after_publish.is_empty(),
+        "V1 must never receive user-limited fanout, got:\n{}",
+        render(&v1_after_publish)
+    );
+    let alice_second = v2_alice.drain().await;
+    assert!(
+        alice_second
+            .iter()
+            .any(|frame| event_name(frame) == "secret-dm-2"),
+        "V2 alice must still receive user-limited fanout"
+    );
+}
+
+#[tokio::test]
+async fn v1_enforces_namespace_subscribe_presence_and_publish_policies() {
+    let mut app = test_app("app");
+    app.policy.features.enable_client_messages = true;
+    app.policy.channels.channel_namespaces = Some(vec![
+        ChannelNamespace {
+            name: "locked".to_string(),
+            allow_subscribe_for_client: Some(false),
+            ..Default::default()
+        },
+        ChannelNamespace {
+            name: "nopres".to_string(),
+            allow_presence_for_client: Some(false),
+            ..Default::default()
+        },
+        ChannelNamespace {
+            name: "readonly".to_string(),
+            allow_publish_for_client: Some(false),
+            ..Default::default()
+        },
+        ChannelNamespace {
+            name: "open".to_string(),
+            ..Default::default()
+        },
+    ]);
+
+    let harness = build_harness_with_app(ServerOptions::default(), app).await;
+    let mut v1 = connect(&harness.handler, &harness.app, ProtocolVersion::V1).await;
+
+    // allow_subscribe_for_client = false blocks public, private, and presence on V1.
+    v1.send_prefixed("subscribe", json!({ "channel": "locked:room" }))
+        .await;
+    v1.expect_error("v1 locked public").await;
+
+    v1.send_private_subscribe(&harness.app, "private-locked:room")
+        .await;
+    v1.expect_error("v1 locked private").await;
+
+    v1.send_private_subscribe(&harness.app, "presence-locked:room")
+        .await;
+    v1.expect_error("v1 locked presence").await;
+
+    // allow_presence_for_client = false blocks presence (including presence-cache) on V1,
+    // while keeping public and private subscriptions in that namespace allowed.
+    v1.send_private_subscribe(&harness.app, "presence-nopres:room")
+        .await;
+    v1.expect_error("v1 nopres presence").await;
+
+    v1.send_private_subscribe(&harness.app, "presence-cache-nopres:room")
+        .await;
+    v1.expect_error("v1 nopres presence-cache").await;
+
+    v1.subscribe_public("nopres:room").await;
+    v1.subscribe_private(&harness.app, "private-nopres:room")
+        .await;
+
+    // allow_publish_for_client = false allows subscribing on V1, but rejects client events
+    // on both private and presence channels while still allowing server publishes.
+    let mut receiver = connect(&harness.handler, &harness.app, ProtocolVersion::V1).await;
+    for channel in [
+        "private-readonly:room",
+        "presence-readonly:room",
+        "private-open:room",
+    ] {
+        v1.subscribe_private(&harness.app, channel).await;
+        receiver.subscribe_private(&harness.app, channel).await;
+        v1.drain().await;
+        receiver.drain().await;
+    }
+
+    for blocked_channel in ["private-readonly:room", "presence-readonly:room"] {
+        let frame = json!({
+            "event": "client-msg",
+            "channel": blocked_channel,
+            "data": { "text": "blocked" }
+        })
+        .to_string();
+        v1.ws
+            .send(Message::Text(bytes::Bytes::from(frame)))
+            .await
+            .unwrap();
+        let err = v1.expect_error(blocked_channel).await;
+        assert!(
+            frame_data(&err)["message"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("does not allow client publishes"),
+            "unexpected publish error on {blocked_channel}: {err:?}"
+        );
+    }
+    assert!(
+        receiver.drain().await.is_empty(),
+        "blocked V1 client events must not be delivered to subscribers"
+    );
+
+    // Server-side publish to a client-readonly namespace must still succeed.
+    publish(
+        &harness,
+        &harness.app,
+        "private-readonly:room",
+        "server-update",
+        "srv-1",
+    )
+    .await;
+    v1.drain().await;
+    let srv_frames = receiver.drain().await;
+    assert!(
+        srv_frames
+            .iter()
+            .any(|frame| event_name(frame) == "server-update"
+                && frame["channel"].as_str() == Some("private-readonly:room")),
+        "server publish must still reach V1 subscriber:\n{}",
+        render(&srv_frames)
+    );
+
+    // Default/unset namespace policies preserve Pusher V1 client-event behavior.
+    let allowed_frame = json!({
+        "event": "client-msg",
+        "channel": "private-open:room",
+        "data": { "text": "hello" }
+    })
+    .to_string();
+    v1.ws
+        .send(Message::Text(bytes::Bytes::from(allowed_frame)))
+        .await
+        .unwrap();
+    let delivered = receiver.drain().await;
+    assert!(
+        delivered
+            .iter()
+            .any(|frame| event_name(frame) == "client-msg"
+                && frame["channel"].as_str() == Some("private-open:room")),
+        "allowed V1 client event must reach receiver:\n{}",
+        render(&delivered)
+    );
+
+    // V2-only capability checks remain V2-only: restrictive capabilities must deny V2
+    // without breaking V1 connections.
+    let deny_all_caps = ConnectionCapabilities {
+        subscribe: Some(Vec::new()),
+        publish: Some(Vec::new()),
+        presence: Some(Vec::new()),
+        ..Default::default()
+    };
+    set_user_and_capabilities(&harness, &v1, "v1-user", Some(deny_all_caps.clone())).await;
+    v1.subscribe_public("open:room-2").await;
+
+    let mut v2 = connect(&harness.handler, &harness.app, ProtocolVersion::V2).await;
+    set_user_and_capabilities(&harness, &v2, "v2-user", Some(deny_all_caps)).await;
+    v2.send_prefixed("subscribe", json!({ "channel": "open:room-2" }))
+        .await;
+    v2.expect_error("v2 denied by capabilities").await;
+
+    v1.assert_alive().await;
+    receiver.assert_alive().await;
+    v2.assert_alive().await;
+}

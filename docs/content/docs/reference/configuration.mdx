@@ -273,23 +273,23 @@ entry with that exact name wins. The regex validates that namespace's channel
 names; it does not select a namespace. A channel containing `:` with no matching
 namespace is rejected. Channels without `:` do not match a namespace.
 
-The three `allow_*_for_client` permission flags apply to **Protocol V2** client
-operations. **Unset or `null` means allowed**, preserving the existing default.
-Set `allow_publish_for_client = false` explicitly for server-published namespaces.
-These flags do not grant access by themselves: app-level client-message settings,
-private/presence channel authentication, subscription requirements, and connection
-capabilities still apply. They do not restrict authenticated server HTTP publishes
-and do not replace Protocol V1's Pusher-compatible authorization rules.
+The three `allow_*_for_client` permission flags apply to client operations across
+both **Protocol V1** and **Protocol V2**. **Unset or `null` means allowed**, preserving
+the existing Pusher-compatible default. Set `allow_publish_for_client = false` explicitly
+for server-published namespaces. These flags do not grant access by themselves: app-level
+client-message settings, private/presence channel authentication, subscription requirements,
+and V2 connection capabilities still apply. They do not restrict authenticated server HTTP
+publishes and do not replace Protocol V1's Pusher-compatible authorization rules.
 
 | Field | Meaning and unset behavior |
 | --- | --- |
 | `name` | Required, non-empty namespace name, without `:`. Exact match after stripping a channel type prefix. |
 | `channel_name_pattern` | Optional Rust regular expression applied to the logical channel name, including `name:`, without `private-`, `private-encrypted-`, or `presence-` and without a `#user1,user2` suffix. Unset adds no regex restriction; use `^` and `$` for a whole-name match. |
 | `max_channel_name_length` | Positive limit in bytes for the complete wire channel name, including prefix and user suffix. Unset inherits `policy.limits.max_channel_name_length`, then `200`. |
-| `allow_user_limited_channels` | Allows V2 `#user1,user2` channel syntax. Unset means **denied**. The authenticated user's identity must also satisfy the channel access check. |
-| `allow_subscribe_for_client` | V2 client subscription permission. Unset means **allowed**; `false` rejects client subscriptions. |
-| `allow_publish_for_client` | V2 client publish permission. Unset means **allowed**; `false` rejects client publishes. |
-| `allow_presence_for_client` | V2 presence subscription permission. Unset means **allowed**; `false` rejects subscriptions to `presence-` channels in this namespace. `allow_subscribe_for_client = false` also denies presence subscriptions. |
+| `allow_user_limited_channels` | Allows V2 `#user1,user2` channel syntax. Unset means **denied**. Protocol V1 connections are always rejected from user-limited channels, and V2 connections must authenticate as one of the allowed users. |
+| `allow_subscribe_for_client` | Client subscription permission (V1 and V2). Unset means **allowed**; `false` rejects client subscriptions. |
+| `allow_publish_for_client` | Client publish permission (V1 and V2). Unset means **allowed**; `false` rejects client publishes. |
+| `allow_presence_for_client` | Client presence subscription permission (V1 and V2). Unset means **allowed**; `false` rejects subscriptions to `presence-` channels in this namespace. `allow_subscribe_for_client = false` also denies presence subscriptions. |
 | `annotations_enabled` | Inherits `policy.channels.annotations_enabled`, then `false`. Enabling annotations requires the global annotation feature and implies durable message history for the namespace. |
 | `history` | Optional overrides: `rewind_enabled`, `retention_window_seconds`, `max_messages_per_channel`, `max_bytes_per_channel`. Each omitted field inherits app `policy.history`, then global `[history]`. There is no namespace `history.enabled` field. |
 | `presence_history` | Optional overrides: `enabled`, `retention_window_seconds`, `max_events_per_channel`, `max_bytes_per_channel`. Each omitted field inherits app `policy.presence_history`, then global `[presence_history]`. |

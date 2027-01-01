@@ -38,6 +38,11 @@ Security); and LiveObjects requires shared object storage across nodes (see Adde
   frames. Raise the two limits explicitly for larger payloads.
 - Raised the minimum `serde_json` version to 1.0.157, fixing RUSTSEC-2026-0649 and
   RUSTSEC-2026-0650.
+- Protocol V1 connections can no longer subscribe to user-limited `name#user` channels or
+  bypass namespace `allow_subscribe_for_client`, `allow_presence_for_client`, and
+  `allow_publish_for_client` policies. User-limited channels remain V2-only and still require
+  an authenticated user matching the channel's user list; namespace client policies now apply
+  to V1 and V2 alike.
 
 ### Added
 

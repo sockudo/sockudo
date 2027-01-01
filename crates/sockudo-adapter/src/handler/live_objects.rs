@@ -154,6 +154,10 @@ impl ConnectionHandler {
             return deny(403, "Channel access denied");
         }
         if !publish {
+            if let Err(error) = self.validate_namespace_subscribe_permissions(app, channel) {
+                warn!(%socket_id, channel, %error, "live object namespace subscribe denied");
+                return deny(403, "Channel access denied");
+            }
             let mode = match data.get("delta") {
                 Some(Value::Bool(true)) => Delivery::Incremental,
                 None | Some(Value::Bool(false)) => Delivery::Snapshot,
@@ -192,10 +196,7 @@ impl ConnectionHandler {
                 "Object writes require client messages and a private or presence channel",
             );
         }
-        if let Err(error) = self
-            .validate_v2_namespace_publish_permissions(app, channel)
-            .await
-        {
+        if let Err(error) = self.validate_namespace_publish_permissions(app, channel) {
             warn!(%socket_id, channel, %error, "live object namespace publish denied");
             return deny(403, "Channel publish denied");
         }

@@ -385,4 +385,28 @@ mod client_event_validation_tests {
         };
         assert!(validate(&handler, &app, &request).await.is_ok());
     }
+
+    #[tokio::test]
+    async fn test_client_event_enforces_namespace_publish_policy() {
+        use sockudo_core::app::ChannelNamespace;
+
+        let (handler, _app_manager) = create_test_connection_handler();
+        let mut app = setup_test_app();
+        app.policy.channels.channel_namespaces = Some(vec![ChannelNamespace {
+            name: "readonly".to_string(),
+            allow_publish_for_client: Some(false),
+            ..Default::default()
+        }]);
+
+        let blocked = ClientEventRequest {
+            event: "client-msg".to_string(),
+            channel: "private-readonly:room".to_string(),
+            data: json!({"message": "test"}).into(),
+        };
+        let err = validate(&handler, &app, &blocked).await.unwrap_err();
+        assert!(
+            err.to_string().contains("does not allow client publishes"),
+            "unexpected error: {err}"
+        );
+    }
 }

@@ -278,8 +278,8 @@ allowed_origins = ["*"]
 name = "ticker"
 channel_name_pattern = "^ticker:[A-Za-z0-9._-]+$"
 max_channel_name_length = 200
-# V2 client permissions default to allowed when omitted. Set publish to false
-# for server-authored channels. See /docs/reference/configuration#channel-namespaces.
+# Client permissions (V1 and V2) default to allowed when omitted. Set publish
+# to false for server-authored channels. See /docs/reference/configuration#channel-namespaces.
 allow_subscribe_for_client = true
 allow_publish_for_client = true
 allow_presence_for_client = true

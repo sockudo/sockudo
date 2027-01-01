@@ -230,8 +230,7 @@ impl ConnectionHandler {
             ai_header_error(error)
         })?;
 
-        self.validate_v2_namespace_publish_permissions(app_config, channel)
-            .await?;
+        self.validate_namespace_publish_permissions(app_config, channel)?;
         self.validate_v2_capability(socket_id, app_config, channel, "publish")
             .await?;
         self.validate_channel_access(socket_id, app_config, channel)
@@ -372,9 +371,9 @@ impl ConnectionHandler {
             )));
         }
 
+        self.validate_namespace_subscribe_permissions(app_config, target_channel)?;
+
         if is_v2 {
-            self.validate_v2_namespace_permissions(app_config, target_channel)
-                .await?;
             // For `[meta]<target>` channels, `validate_v2_capability` enforces
             // `channel_metadata` (and `presence` for `presence-*` targets) alongside `subscribe`.
             self.validate_v2_capability(socket_id, app_config, &request.channel, "subscribe")
@@ -540,6 +539,8 @@ impl ConnectionHandler {
             }
         }
 
+        self.validate_namespace_publish_permissions(app_config, &request.channel)?;
+
         let connection = self
             .connection_manager
             .get_connection(socket_id, &app_config.id)
@@ -549,8 +550,6 @@ impl ConnectionHandler {
             .is_some_and(|connection| connection.protocol_version == ProtocolVersion::V2);
 
         if is_v2 {
-            self.validate_v2_namespace_publish_permissions(app_config, &request.channel)
-                .await?;
             self.validate_v2_capability(socket_id, app_config, &request.channel, "publish")
                 .await?;
         }
@@ -624,11 +623,6 @@ impl ConnectionHandler {
             // the message on the real send path.
             return Ok(());
         };
-
-        if connection.protocol_version != ProtocolVersion::V2 {
-            return Ok(());
-        }
-
         if utils::is_wildcard_subscription_pattern(channel) {
             return Ok(());
         }
@@ -638,6 +632,12 @@ impl ConnectionHandler {
         else {
             return Ok(());
         };
+
+        if connection.protocol_version != ProtocolVersion::V2 {
+            return Err(SubscriptionError::validation_failed(Error::Channel(
+                "User-limited channels are only supported on protocol V2".into(),
+            )));
+        }
 
         let namespace = utils::resolve_channel_namespace(app_config, channel)
             .map_err(SubscriptionError::validation_failed)?
@@ -674,7 +674,7 @@ impl ConnectionHandler {
         )))
     }
 
-    async fn validate_v2_namespace_permissions(
+    pub(crate) fn validate_namespace_subscribe_permissions(
         &self,
         app_config: &App,
         channel: &str,
@@ -689,7 +689,7 @@ impl ConnectionHandler {
             .map_err(SubscriptionError::authorization_denied)
     }
 
-    pub(super) async fn validate_v2_namespace_publish_permissions(
+    pub(super) fn validate_namespace_publish_permissions(
         &self,
         app_config: &App,
         channel: &str,

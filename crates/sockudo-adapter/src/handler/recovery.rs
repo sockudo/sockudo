@@ -402,17 +402,21 @@ impl ConnectionHandler {
     }
 
     /// Same channel-level checks `channel_history` applies, beyond holding the
-    /// subscription: `#server-to-user-*` identity match (V1 and V2), V2 user-limited
-    /// channel access, and the connection's capabilities.
+    /// subscription: namespace subscribe policy, `#server-to-user-*` identity
+    /// match (V1 and V2), V2 user-limited channel access, and the connection's
+    /// capabilities.
     async fn resume_access_allowed(
         &self,
         socket_id: &SocketId,
         app_config: &App,
         channel: &str,
     ) -> bool {
-        self.validate_channel_access(socket_id, app_config, channel)
-            .await
+        self.validate_namespace_subscribe_permissions(app_config, channel)
             .is_ok()
+            && self
+                .validate_channel_access(socket_id, app_config, channel)
+                .await
+                .is_ok()
             && self
                 .validate_v2_capability(socket_id, app_config, channel, "subscribe")
                 .await
