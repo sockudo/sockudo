@@ -130,6 +130,11 @@ Security); and LiveObjects requires shared object storage across nodes (see Adde
 - A resume on a versioned channel no longer reports success from the local hot buffer when the
   version store holds newer delivery serials, for example when a wildcard subscriber reconnects
   after another node published. It recovers from the version store instead (part of #559).
+- The `CLUSTER_HEALTH_ENABLED`, `CLUSTER_HEALTH_HEARTBEAT_INTERVAL`, `CLUSTER_HEALTH_NODE_TIMEOUT`
+  and `CLUSTER_HEALTH_CLEANUP_INTERVAL` environment variables now configure the cluster health
+  system the horizontal adapter and the server bootstrap use (`adapter.cluster_health`). They were
+  parsed into the unused top-level `cluster_health` options, so nodes kept the config-file values
+  or the defaults (10000 / 30000 / 10000 ms) (#709).
 
 ### Performance
 

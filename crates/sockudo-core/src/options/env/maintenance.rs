@@ -48,7 +48,8 @@ pub(super) fn apply(options: &mut ServerOptions) -> Result<(), Box<dyn std::erro
         options.cleanup.max_retry_attempts,
     );
 
-    // Cluster health configuration
+    // Cluster health configuration. The horizontal adapter and the server bootstrap
+    // read `adapter.cluster_health`, so the env values have to be applied there as well.
     options.cluster_health.enabled =
         parse_bool_env("CLUSTER_HEALTH_ENABLED", options.cluster_health.enabled);
     options.cluster_health.heartbeat_interval_ms = parse_env::<u64>(
@@ -62,6 +63,22 @@ pub(super) fn apply(options: &mut ServerOptions) -> Result<(), Box<dyn std::erro
     options.cluster_health.cleanup_interval_ms = parse_env::<u64>(
         "CLUSTER_HEALTH_CLEANUP_INTERVAL",
         options.cluster_health.cleanup_interval_ms,
+    );
+    options.adapter.cluster_health.enabled = parse_bool_env(
+        "CLUSTER_HEALTH_ENABLED",
+        options.adapter.cluster_health.enabled,
+    );
+    options.adapter.cluster_health.heartbeat_interval_ms = parse_env::<u64>(
+        "CLUSTER_HEALTH_HEARTBEAT_INTERVAL",
+        options.adapter.cluster_health.heartbeat_interval_ms,
+    );
+    options.adapter.cluster_health.node_timeout_ms = parse_env::<u64>(
+        "CLUSTER_HEALTH_NODE_TIMEOUT",
+        options.adapter.cluster_health.node_timeout_ms,
+    );
+    options.adapter.cluster_health.cleanup_interval_ms = parse_env::<u64>(
+        "CLUSTER_HEALTH_CLEANUP_INTERVAL",
+        options.adapter.cluster_health.cleanup_interval_ms,
     );
 
     // Health check endpoint configuration
