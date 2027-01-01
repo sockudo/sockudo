@@ -221,6 +221,13 @@ pub trait PushSubscriptionStore: Send + Sync {
         device_id: &str,
     ) -> PushStorageResult<DeleteDeviceOutcome>;
 
+    async fn get_subscription(
+        &self,
+        app_id: &str,
+        channel: &str,
+        device_id: &str,
+    ) -> PushStorageResult<Option<ChannelSubscription>>;
+
     async fn list_channel_subscribers(
         &self,
         app_id: &str,

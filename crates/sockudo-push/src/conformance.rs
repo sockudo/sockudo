@@ -63,6 +63,25 @@ impl PushStoreConformance {
                 .await?;
         }
 
+        let stored = store
+            .get_subscription("app-1", "private-room", "device-0")
+            .await?
+            .expect("upserted subscription must be readable");
+        assert_eq!(stored.channel, "private-room");
+        assert_eq!(stored.device_id, "device-0");
+        assert!(
+            store
+                .get_subscription("app-1", "private-room", "missing")
+                .await?
+                .is_none()
+        );
+        assert!(
+            store
+                .get_subscription("other-app", "private-room", "device-0")
+                .await?
+                .is_none()
+        );
+
         let first = store
             .list_channel_subscribers("app-1", "private-room", 2, None)
             .await?;
@@ -122,6 +141,31 @@ impl PushStoreConformance {
             probe_channels,
             std::collections::BTreeSet::from(["chan-1".to_owned(), "chan-11".to_owned()]),
             "paginated list_subscriptions dropped a prefix-colliding channel"
+        );
+
+        assert_eq!(
+            store
+                .delete_subscription("app-1", "chan-1", "prefix-probe")
+                .await?,
+            DeleteDeviceOutcome::Deleted
+        );
+        assert!(
+            store
+                .get_subscription("app-1", "chan-1", "prefix-probe")
+                .await?
+                .is_none()
+        );
+        assert!(
+            store
+                .get_subscription("app-1", "chan-11", "prefix-probe")
+                .await?
+                .is_some()
+        );
+        assert_eq!(
+            store
+                .delete_subscription("app-1", "chan-1", "prefix-probe")
+                .await?,
+            DeleteDeviceOutcome::NotFound
         );
         Ok(())
     }

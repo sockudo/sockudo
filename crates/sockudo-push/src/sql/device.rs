@@ -349,6 +349,42 @@ pub(super) async fn delete_subscription_mysql(
 }
 
 #[cfg(feature = "postgres")]
+pub(super) async fn get_subscription_pg(
+    pool: &sqlx::PgPool,
+    app_id: &str,
+    channel: &str,
+    device_id: &str,
+) -> PushStorageResult<Option<ChannelSubscription>> {
+    sqlx::query("SELECT app_id, channel, device_id, client_id, provider, token_hash, credential_version FROM push_channel_subscribers WHERE app_id = $1 AND channel = $2 AND device_id = $3")
+        .bind(app_id)
+        .bind(channel)
+        .bind(device_id)
+        .fetch_optional(pool)
+        .await
+        .map_err(sql_error)?
+        .map(|row| subscription_from_row(&row))
+        .transpose()
+}
+
+#[cfg(feature = "mysql")]
+pub(super) async fn get_subscription_mysql(
+    pool: &sqlx::MySqlPool,
+    app_id: &str,
+    channel: &str,
+    device_id: &str,
+) -> PushStorageResult<Option<ChannelSubscription>> {
+    sqlx::query("SELECT app_id, channel, device_id, client_id, provider, token_hash, credential_version FROM push_channel_subscribers WHERE app_id = ? AND channel = ? AND device_id = ?")
+        .bind(app_id)
+        .bind(channel)
+        .bind(device_id)
+        .fetch_optional(pool)
+        .await
+        .map_err(sql_error)?
+        .map(|row| subscription_from_row(&row))
+        .transpose()
+}
+
+#[cfg(feature = "postgres")]
 pub(super) async fn list_channel_subscribers_pg(
     pool: &sqlx::PgPool,
     app_id: &str,

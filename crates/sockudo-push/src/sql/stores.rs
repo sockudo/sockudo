@@ -233,6 +233,15 @@ impl PushSubscriptionStore for PostgresPushStore {
         delete_subscription_pg(&self.pool, app_id, channel, device_id).await
     }
 
+    async fn get_subscription(
+        &self,
+        app_id: &str,
+        channel: &str,
+        device_id: &str,
+    ) -> PushStorageResult<Option<ChannelSubscription>> {
+        get_subscription_pg(&self.pool, app_id, channel, device_id).await
+    }
+
     async fn list_channel_subscribers(
         &self,
         app_id: &str,
@@ -345,6 +354,15 @@ impl PushSubscriptionStore for MySqlPushStore {
         device_id: &str,
     ) -> PushStorageResult<DeleteDeviceOutcome> {
         delete_subscription_mysql(&self.pool, app_id, channel, device_id).await
+    }
+
+    async fn get_subscription(
+        &self,
+        app_id: &str,
+        channel: &str,
+        device_id: &str,
+    ) -> PushStorageResult<Option<ChannelSubscription>> {
+        get_subscription_mysql(&self.pool, app_id, channel, device_id).await
     }
 
     async fn list_channel_subscribers(

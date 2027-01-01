@@ -67,6 +67,10 @@ every node runs this release.
   resource name.
 - Web Push collapse keys longer than 32 characters or outside the URL-safe alphabet are hashed into
   a valid `Topic` header, and the `headers` object is no longer included in the encrypted message.
+- Push channel subscription `GET` and `DELETE /apps/{appId}/push/channelSubscriptions` no longer let
+  a `push-subscribe` caller list or remove other devices' subscriptions by combining a target
+  `channel` with their own `deviceId`; passing both `channel` and `deviceId` now lists or deletes
+  only that single subscription (including for admins) instead of every subscriber of the channel.
 
 ### Performance
 

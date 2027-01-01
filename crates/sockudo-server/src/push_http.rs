@@ -822,18 +822,33 @@ pub async fn list_channel_subscriptions(
         ensure_device_identity(&headers, &device)?;
     }
     let cursor = decode_cursor(query.cursor, &app_id)?;
-    let page = if let Some(channel) = query.channel {
-        store
-            .list_channel_subscribers(&app_id, &channel, limit(query.limit)?, cursor)
-            .await
-    } else if let Some(device_id) = query.device_id {
-        store
-            .list_device_channels(&app_id, &device_id, limit(query.limit)?, cursor)
-            .await
-    } else {
-        store
-            .list_subscriptions(&app_id, limit(query.limit)?, cursor)
-            .await
+    let limit = limit(query.limit)?;
+    let page = match (query.channel.as_deref(), query.device_id.as_deref()) {
+        (Some(channel), Some(device_id)) => {
+            if cursor.is_some() {
+                return Err(AppError::InvalidInput(
+                    "cursor is not supported with channel and deviceId".to_owned(),
+                ));
+            }
+            let items = store
+                .get_subscription(&app_id, channel, device_id)
+                .await
+                .map_err(push_error)?
+                .into_iter()
+                .collect::<Vec<_>>();
+            return list_response(items, None);
+        }
+        (Some(channel), None) => {
+            store
+                .list_channel_subscribers(&app_id, channel, limit, cursor)
+                .await
+        }
+        (None, Some(device_id)) => {
+            store
+                .list_device_channels(&app_id, device_id, limit, cursor)
+                .await
+        }
+        (None, None) => store.list_subscriptions(&app_id, limit, cursor).await,
     }
     .map_err(push_error)?;
     list_response(page.items, page.next_cursor)
@@ -880,20 +895,29 @@ pub async fn delete_channel_subscriptions(
             .ok_or_else(|| AppError::NotFound("device not found".to_owned()))?;
         ensure_device_identity(&headers, &device)?;
     }
-    let deleted = if let Some(channel) = query.channel {
-        store
-            .delete_subscriptions_by_channel(&app_id, &channel)
+    let deleted = match (query.channel.as_deref(), query.device_id.as_deref()) {
+        (Some(channel), Some(device_id)) => match store
+            .delete_subscription(&app_id, channel, device_id)
             .await
-    } else if let Some(device_id) = query.device_id {
-        store
-            .delete_subscriptions_by_device(&app_id, &device_id)
+            .map_err(push_error)?
+        {
+            DeleteDeviceOutcome::Deleted => 1,
+            DeleteDeviceOutcome::NotFound => 0,
+        },
+        (Some(channel), None) => store
+            .delete_subscriptions_by_channel(&app_id, channel)
             .await
-    } else {
-        return Err(AppError::InvalidInput(
-            "delete requires channel or deviceId".to_owned(),
-        ));
-    }
-    .map_err(push_error)?;
+            .map_err(push_error)?,
+        (None, Some(device_id)) => store
+            .delete_subscriptions_by_device(&app_id, device_id)
+            .await
+            .map_err(push_error)?,
+        (None, None) => {
+            return Err(AppError::InvalidInput(
+                "delete requires channel or deviceId".to_owned(),
+            ));
+        }
+    };
     Ok(Json(json!({ "deleted": deleted })))
 }
 
@@ -2610,9 +2634,9 @@ mod tests {
         DevicePushDetails, DevicePushState, FormFactor, IdempotencyRecord, MemoryPushQueue,
         MemoryPushStore, NotificationTemplate, Platform, PublishIntent, PublishLifecycleState,
         PushDeviceStore, PushIdempotencyStore, PushPublishLogStore, PushPublishStatusStore,
-        PushQueue, PushRecipient, PushTemplateStore, TemplateContent,
+        PushQueue, PushRecipient, PushSubscriptionStore, PushTemplateStore, TemplateContent,
     };
-    use sonic_rs::{JsonValueTrait, json};
+    use sonic_rs::{JsonContainerTrait, JsonValueTrait, json};
     use std::sync::{Arc, Mutex};
 
     static ENV_LOCK: Mutex<()> = Mutex::new(());
