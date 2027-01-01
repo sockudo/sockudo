@@ -38,6 +38,11 @@ Security); and LiveObjects requires shared object storage across nodes (see Adde
   frames. Raise the two limits explicitly for larger payloads.
 - Raised the minimum `serde_json` version to 1.0.157, fixing RUSTSEC-2026-0649 and
   RUSTSEC-2026-0650.
+- `GET` and `DELETE /apps/{appId}/push/channelSubscriptions` now treat `channel` and `deviceId`
+  together as a single `(channel, deviceId)` subscription lookup or delete instead of falling back
+  to the whole channel. Non-admin (`push-subscribe`) callers can no longer list or delete other
+  devices' subscriptions on a channel by passing their own `deviceId` alongside `channel`, and
+  `channel`-only requests remain restricted to `push-admin`.
 
 ### Added
 
