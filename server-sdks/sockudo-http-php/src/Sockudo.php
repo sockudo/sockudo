@@ -137,7 +137,7 @@ class Sockudo implements LoggerAwareInterface, SockudoInterface
         if (!is_null($client)) {
             $this->client = $client;
         } else {
-            $this->client = new \GuzzleHttp\Client(['timeout'  => $this->settings['timeout'],]);
+            $this->client = new \GuzzleHttp\Client(['timeout'  => $this->settings['timeout']]);
         }
     }
 
