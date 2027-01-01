@@ -8,7 +8,16 @@ pub const HEADER_MESSAGE_SERIAL: &str = "sockudo_message_serial";
 pub const HEADER_VERSION_SERIAL: &str = "sockudo_version_serial";
 pub const HEADER_HISTORY_SERIAL: &str = "sockudo_history_serial";
 pub const HEADER_VERSION_TIMESTAMP_MS: &str = "sockudo_version_timestamp_ms";
-const HEADER_APPEND_FRAGMENT: &str = "sockudo_append_fragment";
+pub const HEADER_APPEND_FRAGMENT: &str = "sockudo_append_fragment";
+/// Prefix reserved for server-stamped runtime headers in `extras.headers`.
+pub const RESERVED_RUNTIME_HEADER_PREFIX: &str = "sockudo_";
+
+/// Returns `true` if `key` is reserved for server-stamped runtime metadata.
+#[must_use]
+#[inline]
+pub fn is_reserved_runtime_header(key: &str) -> bool {
+    key.starts_with(RESERVED_RUNTIME_HEADER_PREFIX)
+}
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -486,6 +495,31 @@ mod tests {
     use super::*;
     use crate::messages::MessageData;
     use sonic_rs::json;
+
+    #[test]
+    fn reserved_runtime_header_helper_matches_all_server_headers() {
+        for key in [
+            HEADER_ACTION,
+            HEADER_MESSAGE_SERIAL,
+            HEADER_VERSION_SERIAL,
+            HEADER_HISTORY_SERIAL,
+            HEADER_VERSION_TIMESTAMP_MS,
+            HEADER_APPEND_FRAGMENT,
+            "sockudo_custom_internal",
+        ] {
+            assert!(
+                is_reserved_runtime_header(key),
+                "expected '{key}' to be treated as reserved"
+            );
+        }
+
+        for key in ["priority", "x-sockudo-run-id", "sockudo", "custom_header"] {
+            assert!(
+                !is_reserved_runtime_header(key),
+                "expected '{key}' not to be treated as reserved"
+            );
+        }
+    }
 
     #[test]
     fn update_request_rejects_empty_body() {

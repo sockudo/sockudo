@@ -38,6 +38,15 @@ Security); and LiveObjects requires shared object storage across nodes (see Adde
   frames. Raise the two limits explicitly for larger payloads.
 - Raised the minimum `serde_json` version to 1.0.157, fixing RUSTSEC-2026-0649 and
   RUSTSEC-2026-0650.
+- WebSocket `ai-input` and `ai-cancel` publishes now reconstruct an allow-listed message (`channel`,
+  `event`, `data`, and validated non-reserved `extras`) instead of forwarding the raw client frame,
+  stamp `PublishContext.actor_client_id` from the verified socket user, reject reserved `sockudo_*`
+  runtime headers (`sockudo_action`, `sockudo_message_serial`, `sockudo_version_serial`,
+  `sockudo_history_serial`, `sockudo_version_timestamp_ms`, `sockudo_append_fragment`) and
+  agent-only `extras.ai.transport.status`, reject wildcard/metachannel/`#` target channels, and
+  enforce `max_event_payload_in_kb` and client-event rate limiting. This closes client `user_id`
+  spoofing, durable history/version-store bypass, `ReplayBuffer` position poisoning, open-stream
+  cap exhaustion, and `AppendMode::Delta` payload divergence on AI channels.
 
 ### Added
 

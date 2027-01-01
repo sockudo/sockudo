@@ -11,8 +11,10 @@ use sockudo_core::websocket::{SocketId, WebSocketRef};
 use sockudo_protocol::messages::MessageData;
 use sockudo_protocol::messages::{
     AI_EVENT_CANCEL, AI_EVENT_INPUT, AI_HEADER_INPUT_CLIENT_ID, AI_HEADER_RUN_CLIENT_ID,
-    PusherMessage,
+    ExtrasValue, MessageExtras, PusherMessage,
 };
+use sockudo_protocol::versioned_messages::is_reserved_runtime_header;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 impl ConnectionHandler {
@@ -620,52 +622,71 @@ impl ConnectionHandler {
         &self,
         socket_id: &SocketId,
         app_config: &App,
-        mut message: PusherMessage,
+        message: PusherMessage,
     ) -> Result<()> {
         self.validate_ai_event_publish(socket_id, app_config, &message)
             .await?;
 
         let channel = message
             .channel
-            .clone()
             .ok_or_else(|| Error::ClientEvent("Channel required for AI event".into()))?;
+        let event = message
+            .event
+            .ok_or_else(|| Error::ClientEvent("Event required for AI event".into()))?;
 
         self.verify_channel_subscription(socket_id, app_config, &channel)
             .await?;
 
-        if let Some(connection) = self
+        let connection = self
             .connection_manager
             .get_connection(socket_id, &app_config.id)
             .await
-            && let Some(client_id) = connection.get_user_id().await
-            && let Some(event) = message.event.clone()
-        {
-            stamp_verified_ai_identity(&mut message, &event, &client_id);
-        }
+            .ok_or(Error::ConnectionNotFound)?;
+        let verified_client_id = connection
+            .get_authenticated_user_id()
+            .await
+            .ok_or_else(|| {
+                Error::Auth("AI client events require an authenticated client_id".to_string())
+            })?;
 
-        let is_ephemeral = message.is_ephemeral();
-        let exclude_socket = {
-            let conn = self
-                .connection_manager
-                .get_connection(socket_id, &app_config.id)
-                .await;
-            match conn {
-                Some(ref ws_ref)
-                    if ws_ref.protocol_version == sockudo_protocol::ProtocolVersion::V2 =>
-                {
-                    let should_echo = message.should_echo(ws_ref.echo_messages);
-                    if should_echo { None } else { Some(socket_id) }
-                }
-                _ => Some(socket_id),
-            }
+        let echo_control_enabled = self.server_options().echo_control.enabled;
+        let sanitized_extras = sanitize_ai_event_extras(message.extras, echo_control_enabled);
+
+        let mut sanitized = PusherMessage {
+            channel: Some(channel.clone()),
+            event: Some(event.clone()),
+            data: message.data,
+            name: None,
+            user_id: None,
+            tags: None,
+            sequence: None,
+            conflation_key: None,
+            message_id: None,
+            stream_id: None,
+            serial: None,
+            idempotency_key: None,
+            extras: sanitized_extras,
+            delta_sequence: None,
+            delta_conflation_key: None,
         };
 
-        MessageService::new(Arc::new(self.clone()))
+        stamp_verified_ai_identity(&mut sanitized, &event, &verified_client_id);
+
+        let exclude_socket = if connection.protocol_version == sockudo_protocol::ProtocolVersion::V2
+        {
+            let should_echo = sanitized.should_echo(connection.echo_messages);
+            if should_echo { None } else { Some(socket_id) }
+        } else {
+            Some(socket_id)
+        };
+
+        let publish_result = MessageService::new(Arc::new(self.clone()))
             .publish_message(
                 app_config,
                 &channel,
-                message,
+                sanitized,
                 PublishContext {
+                    actor_client_id: Some(verified_client_id),
                     publisher_socket_id: Some(*socket_id),
                     exclude_socket: exclude_socket.copied(),
                     ..PublishContext::default()
@@ -673,7 +694,9 @@ impl ConnectionHandler {
             )
             .await?;
 
-        if !is_ephemeral && let Some(webhook_integration) = self.webhook_integration.clone() {
+        if !publish_result.duplicate
+            && let Some(webhook_integration) = self.webhook_integration.clone()
+        {
             let socket_id = *socket_id;
             let app_config = app_config.clone();
             let channel = channel.clone();
@@ -696,6 +719,36 @@ impl ConnectionHandler {
 
         Ok(())
     }
+}
+
+fn sanitize_ai_event_extras(
+    extras: Option<MessageExtras>,
+    echo_control_enabled: bool,
+) -> Option<MessageExtras> {
+    let extras = extras?;
+
+    let headers = extras.headers.and_then(|headers| {
+        let filtered: HashMap<String, ExtrasValue> = headers
+            .into_iter()
+            .filter(|(key, _)| !is_reserved_runtime_header(key))
+            .collect();
+        (!filtered.is_empty()).then_some(filtered)
+    });
+
+    let sanitized = MessageExtras {
+        headers,
+        ephemeral: None,
+        idempotency_key: None,
+        push: None,
+        echo: echo_control_enabled.then_some(extras.echo).flatten(),
+        ai: extras.ai,
+        opaque: BTreeMap::new(),
+    };
+
+    let is_empty =
+        sanitized.headers.is_none() && sanitized.echo.is_none() && sanitized.ai.is_none();
+
+    (!is_empty).then_some(sanitized)
 }
 
 fn stamp_verified_ai_identity(message: &mut PusherMessage, event: &str, client_id: &str) {

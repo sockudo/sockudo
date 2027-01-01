@@ -10,9 +10,11 @@ use sockudo_core::websocket::ConnectionCapabilities;
 use sockudo_protocol::ProtocolVersion;
 use sockudo_protocol::constants::*;
 use sockudo_protocol::messages::{
-    AI_ERROR_EVENT_NOT_PERMITTED, AI_ERROR_INVALID_TRANSPORT_HEADER, AiHeaderValidationError,
-    AiPublishTrust, MessageData, PusherMessage, is_ai_client_publish_event,
+    AI_ERROR_EVENT_NOT_PERMITTED, AI_ERROR_INVALID_TRANSPORT_HEADER, AI_ERROR_PAYLOAD_TOO_LARGE,
+    AiHeaderValidationError, AiPublishTrust, MessageData, PusherMessage,
+    is_ai_client_publish_event,
 };
+use sockudo_protocol::versioned_messages::is_reserved_runtime_header;
 use sonic_rs::Value;
 use sonic_rs::prelude::*;
 
@@ -174,6 +176,35 @@ impl ConnectionHandler {
             }
         })?;
 
+        if utils::is_wildcard_subscription_pattern(channel) {
+            record_ai_rejection(self, &app_config.id, AI_ERROR_EVENT_NOT_PERMITTED);
+            return Err(Error::ClientEvent(
+                "AI events cannot target wildcard subscription channels".into(),
+            ));
+        }
+
+        if utils::is_meta_channel(channel) {
+            record_ai_rejection(self, &app_config.id, AI_ERROR_EVENT_NOT_PERMITTED);
+            return Err(Error::ClientEvent(
+                "AI events cannot target metachannels".into(),
+            ));
+        }
+
+        if channel.starts_with('#') {
+            record_ai_rejection(self, &app_config.id, AI_ERROR_EVENT_NOT_PERMITTED);
+            return Err(Error::ClientEvent(
+                "AI events cannot target internal server-to-user channels".into(),
+            ));
+        }
+
+        let max_channel_len = utils::max_channel_name_length(app_config, channel);
+        if channel.len() > max_channel_len {
+            record_ai_rejection(self, &app_config.id, AI_ERROR_INVALID_TRANSPORT_HEADER);
+            return Err(Error::InvalidChannelName(format!(
+                "Channel name exceeds maximum length of {max_channel_len}"
+            )));
+        }
+
         if !self.server_options.ai_transport.matches_channel(channel) {
             record_ai_rejection(self, &app_config.id, AI_ERROR_EVENT_NOT_PERMITTED);
             return Err(Error::AiTransport {
@@ -209,10 +240,68 @@ impl ConnectionHandler {
             });
         }
 
-        let verified_client_id = connection.get_user_id().await.ok_or_else(|| {
+        if let Some(max_payload_kb) = app_config.event_payload_limit_kb() {
+            let max_payload_bytes = (max_payload_kb as usize).saturating_mul(1024);
+            let data_size = match message.data.as_ref() {
+                Some(MessageData::Binary(bytes)) => bytes.len(),
+                Some(data) => sonic_rs::to_vec(data)
+                    .map_err(|e| {
+                        Error::InvalidMessageFormat(format!(
+                            "Failed to serialize AI event data: {e}"
+                        ))
+                    })?
+                    .len(),
+                None => 0,
+            };
+            let extras_size = match message.extras.as_ref() {
+                Some(extras) => sonic_rs::to_vec(extras)
+                    .map_err(|e| {
+                        Error::InvalidMessageFormat(format!(
+                            "Failed to serialize AI event extras: {e}"
+                        ))
+                    })?
+                    .len(),
+                None => 0,
+            };
+            let payload_size = data_size.saturating_add(extras_size);
+            if payload_size > max_payload_bytes {
+                record_ai_rejection(self, &app_config.id, AI_ERROR_PAYLOAD_TOO_LARGE);
+                return Err(Error::AiTransport {
+                    code: AI_ERROR_PAYLOAD_TOO_LARGE,
+                    name: "payload_too_large",
+                    message: format!(
+                        "AI event payload size ({payload_size} bytes) exceeds limit ({max_payload_kb}KB)"
+                    ),
+                });
+            }
+        }
+
+        let verified_client_id = connection
+            .get_authenticated_user_id()
+            .await
+            .ok_or_else(|| {
+                record_ai_rejection(self, &app_config.id, AI_ERROR_INVALID_TRANSPORT_HEADER);
+                Error::Auth("AI client events require an authenticated client_id".to_string())
+            })?;
+
+        if let Some(headers) = message
+            .extras
+            .as_ref()
+            .and_then(|extras| extras.headers.as_ref())
+            && let Some(reserved_key) = headers
+                .keys()
+                .filter(|key| is_reserved_runtime_header(key))
+                .min()
+        {
             record_ai_rejection(self, &app_config.id, AI_ERROR_INVALID_TRANSPORT_HEADER);
-            Error::Auth("AI client events require an authenticated client_id".to_string())
-        })?;
+            return Err(Error::AiTransport {
+                code: AI_ERROR_INVALID_TRANSPORT_HEADER,
+                name: "ai_invalid_transport_header",
+                message: format!(
+                    "extras.headers.{reserved_key} is reserved for server runtime metadata"
+                ),
+            });
+        }
 
         message
             .validate_ai_headers_with(self.server_options().ai_transport.header_limits())
@@ -220,6 +309,19 @@ impl ConnectionHandler {
                 record_ai_rejection(self, &app_config.id, error.code);
                 ai_header_error(error)
             })?;
+        if message
+            .ai_transport_headers()
+            .and_then(|headers| headers.status())
+            .is_some()
+        {
+            record_ai_rejection(self, &app_config.id, AI_ERROR_INVALID_TRANSPORT_HEADER);
+            return Err(Error::AiTransport {
+                code: AI_ERROR_INVALID_TRANSPORT_HEADER,
+                name: "ai_invalid_transport_header",
+                message: "extras.ai.transport.status is reserved for streaming agent publishes"
+                    .to_string(),
+            });
+        }
         validate_ai_client_id_headers(
             message,
             Some(verified_client_id.as_str()),
