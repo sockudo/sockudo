@@ -145,6 +145,30 @@ describe("direct provider adapters", () => {
     expect(chunks.map((chunk) => chunk.type)).toContain("text-delta");
   });
 
+  it("sends the full model ID to Infron's Chat Completions endpoint", async () => {
+    const fetch = vi.fn<typeof globalThis.fetch>(() =>
+      Promise.resolve(new Response(sse(["[DONE]"]))),
+    );
+
+    await collect(
+      await streamOpenAICompatibleText({
+        provider: "infron",
+        apiKey: "token",
+        model: "openai/gpt-4o-mini",
+        prompt: "hi",
+        fetch,
+      }),
+    );
+
+    const request = fetch.mock.calls[0];
+    expect(request?.[0]).toBe("https://llm.onerouter.pro/v1/chat/completions");
+    expect(request?.[1]?.headers).toMatchObject({ Authorization: "Bearer token" });
+    expect(await new Response(request?.[1]?.body).json()).toMatchObject({
+      model: "openai/gpt-4o-mini",
+      stream: true,
+    });
+  });
+
   it("routes the atlascloud preset to the Atlas Cloud gateway", async () => {
     const fetch = vi.fn<typeof globalThis.fetch>(() =>
       Promise.resolve(
