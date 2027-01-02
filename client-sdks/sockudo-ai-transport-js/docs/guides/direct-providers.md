@@ -20,9 +20,9 @@ await runDirectLlm(run, provider, {
 });
 ```
 
-Provider presets include OpenAI, OpenRouter, Infron, Groq, Together AI, Fireworks, DeepSeek, Perplexity,
-Mistral, xAI, Ollama, LM Studio, and Atlas Cloud. Override `baseURL` for any other compatible
-endpoint.
+Provider presets include OpenAI, OpenRouter, Infron, Groq, Together AI, Fireworks, DeepSeek,
+Perplexity, Mistral, xAI, Ollama, LM Studio, and Atlas Cloud. Override `baseURL` for any other
+compatible endpoint.
 
 For [Infron](https://infron.ai/docs/frameworks-and-integrations/openai-sdk), set
 `provider: "infron"` and keep the full model ID (for example, `openai/gpt-4o-mini`) in both calls.
