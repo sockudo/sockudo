@@ -173,6 +173,34 @@ describe("direct provider adapters", () => {
     expect(fetch.mock.calls[0]?.[0]).toBe("https://api.atlascloud.ai/v1/chat/completions");
   });
 
+  it("routes the martllm preset to the MartLLM gateway", async () => {
+    const fetch = vi.fn<typeof globalThis.fetch>(() =>
+      Promise.resolve(
+        new Response(
+          sse([
+            {
+              choices: [{ delta: { content: "ok" }, finish_reason: "stop" }],
+            },
+            "[DONE]",
+          ]),
+          { status: 200 },
+        ),
+      ),
+    );
+
+    await collect(
+      await streamOpenAICompatibleText({
+        provider: "martllm",
+        apiKey: "token",
+        model: "deepseek/deepseek-v4.1-flash",
+        prompt: "hi",
+        fetch,
+      }),
+    );
+
+    expect(fetch.mock.calls[0]?.[0]).toBe("https://api.martllm.com/v1/chat/completions");
+  });
+
   it("uses structural OpenAI SDK clients", async () => {
     const chatClient = {
       chat: {

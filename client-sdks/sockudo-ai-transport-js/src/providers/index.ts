@@ -22,7 +22,8 @@ export type OpenAICompatibleProviderName =
   | "xai"
   | "ollama"
   | "lmstudio"
-  | "atlascloud";
+  | "atlascloud"
+  | "martllm";
 
 /**
  * Default base URLs for high-traffic OpenAI-compatible providers.
@@ -40,6 +41,7 @@ export const OPENAI_COMPATIBLE_PROVIDER_BASE_URLS = {
   ollama: "http://127.0.0.1:11434/v1",
   lmstudio: "http://127.0.0.1:1234/v1",
   atlascloud: "https://api.atlascloud.ai/v1",
+  martllm: "https://api.martllm.com/v1",
 } as const satisfies Record<OpenAICompatibleProviderName, string>;
 
 /**
