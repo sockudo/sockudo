@@ -108,7 +108,7 @@ import {
 } from "@sockudo/ai-transport/providers";
 ```
 
-Built-in OpenAI-compatible presets include OpenAI, OpenRouter, Groq, Together AI, Fireworks,
+Built-in OpenAI-compatible presets include OpenAI, OpenRouter, Infron, Groq, Together AI, Fireworks,
 DeepSeek, Perplexity, Mistral, xAI, Ollama, LM Studio, and Atlas Cloud. OpenAI SDK Chat Completions,
 OpenAI SDK Responses, and Anthropic SDK Messages streams are adapted into Sockudo/Vercel UI message
 chunks.

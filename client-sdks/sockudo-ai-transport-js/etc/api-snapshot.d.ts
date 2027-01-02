@@ -1073,13 +1073,14 @@ import type { AI, VercelOutput, VercelProjection } from "../vercel/codec/index.j
  * These providers expose a Chat Completions-compatible streaming endpoint and
  * can be used through {@link streamOpenAICompatibleText} without a provider SDK.
  */
-export type OpenAICompatibleProviderName = "openai" | "openrouter" | "groq" | "togetherai" | "fireworks" | "deepseek" | "perplexity" | "mistral" | "xai" | "ollama" | "lmstudio" | "atlascloud";
+export type OpenAICompatibleProviderName = "openai" | "openrouter" | "infron" | "groq" | "togetherai" | "fireworks" | "deepseek" | "perplexity" | "mistral" | "xai" | "ollama" | "lmstudio" | "atlascloud";
 /**
  * Default base URLs for high-traffic OpenAI-compatible providers.
  */
 export declare const OPENAI_COMPATIBLE_PROVIDER_BASE_URLS: {
     readonly openai: "https://api.openai.com/v1";
     readonly openrouter: "https://openrouter.ai/api/v1";
+    readonly infron: "https://llm.onerouter.pro/v1";
     readonly groq: "https://api.groq.com/openai/v1";
     readonly togetherai: "https://api.together.xyz/v1";
     readonly fireworks: "https://api.fireworks.ai/inference/v1";
