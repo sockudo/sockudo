@@ -109,9 +109,9 @@ import {
 ```
 
 Built-in OpenAI-compatible presets include OpenAI, OpenRouter, Groq, Together AI, Fireworks,
-DeepSeek, Perplexity, Mistral, xAI, Ollama, LM Studio, and Atlas Cloud. OpenAI SDK Chat Completions,
-OpenAI SDK Responses, and Anthropic SDK Messages streams are adapted into Sockudo/Vercel UI message
-chunks.
+DeepSeek, Perplexity, Mistral, xAI, Ollama, LM Studio, Atlas Cloud, and MartLLM. OpenAI SDK Chat
+Completions, OpenAI SDK Responses, and Anthropic SDK Messages streams are adapted into Sockudo/Vercel
+UI message chunks.
 
 ## AI SDK 7 Notes
 
