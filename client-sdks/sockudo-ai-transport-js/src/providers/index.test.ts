@@ -173,6 +173,35 @@ describe("direct provider adapters", () => {
     expect(fetch.mock.calls[0]?.[0]).toBe("https://api.atlascloud.ai/v1/chat/completions");
   });
 
+  it("routes the aiapi-network preset to AI API", async () => {
+    const fetch = vi.fn<typeof globalThis.fetch>(() =>
+      Promise.resolve(
+        new Response(
+          sse([
+            {
+              choices: [{ delta: { content: "ok" }, finish_reason: "stop" }],
+            },
+            "[DONE]",
+          ]),
+          { status: 200 },
+        ),
+      ),
+    );
+
+    await collect(
+      await streamOpenAICompatibleText({
+        provider: "aiapi-network",
+        apiKey: "token",
+        model: "glm-5.3-flash",
+        prompt: "hi",
+        fetch,
+      }),
+    );
+
+    expect(fetch.mock.calls[0]?.[0]).toBe("https://api.aiapi.network/v1/chat/completions");
+    expect(fetch.mock.calls[0]?.[1]?.headers).toMatchObject({ Authorization: "Bearer token" });
+  });
+
   it("uses structural OpenAI SDK clients", async () => {
     const chatClient = {
       chat: {
