@@ -46,6 +46,20 @@ fn topics(raw: &str) -> Result<BTreeMap<String, String>, &'static str> {
     {
         return Err(INVALID);
     }
+    // Otherwise one app's suffixed topic (such as `.voip`) would address the other app.
+    let overlaps = topics.values().any(|topic| {
+        sockudo_push::transform::APNS_PUSH_TYPES
+            .iter()
+            .filter(|(_, suffix)| !suffix.is_empty())
+            .any(|(_, suffix)| {
+                topic
+                    .strip_suffix(suffix)
+                    .is_some_and(|base| topics.values().any(|other| other == base))
+            })
+    });
+    if overlaps {
+        return Err("PUSH_APNS_APP_TOPICS maps a bundle ID to another app's suffixed topic");
+    }
     Ok(topics)
 }
 
@@ -58,4 +72,12 @@ fn topic_mapping_requires_explicit_bundle_ids() {
         topics(r#"{"a":"org.example.one","b":"org.example.two"}"#).unwrap()["a"],
         "org.example.one"
     );
+}
+
+#[test]
+fn topic_mapping_rejects_another_apps_suffixed_topic() {
+    assert!(topics(r#"{"a":"com.example","b":"com.example.voip"}"#).is_err());
+    assert!(topics(r#"{"a":"com.example.push-type.widgets","b":"com.example"}"#).is_err());
+    assert!(topics(r#"{"a":"com.example","b":"com.example.other"}"#).is_ok());
+    assert!(topics(r#"{"a":"com.example.voip"}"#).is_ok());
 }

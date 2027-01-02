@@ -1,5 +1,5 @@
 use super::super::spawn_supervised_worker;
-use sockudo_core::options::ServerOptions;
+use sockudo_core::{error::Error, options::ServerOptions};
 use sockudo_push::{
     DeliveryBatch, DeliveryOutcome, DeliveryResult, DynPushStore, HealthStatus, ProviderCredential,
     ProviderDispatchWorker, ProviderError, ProviderFailureClass, PushDispatcher, PushProviderKind,
@@ -12,8 +12,31 @@ use std::{
 };
 
 type Dispatcher = Arc<dyn PushDispatcher + Send + Sync>;
-type Factory = Arc<dyn Fn(ProviderCredential) -> Option<Dispatcher> + Send + Sync>;
+type Factory = Arc<dyn Fn(ProviderCredential) -> Result<Dispatcher, SetupError> + Send + Sync>;
 const CACHE_CAPACITY: usize = 64;
+
+/// A client setup failure. `error` can quote credential material, so app-scoped workers log
+/// only the fixed `stage`.
+pub(super) struct SetupError {
+    stage: &'static str,
+    error: Error,
+}
+
+impl SetupError {
+    pub(super) fn new(stage: &'static str, error: impl Into<String>) -> Self {
+        Self::from_error(stage, Error::Internal(error.into()))
+    }
+
+    pub(super) fn from_error(stage: &'static str, error: Error) -> Self {
+        Self { stage, error }
+    }
+}
+
+impl From<SetupError> for Error {
+    fn from(failure: SetupError) -> Self {
+        failure.error
+    }
+}
 
 struct Scoped {
     provider: PushProviderKind,
@@ -26,26 +49,32 @@ struct Scoped {
 impl Scoped {
     // Always read through the store. Version numbers can be reused on replacement.
     // Only the expensive provider clients and their token refresh state are cached.
-    fn resolve(&self, app_id: &str, credential: ProviderCredential) -> Option<Dispatcher> {
+    fn resolve(
+        &self,
+        app_id: &str,
+        credential: ProviderCredential,
+    ) -> Result<Dispatcher, &'static str> {
         if credential.app_id != app_id
             || credential.credential_id != self.id
             || credential.provider != self.provider
-            || credential.validate().is_err()
         {
-            return None;
+            return Err("credential_identity");
+        }
+        if credential.validate().is_err() {
+            return Err("credential_validation");
         }
         {
-            let cache = self.cache.lock().ok()?;
+            let cache = self.cache.lock().map_err(|_| "client_cache")?;
             if let Some((_, dispatcher)) = cache.iter().find(|(key, _)| key == &credential) {
-                return Some(dispatcher.clone());
+                return Ok(dispatcher.clone());
             }
         }
-        let dispatcher = (self.factory)(credential.clone())?;
-        let mut cache = self.cache.lock().ok()?;
+        let dispatcher = (self.factory)(credential.clone()).map_err(|failure| failure.stage)?;
+        let mut cache = self.cache.lock().map_err(|_| "client_cache")?;
         cache.retain(|(key, _)| key.app_id != app_id);
         cache.push_front((credential, dispatcher.clone()));
         cache.truncate(CACHE_CAPACITY);
-        Some(dispatcher)
+        Ok(dispatcher)
     }
 }
 
@@ -76,9 +105,16 @@ impl PushDispatcher for Scoped {
             Ok(credential) => credential,
             Err(error) => return unavailable(batch, error),
         };
-        match credential.and_then(|c| self.resolve(&batch.app_id, c)) {
-            Some(dispatcher) => dispatcher.dispatch(batch).await,
-            None => failed(batch, ProviderFailureClass::CredentialAuth),
+        let resolved = credential
+            .ok_or("credential_missing")
+            .and_then(|credential| self.resolve(&batch.app_id, credential));
+        match resolved {
+            Ok(dispatcher) => dispatcher.dispatch(batch).await,
+            Err(stage) => {
+                // The underlying error can quote credential material.
+                tracing::warn!(app_id=%batch.app_id,provider=?batch.provider,stage,"push credential setup failed");
+                failed(batch, ProviderFailureClass::CredentialAuth)
+            }
         }
     }
 
@@ -220,10 +256,13 @@ mod tests {
             cache: Mutex::default(),
             factory: Arc::new(move |cred| {
                 record.lock().unwrap().push(cred);
-                Some(Arc::new(AcceptAllDispatcher::new(FCM)))
+                Ok(Arc::new(AcceptAllDispatcher::new(FCM)))
             }),
         };
-        assert!(dispatcher.resolve("a", credential("b", "one")).is_none());
+        assert_eq!(
+            dispatcher.resolve("a", credential("b", "one")).err(),
+            Some("credential_identity")
+        );
         store.put_credential(credential("a", "one")).await.unwrap();
         let mut mixed = batch("a");
         mixed.jobs.extend(batch("b").jobs);
@@ -269,6 +308,28 @@ mod tests {
             dispatcher.dispatch(batch("a")).await[0].outcome,
             DeliveryOutcome::Rejected
         );
+    }
+
+    #[tokio::test]
+    async fn setup_failure_reports_stage_and_redacts_results() {
+        let store: DynPushStore = Arc::new(MemoryPushStore::new());
+        store.put_credential(credential("a", "one")).await.unwrap();
+        let dispatcher = Scoped {
+            provider: FCM,
+            id: "fcm",
+            store,
+            cache: Mutex::default(),
+            factory: Arc::new(|_| Err(SetupError::new("credential_decryption", "sensitive"))),
+        };
+        assert_eq!(
+            dispatcher.resolve("a", credential("a", "one")).err(),
+            Some("credential_decryption")
+        );
+        let results = dispatcher.dispatch(batch("a")).await;
+        assert_eq!(results[0].outcome, DeliveryOutcome::Rejected);
+        let error = results[0].error.as_ref().unwrap();
+        assert_eq!(error.failure_class, ProviderFailureClass::CredentialAuth);
+        assert!(error.reason.is_none());
     }
 
     #[test]

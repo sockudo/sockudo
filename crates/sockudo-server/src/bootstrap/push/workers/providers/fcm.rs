@@ -1,5 +1,5 @@
 use super::super::spawn_supervised_worker;
-use super::static_push_token_provider;
+use super::{scoped::SetupError, static_push_token_provider};
 use crate::push_http::decrypt_credential_secret;
 use sockudo_core::error::{Error, Result};
 use sockudo_core::options::ServerOptions;
@@ -20,9 +20,7 @@ pub(in crate::bootstrap::push::workers) fn start_fcm_provider_workers(
                 queue,
                 sockudo_push::PushProviderKind::Fcm,
                 "fcm",
-                Arc::new(|credential| {
-                    Some(Arc::new(build_fcm(credential, None, None, true).ok()?))
-                }),
+                Arc::new(|credential| Ok(Arc::new(build_fcm(credential, None, None, true)?))),
             );
         }
         Ok(false) => {}
@@ -270,7 +268,12 @@ async fn create_stored_fcm_dispatcher(
                 "FCM credential {credential_id:?} was not found for app {app_id:?}"
             ))
         })?;
-    build_fcm(credential, configured_project_id, endpoint, false)
+    Ok(build_fcm(
+        credential,
+        configured_project_id,
+        endpoint,
+        false,
+    )?)
 }
 
 fn build_fcm(
@@ -278,22 +281,26 @@ fn build_fcm(
     configured_project_id: Option<&str>,
     endpoint: Option<&str>,
     scoped: bool,
-) -> Result<sockudo_push::FcmDispatcher> {
+) -> std::result::Result<sockudo_push::FcmDispatcher, SetupError> {
     let app_id = &credential.app_id;
     let credential_id = &credential.credential_id;
     if credential.provider != sockudo_push::PushProviderKind::Fcm {
-        return Err(Error::Internal(format!(
-            "stored credential {credential_id:?} for app {app_id:?} is {:?}, not FCM",
-            credential.provider
-        )));
+        return Err(SetupError::new(
+            "credential_identity",
+            format!(
+                "stored credential {credential_id:?} for app {app_id:?} is {:?}, not FCM",
+                credential.provider
+            ),
+        ));
     }
 
     let sockudo_push::ProviderCredentialMaterial::Fcm {
         service_account_json,
     } = credential.material
     else {
-        return Err(Error::Internal(
-            "stored credential material is not FCM".to_owned(),
+        return Err(SetupError::new(
+            "credential_material",
+            "stored credential material is not FCM",
         ));
     };
 
@@ -302,36 +309,47 @@ fn build_fcm(
             .ciphertext()
             .starts_with(crate::push_http::CREDENTIAL_SECRET_AES_PREFIX)
     {
-        return Err(Error::Internal("app credentials require encryption".into()));
+        return Err(SetupError::new(
+            "credential_encryption",
+            "app credentials require encryption",
+        ));
     }
     let service_account_json =
         decrypt_credential_secret(&service_account_json).map_err(|error| {
-            Error::Internal(format!(
-                "failed to decrypt FCM service account JSON: {error}"
-            ))
+            SetupError::new(
+                "credential_decryption",
+                format!("failed to decrypt FCM service account JSON: {error}"),
+            )
         })?;
     if scoped && !valid_account_destination(&service_account_json) {
-        return Err(Error::Internal(
-            "invalid service account destination".into(),
+        return Err(SetupError::new(
+            "service_account_destination",
+            "invalid service account destination",
         ));
     }
     let http = Arc::new(
         sockudo_push::ReqwestProviderHttpClient::new().map_err(|error| {
-            Error::Internal(format!("failed to create FCM HTTP client: {error}"))
+            SetupError::new(
+                "http_client",
+                format!("failed to create FCM HTTP client: {error}"),
+            )
         })?,
     );
     let source =
         sockudo_push::FcmServiceAccountTokenSource::from_json(&service_account_json, http.clone())
             .map_err(|error| {
-                Error::Internal(format!("invalid FCM service account: {}", error.reason))
+                SetupError::new(
+                    "service_account",
+                    format!("invalid FCM service account: {}", error.reason),
+                )
             })?;
     let project_id = configured_project_id
         .map(str::to_owned)
         .or_else(|| source.project_id().map(str::to_owned))
         .ok_or_else(|| {
-            Error::Internal(
-                "FCM credential requires project_id or FCM_PROJECT_ID/PUSH_FCM_PROJECT_ID"
-                    .to_owned(),
+            SetupError::new(
+                "service_account_project",
+                "FCM credential requires project_id or FCM_PROJECT_ID/PUSH_FCM_PROJECT_ID",
             )
         })?;
     let token_provider = sockudo_push::CachedTokenProvider::new(Arc::new(source));

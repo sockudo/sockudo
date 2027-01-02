@@ -1630,6 +1630,63 @@ async fn apns_device_requests_use_push_type_topics_ids_and_expiry() {
 }
 
 #[tokio::test]
+async fn apns_exact_topic_rejects_other_bundle_ids() {
+    let shared = ApnsDispatcher::new(
+        "com.example",
+        cached_static_token("access-token", now_ms() + 600_000),
+        MockHttpClient::with_responses(vec![]),
+    );
+    let exact = shared.clone().with_exact_topic();
+    let job = |push_type: &str, topic: &str| {
+        apns_device_request_for(
+            json!({
+                "headers": {
+                    "apns-push-type": push_type,
+                    "apns-topic": topic,
+                    "apns-priority": "5"
+                },
+                "aps": {}
+            }),
+            None,
+        )
+    };
+
+    for (push_type, topic) in [
+        ("alert", "com.example.other"),
+        ("alert", "com.example.voip"),
+        ("voip", "com.example.other.voip"),
+        ("mdm", "com.apple.mgmt.External.other"),
+        ("mdm", "com.example"),
+    ] {
+        let job = job(push_type, topic);
+        assert!(shared.build_request(&job).await.is_ok(), "{topic}");
+        let error = exact.build_request(&job).await.unwrap_err();
+        assert_eq!(
+            error.failure_class,
+            ProviderFailureClass::CallerPayload,
+            "{push_type} {topic}"
+        );
+    }
+
+    for (push_type, topic) in [
+        ("alert", "com.example"),
+        ("background", "com.example"),
+        ("voip", "com.example.voip"),
+        ("widgets", "com.example.push-type.widgets"),
+    ] {
+        let request = exact.build_request(&job(push_type, topic)).await.unwrap();
+        assert_eq!(request.headers["apns-topic"], topic);
+    }
+
+    let derived = apns_device_request_for(
+        json!({"headers": {"apns-push-type": "voip"}, "aps": {}}),
+        None,
+    );
+    let request = exact.build_request(&derived).await.unwrap();
+    assert_eq!(request.headers["apns-topic"], "com.example.voip");
+}
+
+#[tokio::test]
 async fn web_push_requests_keep_headers_out_of_the_message_and_hash_long_topics() {
     let dispatcher = WebPushDispatcher::new(
         "https://updates.push.services.mozilla.com",
