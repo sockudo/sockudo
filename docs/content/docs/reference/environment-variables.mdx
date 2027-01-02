@@ -784,6 +784,7 @@ and a `PUSH_`-prefixed alias; set only one of each pair.
 | `GOOGLE_APPLICATION_CREDENTIALS` | Fallback path to the FCM service account JSON when neither inline JSON nor an explicit path variable is set. An empty value is an error. |
 | `FCM_SERVICE_ACCOUNT_JSON` | Inline FCM service account JSON for auto-refreshing OAuth tokens. |
 | `PUSH_FCM_SERVICE_ACCOUNT_JSON` | Inline FCM service account JSON alias. |
+| `PUSH_FCM_CREDENTIAL_SCOPE` | `global` (default) or `app` for the encrypted `fcm` credential of each dispatch app. |
 | `FCM_APP_ID` | App ID used to load stored FCM credentials. |
 | `PUSH_FCM_APP_ID` | Stored FCM credential app ID alias. |
 | `FCM_CREDENTIAL_ID` | Stored FCM credential ID. |
@@ -797,6 +798,8 @@ and a `PUSH_`-prefixed alias; set only one of each pair.
 | `PUSH_APNS_TOPIC` | APNs topic alias. |
 | `APNS_ENDPOINT` | APNs endpoint override. |
 | `PUSH_APNS_ENDPOINT` | APNs endpoint alias. |
+| `PUSH_APNS_CREDENTIAL_SCOPE` | `global` (default) or `app` for the encrypted `apns` token credential of each dispatch app. |
+| `PUSH_APNS_APP_TOPICS` | JSON map of app IDs to bundle IDs. Required for APNs app scope. |
 | `APNS_APP_ID` | App ID used to load stored APNs credentials. |
 | `PUSH_APNS_APP_ID` | Stored APNs app ID alias. |
 | `APNS_CREDENTIAL_ID` | Stored APNs credential ID. |

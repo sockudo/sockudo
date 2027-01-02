@@ -119,3 +119,6 @@ pub(super) fn static_push_token_provider(
         env_names.join("/")
     )))
 }
+
+#[cfg(any(feature = "push-apns", feature = "push-fcm"))]
+mod scoped;

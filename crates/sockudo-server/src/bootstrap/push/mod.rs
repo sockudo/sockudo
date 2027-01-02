@@ -2,6 +2,7 @@
 mod apns_channels;
 mod capability;
 mod queue;
+mod scope;
 mod stores;
 #[cfg(all(feature = "push", feature = "monolith"))]
 pub(crate) mod workers;

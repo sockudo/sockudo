@@ -231,8 +231,8 @@ Start with these alert shapes and tune them against normal traffic:
 
 1. Stop new publishes for the affected provider if admission is still accepting work.
 
-2. Restore the last known-good credential or upload a corrected credential, then restart provider
-   workers.
+2. Restore the last known-good credential or upload a corrected credential. Restart global workers.
+   App-scoped FCM and APNs workers reload credentials on the next dispatch chunk.
 
 3. Watch `credential_auth` failures, provider worker exits, and `dispatching` publish age.
 

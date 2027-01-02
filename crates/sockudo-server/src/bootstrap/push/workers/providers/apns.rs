@@ -1,4 +1,5 @@
 use super::super::spawn_supervised_worker;
+use super::scoped::SetupError;
 use crate::push_http::decrypt_credential_secret;
 use base64::{
     Engine as _,
@@ -16,6 +17,55 @@ pub(in crate::bootstrap::push::workers) fn start_apns_provider_workers(
     store: sockudo_push::DynPushStore,
     queue: sockudo_push::DynPushQueue,
 ) -> Vec<tokio::task::JoinHandle<()>> {
+    match crate::bootstrap::push::scope::apns(&config.push.apns) {
+        Ok(Some(topics)) => {
+            let apns = config.push.apns.clone();
+            return super::scoped::start(
+                config,
+                store,
+                queue,
+                sockudo_push::PushProviderKind::Apns,
+                "apns",
+                Arc::new(move |credential| {
+                    let topic = topics.get(&credential.app_id).ok_or_else(|| {
+                        SetupError::new("topic_mapping", "app has no APNs topic mapping")
+                    })?;
+                    let sockudo_push::ProviderCredentialMaterial::Apns {
+                        private_key: Some(secret),
+                        team_id: Some(_),
+                        key_id: Some(_),
+                        pem: None,
+                        p12: None,
+                        p12_password: None,
+                    } = &credential.material
+                    else {
+                        return Err(SetupError::new(
+                            "credential_material",
+                            "app credentials require APNs token authentication",
+                        ));
+                    };
+                    if !secret
+                        .ciphertext()
+                        .starts_with(crate::push_http::CREDENTIAL_SECRET_AES_PREFIX)
+                    {
+                        return Err(SetupError::new(
+                            "credential_encryption",
+                            "app credentials require encryption",
+                        ));
+                    }
+                    // A P8 key can sign for every bundle ID in its team.
+                    Ok(Arc::new(
+                        build_apns(credential, topic, &apns.endpoint, &apns)?.with_exact_topic(),
+                    ))
+                }),
+            );
+        }
+        Ok(None) => {}
+        Err(error) => {
+            warn!(error, "invalid apns credential scope");
+            return Vec::new();
+        }
+    }
     let topic = config.push.apns.topic.clone();
     if topic.trim().is_empty() {
         warn!("apns topic is empty; apns dispatch worker not started");
@@ -175,11 +225,25 @@ async fn create_stored_apns_dispatcher(
                 "APNs credential {credential_id:?} was not found for app {app_id:?}"
             ))
         })?;
+    Ok(build_apns(credential, topic, endpoint, apns_config)?)
+}
+
+fn build_apns(
+    credential: sockudo_push::ProviderCredential,
+    topic: &str,
+    endpoint: &str,
+    apns_config: &sockudo_core::options::PushApnsConfig,
+) -> std::result::Result<sockudo_push::ApnsDispatcher, SetupError> {
+    let app_id = &credential.app_id;
+    let credential_id = &credential.credential_id;
     if credential.provider != sockudo_push::PushProviderKind::Apns {
-        return Err(Error::Internal(format!(
-            "stored credential {credential_id:?} for app {app_id:?} is {:?}, not APNs",
-            credential.provider
-        )));
+        return Err(SetupError::new(
+            "credential_identity",
+            format!(
+                "stored credential {credential_id:?} for app {app_id:?} is {:?}, not APNs",
+                credential.provider
+            ),
+        ));
     }
 
     let sockudo_push::ProviderCredentialMaterial::Apns {
@@ -191,25 +255,33 @@ async fn create_stored_apns_dispatcher(
         private_key,
     } = credential.material
     else {
-        return Err(Error::Internal(
-            "stored credential material is not APNs".to_owned(),
+        return Err(SetupError::new(
+            "credential_material",
+            "stored credential material is not APNs",
         ));
     };
 
     if let (Some(team_id), Some(key_id), Some(private_key)) = (team_id, key_id, private_key) {
         let private_key = decrypt_credential_secret(&private_key)
             .map_err(|error| {
-                Error::Internal(format!("failed to decrypt APNs private key: {error}"))
+                SetupError::new(
+                    "credential_decryption",
+                    format!("failed to decrypt APNs private key: {error}"),
+                )
             })?
             .replace("\\n", "\n");
         let token_provider = sockudo_push::CachedTokenProvider::new(Arc::new(
-            ApnsJwtTokenSource::new(team_id, key_id, private_key)?,
+            ApnsJwtTokenSource::new(team_id, key_id, private_key)
+                .map_err(|error| SetupError::from_error("signing_key", error))?,
         ));
         let http = Arc::new(
             apns_http_options(apns_config)
                 .and_then(sockudo_push::ReqwestProviderHttpClient::new_for_trusted_provider)
                 .map_err(|error| {
-                    Error::Internal(format!("failed to create APNs HTTP client: {error}"))
+                    SetupError::new(
+                        "http_client",
+                        format!("failed to create APNs HTTP client: {error}"),
+                    )
                 })?,
         );
         return Ok(
@@ -220,8 +292,12 @@ async fn create_stored_apns_dispatcher(
     }
 
     if let Some(pem) = pem {
-        let pem = decrypt_credential_secret(&pem)
-            .map_err(|error| Error::Internal(format!("failed to decrypt APNs PEM: {error}")))?;
+        let pem = decrypt_credential_secret(&pem).map_err(|error| {
+            SetupError::new(
+                "credential_decryption",
+                format!("failed to decrypt APNs PEM: {error}"),
+            )
+        })?;
         let http = Arc::new(
             apns_http_options(apns_config)
                 .and_then(|options| {
@@ -230,7 +306,10 @@ async fn create_stored_apns_dispatcher(
                     )
                 })
                 .map_err(|error| {
-                    Error::Internal(format!("failed to create APNs PEM HTTP client: {error}"))
+                    SetupError::new(
+                        "http_client",
+                        format!("failed to create APNs PEM HTTP client: {error}"),
+                    )
                 })?,
         );
         return Ok(
@@ -241,17 +320,25 @@ async fn create_stored_apns_dispatcher(
     }
 
     if let Some(p12) = p12 {
-        let p12 = decrypt_credential_secret(&p12)
-            .map_err(|error| Error::Internal(format!("failed to decrypt APNs p12: {error}")))?;
+        let p12 = decrypt_credential_secret(&p12).map_err(|error| {
+            SetupError::new(
+                "credential_decryption",
+                format!("failed to decrypt APNs p12: {error}"),
+            )
+        })?;
         let p12_password = p12_password
             .as_ref()
             .map(decrypt_credential_secret)
             .transpose()
             .map_err(|error| {
-                Error::Internal(format!("failed to decrypt APNs p12 password: {error}"))
+                SetupError::new(
+                    "credential_decryption",
+                    format!("failed to decrypt APNs p12 password: {error}"),
+                )
             })?
             .unwrap_or_default();
-        let der = decode_apns_p12(&p12)?;
+        let der = decode_apns_p12(&p12)
+            .map_err(|error| SetupError::from_error("credential_material", error))?;
         let http = Arc::new(
             apns_http_options(apns_config)
                 .and_then(|options| {
@@ -262,9 +349,10 @@ async fn create_stored_apns_dispatcher(
                     )
                 })
                 .map_err(|error| {
-                    Error::Internal(format!(
-                        "failed to create APNs PKCS#12 HTTP client: {error}"
-                    ))
+                    SetupError::new(
+                        "http_client",
+                        format!("failed to create APNs PKCS#12 HTTP client: {error}"),
+                    )
                 })?,
         );
         return Ok(
@@ -274,8 +362,9 @@ async fn create_stored_apns_dispatcher(
         );
     }
 
-    Err(Error::Internal(
-        "APNs credential requires p12, pem, or teamId/keyId/privateKey material".to_owned(),
+    Err(SetupError::new(
+        "credential_material",
+        "APNs credential requires p12, pem, or teamId/keyId/privateKey material",
     ))
 }
 

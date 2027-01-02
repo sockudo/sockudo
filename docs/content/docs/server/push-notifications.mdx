@@ -156,6 +156,42 @@ PUSH_WEBPUSH_VAPID_PRIVATE_KEY=...
 PUSH_WEBPUSH_VAPID_CONTACT=mailto:ops@example.com
 ```
 
+### Resolve credentials per app
+
+By default each provider worker uses one global identity, even when it loads that identity
+from a stored credential selected by app ID. Use app scope for queues shared by independent apps.
+Drain global workers first. Every node consuming the same provider queue must use the same scope,
+credential encryption key and APNs mapping. Set `PUSH_CREDENTIAL_ENCRYPTION_KEY` through your secret manager.
+
+```bash
+PUSH_FCM_ENABLED=true
+PUSH_FCM_CREDENTIAL_SCOPE=app
+PUSH_APNS_ENABLED=true
+PUSH_APNS_CREDENTIAL_SCOPE=app
+PUSH_APNS_TOPIC=com.example.first
+PUSH_APNS_APP_TOPICS='{"app-1":"com.example.first","app-2":"com.example.second"}'
+```
+
+Upload credentials through the signed API for each app, using the default credential IDs.
+FCM reads `fcm` and uses the service account's project ID and Google's OAuth endpoint.
+APNs reads `apns` with `teamId`, `keyId` and a P8 `privateKey`. Existing APNs validation requires
+a nonempty global topic. App scope uses only the explicit mapping for device notifications.
+A caller-supplied `apns-topic` must equal the mapped bundle ID plus the suffix for its push type,
+so one app cannot address another app's bundle ID with a team-wide P8 key. A mapping is rejected
+when one bundle ID is another mapped bundle ID plus such a suffix, for example `com.example` and
+`com.example.voip`.
+Live Activities, broadcast, `mdm` pushes and certificate authentication are unavailable in this mode.
+Restart workers after changing the mapping.
+
+Admission checks worker configuration. Each dispatch chunk checks the app's encrypted credential,
+including on retries. Missing, mismatched or invalid credentials produce `credential_auth` failures
+without falling back to global credentials. The worker logs `push credential setup failed` with
+`app_id`, `provider` and a fixed `stage` such as `credential_missing`, `credential_decryption`,
+`signing_key` or `service_account`. Credential contents and underlying errors are not logged.
+A storage outage produces retryable failures.
+A rotation takes effect on the next lookup, including when a version number is reused.
+Requests already in flight can complete with the old identity.
+
 ### Store a credential through the API
 
 Credential endpoints require the `push-admin` capability. Secret fields are encrypted before they
@@ -585,7 +621,7 @@ For APNs overrides:
 - Sockudo derives `apns-topic` from the configured bundle ID and the push type, for example
   `com.example.app.voip` or `com.example.app.push-type.widgets`. An `apns-topic` header is accepted
   only when it is that bundle ID or one of its suffixed topics; `mdm` pushes must send the topic
-  from the MDM certificate.
+  from the MDM certificate. [App scope](#resolve-credentials-per-app) is stricter.
 - `apns-priority` may be `10`, `5` or `1`; `background` pushes cannot use `10`.
 - `apns-id` is kept when it is a lowercase canonical UUID. Otherwise Sockudo sends an ID that stays
   the same across retries of one publish to one device.

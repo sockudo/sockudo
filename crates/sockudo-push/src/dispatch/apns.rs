@@ -53,6 +53,7 @@ impl Default for ApnsLiveActivityDispatchConfig {
 #[derive(Clone)]
 pub struct ApnsDispatcher {
     topic: String,
+    exact_topic: bool,
     endpoint: ProviderEndpointConfig,
     live_activity: ApnsLiveActivityDispatchConfig,
     token_provider: Option<CachedTokenProvider>,
@@ -68,6 +69,7 @@ impl ApnsDispatcher {
     ) -> Self {
         Self {
             topic: topic.into(),
+            exact_topic: false,
             endpoint: ProviderEndpointConfig {
                 base_url: "https://api.push.apple.com".to_owned(),
                 credential_id: "apns".to_owned(),
@@ -85,6 +87,7 @@ impl ApnsDispatcher {
     ) -> Self {
         Self {
             topic: topic.into(),
+            exact_topic: false,
             endpoint: ProviderEndpointConfig {
                 base_url: "https://api.push.apple.com".to_owned(),
                 credential_id: "apns".to_owned(),
@@ -103,6 +106,14 @@ impl ApnsDispatcher {
 
     pub fn with_live_activities(mut self, config: ApnsLiveActivityDispatchConfig) -> Self {
         self.live_activity = config;
+        self
+    }
+
+    /// Accept only the configured bundle ID with the suffix required by the push type.
+    /// Use this when callers are not trusted with the signing key's other bundle IDs. `mdm`
+    /// pushes are rejected because their topic cannot be tied to the bundle ID.
+    pub fn with_exact_topic(mut self) -> Self {
+        self.exact_topic = true;
         self
     }
 
@@ -263,8 +274,18 @@ impl ApnsDispatcher {
     /// The bundle-ID topic with the suffix Apple requires for `push_type`. A caller-supplied
     /// `apns-topic` is accepted only when it is this app's bundle ID or one of its suffixed
     /// topics, which is also how `mdm` (whose topic comes from the MDM certificate) is sent.
+    /// With `exact_topic`, only the derived topic is accepted and `mdm` is unavailable.
     fn device_topic(&self, push_type: &str, headers: &Object) -> Result<String, ProviderError> {
-        if let Some(topic) = header_string(headers, "apns-topic") {
+        if self.exact_topic && push_type == "mdm" {
+            return Err(provider_error(
+                "invalid_payload",
+                ProviderFailureClass::CallerPayload,
+                "mdm pushes are unavailable with app-scoped APNs credentials",
+            ));
+        }
+        if !self.exact_topic
+            && let Some(topic) = header_string(headers, "apns-topic")
+        {
             let own_topic = topic == self.topic
                 || topic
                     .strip_prefix(self.topic.as_str())
@@ -284,7 +305,17 @@ impl ApnsDispatcher {
                 ProviderFailureClass::CallerPayload,
                 "mdm pushes need the apns-topic from the MDM certificate",
             )),
-            Some(suffix) => Ok(format!("{}{suffix}", self.topic)),
+            Some(suffix) => {
+                let expected = format!("{}{suffix}", self.topic);
+                if header_string(headers, "apns-topic").is_some_and(|topic| topic != expected) {
+                    return Err(provider_error(
+                        "invalid_payload",
+                        ProviderFailureClass::CallerPayload,
+                        "apns-topic does not match the app's bundle ID and push type",
+                    ));
+                }
+                Ok(expected)
+            }
             None => Err(provider_error(
                 "invalid_payload",
                 ProviderFailureClass::CallerPayload,
